@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Runner Muse opcional no Codex, com um `muse` falso: nenhum modelo, rede ou custo."""
+
+import contextlib
+import copy
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import sk_codex_profile
+import sk_metrics
+import sk_muse_runner as runner
+import sk_quota
+import sk_state
+
+MODEL, EFFORT = "muse-ember-1.1", "high"
+MUSE_SPEC = {"model": MODEL, "effort": EFFORT, "runner": "muse"}
+
+FAKE = """#!{python}
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+spec = json.load(open(os.path.join(here, "spec.json")))
+args = sys.argv[1:]
+with open(os.path.join(here, "calls.jsonl"), "a") as fh:
+    fh.write(json.dumps({{"args": args, "cwd": os.getcwd(),
+                         "env": sorted(os.environ)}}) + "\\n")
+
+
+def opt(flag):
+    return args[args.index(flag) + 1]
+
+
+if args[:1] == ["--version"]:
+    print("Muse Code 1.4.28 (fake)")
+    sys.exit(0)
+if args[:1] == ["export"]:
+    sid = opt("--session")
+    record = json.load(open(os.path.join(here, "sessions", sid + ".json")))
+    doc = {{"sessions": [{{"session_id": sid, "step_count": record["steps"]}}],
+            "events": [{{"payload": {{"model": spec.get("export_model", record["model"]),
+                                      "reasoning_effort": spec.get("export_effort", "high"),
+                                      "workspace": record["workspace"]}}}}]}}
+    with open(opt("--out"), "w") as fh:
+        json.dump(doc, fh)
+    sys.exit(0)
+sid = opt("--session-id")
+workspace = opt("--workspace")
+os.makedirs(os.path.join(here, "sessions"), exist_ok=True)
+with open(os.path.join(here, "sessions", sid + ".json"), "w") as fh:
+    json.dump({{"workspace": workspace,
+                "model": spec.get("export_model", opt("--model")),
+                "steps": spec.get("steps", 3)}}, fh)
+if spec["scenario"] == "touch":
+    open(os.path.join(workspace, "intruso.txt"), "w").write("x")
+if spec["scenario"] == "silent":
+    sys.exit(0)
+if spec["scenario"] == "error":
+    print(json.dumps({{"type": "result", "session_id": sid,
+                       "result": "falha simulada", "is_error": True,
+                       "terminal_reason": "api_error"}}), flush=True)
+    sys.exit(1)
+print(json.dumps({{"type": "result", "session_id": sid, "is_error": False,
+                   "terminal_reason": "completed",
+                   "result": spec.get("text", "OK")}}), flush=True)
+"""
+
+EXPECTED_DEFAULT_ROLES = {
+    "orchestrator": {"model": "gpt-6-luna", "effort": "high"},
+    "orchestrator_risk": {"model": "gpt-6.2-sol", "effort": "medium"},
+    "implementer": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max", "runner": "opencode"},
+    "implementer_risk": {"model": "opencode-go/glm-5.3", "effort": "high", "runner": "opencode"},
+    "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "max", "runner": "opencode"},
+    "reviewer_risk": {"model": "gpt-6.2-sol", "effort": "high"},
+    "arbiter": {"model": "gpt-6.2-sol", "effort": "medium"},
+    "arbiter_risk": {"model": "gpt-6.2-sol", "effort": "high"},
+}
+FORBIDDEN_FLAGS = ("--yolo", "--disable-sandbox", "--disable-approval", "--trust-workspace")
+
+
+class MuseRunner(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ac-muse-runner-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(os.path.realpath(self.temp.name))
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "muse"
+        fake.write_text(FAKE.format(python=sys.executable), encoding="utf-8")
+        fake.chmod(0o755)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Teste")
+        self.git("config", "user.email", "teste@example.invalid")
+        (self.repo / "README.md").write_text("fixture\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Fixture")
+        self.git("checkout", "-qb", "feat/us-999-teste")
+        (self.repo / "README.md").write_text("fixture\nmudança da unidade\n", encoding="utf-8")
+        self.git("commit", "-qam", "Mudança da unidade")
+        self.prompt = self.base / "prompt.md"
+        self.prompt.write_text("Trabalhe na US-999.\n", encoding="utf-8")
+        self.run_dir = self.base / "run"
+        self.run_dir.mkdir()
+        self.set_profile()
+        self.spec(scenario="ok", text="## Relatório final\nEntrega simulada.")
+        patcher = mock.patch.dict(os.environ, {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "OPENAI_API_KEY": "segredo",
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        quota = mock.patch.object(
+            sk_quota, "check", return_value={"action": "continue", "warnings": []}
+        )
+        quota.start()
+        self.addCleanup(quota.stop)
+        collect = mock.patch.object(
+            sk_quota, "collect", return_value=([], ["muse: indisponível"])
+        )
+        collect.start()
+        self.addCleanup(collect.stop)
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *args],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    def spec(self, **fields):
+        path = self.bin / "spec.json"
+        current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        path.write_text(json.dumps({**current, **fields}), encoding="utf-8")
+
+    def roles(self, **overrides):
+        roles = copy.deepcopy(sk_codex_profile.DEFAULT_ROLES)
+        roles.update(overrides)
+        return roles
+
+    def set_profile(self, roles=None):
+        state = {
+            "profile": {"harness": "codex", "roles": roles or self.roles(implementer=dict(MUSE_SPEC))},
+            "orchestrator": {"harness": "codex", "session_id": "01a2607f-f8f7-7af1-a74a-4f77099e101e"},
+            "queue": [{
+                "id": "US-999", "platform": "ios", "risk": "normal",
+                "opus": False, "foundation": False, "opus_marker": False,
+            }],
+        }
+        (self.run_dir / "state.json").write_text(
+            json.dumps(state), encoding="utf-8"
+        )
+
+    def calls(self):
+        path = self.bin / "calls.jsonl"
+        return (
+            [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()]
+            if path.exists() else []
+        )
+
+    def exec_argvs(self):
+        return [c["args"] for c in self.calls() if c["args"][:1] == ["exec"]]
+
+    def cli(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = runner.main(argv)
+        return code, json.loads(out.getvalue())
+
+    def assert_exact_headless_argv(self, argv, read_only=False):
+        expected = [
+            "exec", "--model", MODEL, "--reasoning-effort", EFFORT,
+            "--approval-mode", "never", "--workspace", str(self.repo),
+            "--prompt-file",
+        ]
+        self.assertEqual(argv[: len(expected)], expected)
+        for flag in FORBIDDEN_FLAGS:
+            self.assertNotIn(flag, argv)
+        if read_only:
+            self.assertIn("--disable-write", argv)
+            self.assertIn("--disable-shell", argv)
+        else:
+            self.assertNotIn("--disable-write", argv)
+
+    def run_implementer(self, *extra):
+        argv = [
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "implementer",
+            "--prompt-file", str(self.prompt), *extra,
+        ]
+        return self.cli(argv)
+
+    def test_probe_ok(self):
+        code, result = self.cli([
+            "probe", "--worktree", str(self.repo), "--model", MODEL,
+            "--out-dir", str(self.base / "out"),
+        ])
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["model"], MODEL)
+        self.assertEqual(result["effort"], EFFORT)
+        self.assertTrue(all(c["ok"] for c in result["checks"]))
+        self.assertEqual(len(self.exec_argvs()), 1)
+        self.assert_exact_headless_argv(self.exec_argvs()[0], read_only=True)
+
+    def test_implementer_delivery_ok_and_record(self):
+        code, result = self.run_implementer()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["delivery"]["complete"])
+        self.assertTrue(result["verification"]["match"])
+        self.assertEqual(result["verification"]["observed"]["models"], [MODEL])
+        self.assertEqual(result["verification"]["observed"]["steps"], 3)
+        self.assert_exact_headless_argv(self.exec_argvs()[0])
+        record = json.loads(
+            (self.run_dir / "external-agents" / "US-999.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(record["runner"], "muse")
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["session"], result["session"])
+        evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(evidence["runner"], "muse")
+        self.assertEqual(evidence["model"], MODEL)
+
+    def test_implementer_dirty_tree_is_incomplete(self):
+        self.spec(scenario="touch")
+        code, result = self.run_implementer()
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["status"], "incomplete")
+        self.assertFalse(result["delivery"]["complete"])
+
+    def test_silent_turn_is_incomplete(self):
+        self.spec(scenario="silent")
+        code, result = self.run_implementer()
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("incomplete", [e["type"] for e in result["errors"]])
+
+    def test_reviewer_read_only_new_round_each_time(self):
+        self.spec(text="Parecer da rodada.")
+        self.set_profile(self.roles(
+            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
+        ))
+        argv = [
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
+            "--prompt-file", str(self.prompt),
+        ]
+        code, result = self.cli(argv)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["verification"]["match"])
+        self.assert_exact_headless_argv(self.exec_argvs()[0], read_only=True)
+        # Rodada repetida não roda de novo: reconciliar antes.
+        code2, result2 = self.cli(argv)
+        self.assertEqual(code2, 2, result2)
+        self.assertIn("já tem resultado", result2["error"])
+        argv_r2 = [a if a != "1" else "2" for a in argv]
+        code3, result3 = self.cli(argv_r2)
+        self.assertEqual(code3, 0, result3)
+
+    def test_reviewer_touching_worktree_fails(self):
+        self.spec(scenario="touch", text="Parecer.")
+        self.set_profile(self.roles(
+            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
+        ))
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["status"], "failed")
+
+    def test_reviewer_requires_round(self):
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 2, result)
+        self.assertIn("--review-round", result["error"])
+        self.assertEqual(self.exec_argvs(), [])
+
+    def test_verify_rechecks_export_model(self):
+        _, result = self.run_implementer()
+        session = result["session"]
+        code, checked = self.cli([
+            "verify", "--run", str(self.run_dir), "--role", "implementer",
+            "--session", session, "--worktree", str(self.repo),
+        ])
+        self.assertEqual(code, 0, checked)
+        self.assertTrue(checked["match"])
+        self.spec(export_model="modelo-errado")
+        code2, checked2 = self.cli([
+            "verify", "--run", str(self.run_dir), "--role", "implementer",
+            "--session", session, "--worktree", str(self.repo),
+        ])
+        self.assertEqual(code2, 1, checked2)
+        self.assertFalse(checked2["match"])
+        self.assertTrue(any("modelo" in r for r in checked2["reasons"]))
+
+    def test_wrong_selected_role_for_unit_is_refused(self):
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer_risk", "--review-round", "1",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 2, result)
+        self.assertIn("papel esperado", result["error"])
+
+    def test_dry_run_shows_exact_argv_without_calling(self):
+        code, result = self.run_implementer("--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["dry_run"])
+        self.assert_exact_headless_argv(result["argv"][1:])
+        self.assertEqual(self.exec_argvs(), [])
+
+    def test_status_groups_muse_records_only(self):
+        directory = self.run_dir / "external-agents"
+        directory.mkdir()
+        (directory / "US-999.json").write_text(json.dumps({
+            "unit": "US-999", "runner": "muse", "status": "running", "pid": 999999999,
+        }), encoding="utf-8")
+        (directory / "US-998.json").write_text(json.dumps({
+            "unit": "US-998", "runner": "opencode", "status": "running", "pid": 999999999,
+        }), encoding="utf-8")
+        code, result = self.cli(["status", "--run", str(self.run_dir)])
+        self.assertEqual(code, 0, result)
+        self.assertEqual([r["unit"] for r in result["lost"]], ["US-999"])
+        self.assertEqual(result["active"], [])
+        self.assertEqual(result["finished"], [])
+
+
+class MuseProfileValidation(unittest.TestCase):
+    def codex_profile(self, **overrides):
+        roles = copy.deepcopy(sk_codex_profile.DEFAULT_ROLES)
+        roles.update(overrides)
+        return {"harness": "codex", "roles": roles}
+
+    def test_default_roles_unchanged(self):
+        self.assertEqual(sk_codex_profile.DEFAULT_ROLES, EXPECTED_DEFAULT_ROLES)
+        sk_state.validate_profile({"harness": "codex", "roles": copy.deepcopy(EXPECTED_DEFAULT_ROLES)})
+
+    def test_muse_implementer_accepted(self):
+        sk_state.validate_profile(self.codex_profile(implementer=dict(MUSE_SPEC)))
+
+    def test_muse_reviewer_and_risk_roles_in_per_risk_profile(self):
+        sk_state.validate_profile(self.codex_profile(
+            implementer_risk=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
+        ))
+
+    def test_muse_rejected_outside_external_codex_roles(self):
+        for role in ("orchestrator", "orchestrator_risk", "arbiter", "arbiter_risk"):
+            with self.subTest(role=role):
+                with self.assertRaises(ValueError):
+                    sk_state.validate_profile(self.codex_profile(**{role: dict(MUSE_SPEC)}))
+
+    def test_muse_rejected_in_other_harnesses(self):
+        profile = self.codex_profile(implementer=dict(MUSE_SPEC))
+        profile["harness"] = "claude"
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(profile)
+
+    def test_muse_rejected_with_wrong_model_or_effort(self):
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(self.codex_profile(
+                implementer={"model": "outro", "effort": "high", "runner": "muse"}))
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(self.codex_profile(
+                implementer={"model": MODEL, "effort": "medium", "runner": "muse"}))
+
+    def test_muse_reviewer_rejected_in_legacy_profile_without_risk_roles(self):
+        profile = self.codex_profile(reviewer=dict(MUSE_SPEC))
+        del profile["roles"]["orchestrator_risk"]
+        del profile["roles"]["implementer_risk"]
+        del profile["roles"]["reviewer_risk"]
+        del profile["roles"]["arbiter_risk"]
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(profile)
+        # Nos papéis sempre externos do legado, o runner Muse vale.
+        profile["roles"]["implementer"] = dict(MUSE_SPEC)
+        profile["roles"]["reviewer"] = {"model": "gpt-6.2-sol", "effort": "high"}
+        profile["roles"]["reviewer_risk"] = dict(MUSE_SPEC)
+        sk_state.validate_profile(profile)
+
+
+if __name__ == "__main__":
+    unittest.main()

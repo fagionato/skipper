@@ -9,3 +9,11 @@ Cada repositório que usa o Skipper declara um adaptador `.skipper.toml`. O dese
 [`docs/DESIGN.md`](docs/DESIGN.md).
 
 Status: em desenho.
+
+## Testes
+
+Da raiz do checkout:
+
+```bash
+python3 -B -m unittest discover -s scripts/tests -t scripts
+```

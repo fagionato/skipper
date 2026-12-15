@@ -1,0 +1,661 @@
+#!/usr/bin/env python3
+"""Cota curta/semanal do Skipper, sem chamadas de inferência.
+
+check --run D: 0 = prosseguir (com aviso se desconhecida); 10 = aguardar; 20 = run parado.
+wait --run D: consulta até liberar ou o run deixar de estar running.
+capture --run D --provider claude|codex|opencode: recebe JSON nativo em stdin;
+guarda somente percentuais, janelas e horário da observação, nunca credenciais.
+  No Claude Code o JSON é o da ferramenta `get_usage` (objeto completo ou só `plan`)
+  ou o `rate_limits` da status line.
+check --run D --capture PROVIDER: captura (stdin) e em seguida avalia, numa só chamada.
+sleep --run D [--max-hours 26]: espera local até o reset (ou backoff) da pausa, sem rede,
+sem consultar cota e sem modelo; dorme em fatias de 60 s relendo o state.json.
+Saída JSON {"action":"wake",...} (exit 0) ou {"action":"stop",...} (exit 20).
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import math
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+# Não importar sk_state aqui: ele também consulta este módulo durante recovery.
+THRESHOLD_PERCENT = 90
+SAMPLE_MAX_AGE_SECONDS = 300
+POLL_SECONDS = 180
+QUERY_TIMEOUT_SECONDS = 15
+HEARTBEAT_RETRY_MINUTES = 15
+HEARTBEAT_MAX_RETRY_MINUTES = 60
+HEARTBEAT_RESET_GRACE_SECONDS = 60
+PROVIDERS = ("codex", "claude", "opencode")
+WINDOWS = ("short", "weekly")
+SLEEP_SLICE_SECONDS = 60
+SLEEP_DEFAULT_MAX_HOURS = 26
+
+
+def sources_for(state):
+    sources = set()
+    harness = (state.get("orchestrator") or {}).get("harness")
+    if harness in PROVIDERS:
+        sources.add(harness)
+    for role in ((state.get("profile") or {}).get("roles") or {}).values():
+        model = str(role.get("model", ""))
+        if role.get("runner") == "opencode" or model.startswith("opencode-go/"):
+            sources.add("opencode")
+        if role.get("runner") == "codex":
+            sources.add("codex")
+        if role.get("runner") == "claude":
+            sources.add("claude")
+        if role.get("runner") == "muse":
+            sources.add("muse")
+    return sorted(sources)
+
+
+def initial_state():
+    return {"paused": False, "blocked": [], "warnings": [], "checked_at": None}
+
+
+def number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("número ausente/inválido")
+    if not math.isfinite(value):
+        raise ValueError("número não finito")
+    return value
+
+
+def meter(provider, bucket, window, percent, reset, epoch, milliseconds=False):
+    percent, reset = number(percent), number(reset)
+    if milliseconds:
+        reset /= 1000
+    if not 0 <= percent <= 100 or reset <= epoch:
+        raise ValueError("percentual inválido ou janela expirada")
+    return {
+        "provider": provider,
+        "bucket": str(bucket),
+        "window": window,
+        "used_percent": percent,
+        "resets_at": reset,
+    }
+
+
+def iso_epoch(value):
+    """ISO-8601 (com Z e milissegundos) para epoch em segundos."""
+    if not isinstance(value, str):
+        raise ValueError("data ausente/inválida")
+    return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+
+
+def usage_windows(provider, plan, epoch, models):
+    """Formato da ferramenta get_usage do app desktop (Claude Code)."""
+    windows = plan.get("windows") if isinstance(plan, dict) else None
+    if (
+        not isinstance(plan, dict)
+        or plan.get("status") != "ok"
+        or not isinstance(windows, list)
+        or not windows
+    ):
+        return [], [f"{provider}: leitura indisponível"]
+    readings, warnings, seen = [], [], set()
+    for item in windows:
+        label = str(item.get("label", "")).strip() if isinstance(item, dict) else ""
+        low = label.lower()
+        if low.startswith("5-hour"):
+            window, bucket = "short", "claude"
+        elif low.startswith("weekly"):
+            window = "weekly"
+            _, _, suffix = label.partition("·")
+            bucket = suffix.strip().lower() or "claude"
+            if bucket == "all models":
+                bucket = "claude"
+            if bucket != "claude" and models is not None:
+                if not any(bucket in str(model).lower() for model in models):
+                    continue
+        else:
+            continue
+        seen.add((bucket, window))
+        try:
+            readings.append(
+                meter(
+                    provider,
+                    bucket,
+                    window,
+                    item.get("percentUsed"),
+                    iso_epoch(item.get("resetsAt")),
+                    epoch,
+                )
+            )
+        except ValueError:
+            warnings.append(f"{provider}/{bucket}/{window}: leitura indisponível")
+    for window in WINDOWS:
+        if ("claude", window) not in seen:
+            warnings.append(f"{provider}/claude/{window}: leitura indisponível")
+    return readings, warnings
+
+
+def normalize(provider, data, epoch, models=None):
+    """Retorna janelas válidas e avisos; nenhuma ausência equivale a 0%.
+
+    `models` (só Claude/get_usage): modelos do run; janelas semanais por modelo cujo nome
+    não aparece neles são ignoradas. None aceita todas."""
+    readings, warnings = [], []
+
+    def add(bucket, window, value, pct_key, reset_key, milliseconds=False):
+        try:
+            if not isinstance(value, dict):
+                raise ValueError("janela ausente")
+            readings.append(
+                meter(
+                    provider,
+                    bucket,
+                    window,
+                    value.get(pct_key),
+                    value.get(reset_key),
+                    epoch,
+                    milliseconds,
+                )
+            )
+        except ValueError:
+            warnings.append(f"{provider}/{bucket}/{window}: leitura indisponível")
+
+    if not isinstance(data, dict):
+        return [], [f"{provider}: leitura indisponível"]
+    if provider == "codex":
+        data = data.get("result", data)
+        if not isinstance(data, dict):
+            return [], ["codex: leitura indisponível"]
+        buckets = data.get("rateLimitsByLimitId")
+        if not isinstance(buckets, dict) or not buckets:
+            buckets = {"codex": data.get("rateLimits")}
+        for bucket, value in buckets.items():
+            value = value if isinstance(value, dict) else {}
+            for window, key in (("short", "primary"), ("weekly", "secondary")):
+                add(bucket, window, value.get(key), "usedPercent", "resetsAt")
+    elif provider == "claude":
+        plan = data.get("plan", data)
+        if (
+            "rate_limits" not in data
+            and isinstance(plan, dict)
+            and ("windows" in plan or "status" in plan)
+        ):
+            return usage_windows(provider, plan, epoch, models)
+        rate = data.get("rate_limits") or {}
+        if not isinstance(rate, dict):
+            return [], ["claude: leitura indisponível"]
+        for window, key in (("short", "five_hour"), ("weekly", "seven_day")):
+            add("claude", window, rate.get(key), "used_percentage", "resets_at")
+    elif provider == "opencode":
+        data = data.get("data", data)
+        go = (data.get("go") or {}) if isinstance(data, dict) else {}
+        if not isinstance(go, dict):
+            return [], ["opencode: leitura indisponível"]
+        for window, key in (("short", "rolling"), ("weekly", "weekly")):
+            add("go", window, go.get(key), "percent", "resetsAt", True)
+    else:
+        warnings.append(f"{provider}: fonte não suportada")
+    return readings, warnings
+
+
+def codex_limits():
+    """App-server stdio autenticado pelo próprio Codex; só initialize + leitura de cota."""
+    proc = subprocess.Popen(
+        ["codex", "app-server", "--listen", "stdio://"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    selector = selectors.DefaultSelector()
+    selector.register(proc.stdout, selectors.EVENT_READ)
+    buffer = b""
+    deadline = time.monotonic() + QUERY_TIMEOUT_SECONDS
+
+    def send(value):
+        proc.stdin.write((json.dumps(value) + "\n").encode())
+        proc.stdin.flush()
+
+    try:
+        send(
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "skipper-quota", "version": "1"},
+                },
+            }
+        )
+        while time.monotonic() < deadline:
+            if not selector.select(min(0.5, max(0, deadline - time.monotonic()))):
+                continue
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                raise ValueError("app-server encerrou sem responder")
+            buffer += chunk
+            if len(buffer) > 1024 * 1024:
+                raise ValueError("resposta maior que o limite")
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(value, dict):
+                    continue
+                if value.get("id") not in (1, 2):
+                    continue
+                if "error" in value:
+                    raise ValueError("app-server recusou a consulta")
+                if value["id"] == 1:
+                    send({"method": "initialized"})
+                    send({"id": 2, "method": "account/rateLimits/read"})
+                else:
+                    return value["result"]
+        raise ValueError("timeout na consulta de cota")
+    finally:
+        selector.close()
+        # Este processo não possui threads/turnos de modelo; encerre só seu grupo.
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        proc.stdin.close()
+        proc.stdout.close()
+
+
+def sample_path(run_dir, provider):
+    return run_dir / "quota-samples" / f"{provider}.json"
+
+
+def read_sample(run_dir, provider, epoch):
+    try:
+        sample = json.loads(sample_path(run_dir, provider).read_text())
+        if not isinstance(sample, dict):
+            raise ValueError("observação inválida")
+        age = epoch - number(sample.get("observed_at"))
+        if not 0 <= age <= SAMPLE_MAX_AGE_SECONDS:
+            raise ValueError("observação antiga")
+        readings, warnings = [], list(sample.get("warnings", []))
+        for value in sample.get("readings", []):
+            try:
+                if value["window"] not in WINDOWS:
+                    raise ValueError("janela inválida")
+                readings.append(
+                    meter(
+                        provider,
+                        value["bucket"],
+                        value["window"],
+                        value["used_percent"],
+                        value["resets_at"],
+                        epoch,
+                    )
+                )
+            except (ValueError, TypeError, KeyError):
+                warnings.append(f"{provider}: janela capturada indisponível/expirada")
+        if not readings:
+            warnings.append(f"{provider}: nenhuma janela válida capturada")
+        return readings, warnings
+    except (OSError, ValueError, TypeError, KeyError):
+        return [], [f"{provider}: sem observação recente; proteção indisponível"]
+
+
+def collect(run_dir, provider, state, epoch):
+    # Claude e Muse não oferecem aqui um endpoint externo validado: apenas entrada nativa
+    # capturada (sem isto, "muse" cairia na consulta do OpenCode abaixo).
+    if provider in ("claude", "muse"):
+        return read_sample(run_dir, provider, epoch)
+    try:
+        if provider == "codex":
+            data = codex_limits()
+        else:
+            result = subprocess.run(
+                ["opencode", "api", "get", "/api/experimental/usage/limits"],
+                cwd=(state.get("orchestrator") or {}).get("cwd") or None,
+                capture_output=True,
+                text=True,
+                timeout=QUERY_TIMEOUT_SECONDS,
+            )
+            if result.returncode:
+                raise ValueError("API de cota indisponível")
+            data = json.loads(result.stdout)
+        return normalize(provider, data, epoch)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        # Não propagar stderr/respostas: podem conter dados de autenticação.
+        readings, warnings = read_sample(run_dir, provider, epoch)
+        return readings, [f"{provider}: consulta direta indisponível", *warnings]
+
+
+def apply_override(override, readings, warnings, epoch):
+    """Liberação pontual do autor (`state.quota_override`): só para o provedor liberado e
+    até `expires_at`, janelas acima do limite viram aviso; 100% continua bloqueando."""
+    if not override or epoch >= override.get("expires_at", 0):
+        return readings, warnings
+    kept = []
+    for row in readings:
+        if row["provider"] == override.get("provider") and row["used_percent"] < 100:
+            warnings = [*warnings, f"{row['provider']}/{row['window']}: {row['used_percent']}% "
+                        "acima do limite, liberado pelo autor"]
+            continue
+        kept.append(row)
+    return kept, warnings
+
+
+def grant_override(run_dir, provider, expires_at, reason, epoch=None):
+    """Grava a liberação pontual do autor no estado e no log."""
+    import sk_state
+
+    epoch = time.time() if epoch is None else epoch
+    if expires_at <= epoch:
+        raise ValueError("expires_at no passado")
+    if not reason.strip():
+        raise ValueError("motivo obrigatório")
+    with sk_state.file_lock(run_dir):
+        state = sk_state.load_state(run_dir)
+        state["quota_override"] = {"provider": provider, "granted_at": int(epoch),
+                                   "expires_at": int(expires_at), "reason": reason}
+        sk_state.save_state(run_dir, state)
+    until = datetime.fromtimestamp(expires_at).astimezone().strftime("%d/%m %H:%M")
+    sk_state.log_line(run_dir, "quota",
+                      f"liberação do autor: {provider} até {until} ou 100%; motivo: {reason}")
+    return state["quota_override"]
+
+
+def evaluate(previous, readings, warnings):
+    # >90 pausa; exatamente 90 não libera uma pausa que já estava ativa.
+    paused = previous.get("paused", False)
+    blocked = [
+        r
+        for r in readings
+        if (
+            r["used_percent"] > THRESHOLD_PERCENT
+            or (paused and r["used_percent"] == THRESHOLD_PERCENT)
+        )
+    ]
+    return {
+        "paused": bool(blocked),
+        "blocked": blocked,
+        "warnings": sorted(set(warnings)),
+        "action": "wait" if blocked else "continue",
+        "reason": "quota"
+        if blocked
+        else ("unavailable" if warnings else "below_threshold"),
+    }
+
+
+def wake_plan(blocked, previous, epoch):
+    """Calcula (basis, wake_at, retry_minutes) do despertar da pausa.
+
+    Retorna (plano, reaproveitado): reaproveitado = backoff anterior ainda pendente."""
+    resets = [row.get("resets_at") for row in blocked]
+    known_reset = bool(resets) and all(
+        isinstance(reset, (int, float)) and math.isfinite(reset) and reset > epoch
+        for reset in resets
+    )
+    retry = HEARTBEAT_RETRY_MINUTES
+    if known_reset:
+        target = max(resets) + HEARTBEAT_RESET_GRACE_SECONDS
+    else:
+        if previous and previous.get("basis") == "backoff":
+            if previous["wake_at"] > epoch:
+                return previous, True
+            retry = min(2 * previous["retry_minutes"], HEARTBEAT_MAX_RETRY_MINUTES)
+        target = epoch + retry * 60
+    return {
+        "basis": "reset" if known_reset else "backoff",
+        "wake_at": math.ceil(target / 60) * 60,
+        "retry_minutes": retry,
+    }, False
+
+
+def heartbeat_schedule(blocked, previous, epoch):
+    """Propõe a agenda da pausa; o app continua sendo dono do heartbeat."""
+    plan, reused = wake_plan(blocked, previous, epoch)
+    if reused:
+        return plan
+    start = datetime.fromtimestamp(plan["wake_at"], timezone.utc).strftime(
+        "%Y%m%dT%H%M%SZ"
+    )
+    return {
+        **plan,
+        # Fixar o segundo evita a dispersão do app para intervalos de uma hora ou mais.
+        "rrule": (
+            f"DTSTART:{start}\nRRULE:FREQ=MINUTELY;INTERVAL={plan['retry_minutes']};"
+            "BYSECOND=0"
+        ),
+    }
+
+
+def check(run_dir, collector=collect, epoch=None):
+    # Os runners passam `--run` como texto (BUG-242): normalize antes de montar caminhos.
+    run_dir = Path(run_dir)
+    # Watchdog, cron e runner podem consultar ao mesmo tempo: uma amostra antiga
+    # não pode sobrescrever a avaliação mais nova de outro processo.
+    with open(run_dir / ".quota.lock", "a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        return _check(run_dir, collector, epoch)
+
+
+def _check(run_dir, collector, epoch):
+    """Avalia fora do lock de estado; revalida status/pausa manual antes de gravar."""
+    import sk_state
+
+    epoch = time.time() if epoch is None else epoch
+    with sk_state.file_lock(run_dir):
+        state = sk_state.load_state(run_dir)
+        if state.get("status") != "running":
+            return {"action": "stop", "reason": state.get("status"), "warnings": []}
+        if (state.get("recovery") or {}).get("mode") == "manual":
+            return {"action": "stop", "reason": "recovery_disarmed", "warnings": []}
+        sources = sources_for(state)
+    readings, warnings = [], []
+    for provider in sources:
+        rows, messages = collector(run_dir, provider, state, epoch)
+        readings.extend(rows)
+        warnings.extend(messages)
+    if not sources:
+        warnings.append("nenhuma fonte de cota identificada; proteção indisponível")
+    with sk_state.file_lock(run_dir):
+        current = sk_state.load_state(run_dir)
+        if current.get("status") != "running":
+            return {"action": "stop", "reason": current.get("status"), "warnings": []}
+        if (current.get("recovery") or {}).get("mode") == "manual":
+            return {"action": "stop", "reason": "recovery_disarmed", "warnings": []}
+        previous = current.get("quota") or initial_state()
+        readings, warnings = apply_override(
+            current.get("quota_override"), readings, warnings, epoch
+        )
+        result = evaluate(previous, readings, warnings)
+        if result["paused"] and (current.get("recovery") or {}).get("mode") == "heartbeat":
+            result["heartbeat_schedule"] = heartbeat_schedule(
+                result["blocked"], previous.get("heartbeat_schedule"), epoch
+            )
+        changed = any(
+            previous.get(k) != result[k] for k in ("paused", "blocked", "warnings")
+        )
+        current["quota"] = {**result, "checked_at": epoch, "sources": sources}
+        if result["paused"] and previous.get("wait"):
+            current["quota"]["wait"] = previous["wait"]
+        current["quota"]["resumed_at"] = (
+            int(epoch)
+            if previous.get("paused") and not result["paused"]
+            else previous.get("resumed_at")
+        )
+        sk_state.save_state(run_dir, current)
+    if changed:
+        detail = ", ".join(
+            f"{r['provider']}/{r['bucket']}/{r['window']}={r['used_percent']}%"
+            for r in result["blocked"]
+        )
+        sk_state.log_line(
+            run_dir, "quota", f"{result['action']}: {detail or result['reason']}"
+        )
+        for warning in result["warnings"]:
+            sk_state.log_line(
+                run_dir, "quota", f"AVISO: {warning}; continuar onde não há leitura"
+            )
+    return result
+
+
+def run_models(run_dir):
+    """Modelos Claude do run (orquestrador + papéis nativos); None sem perfil."""
+    try:
+        state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+        roles = (state.get("profile") or {}).get("roles")
+        if not isinstance(roles, dict):
+            return None
+        models = [
+            str(spec.get("model", ""))
+            for spec in roles.values()
+            if isinstance(spec, dict) and not spec.get("runner")
+        ]
+        models.append(str((state.get("orchestrator") or {}).get("model", "")))
+        return [m for m in models if m]
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def capture(run_dir, provider, data, epoch=None):
+    epoch = time.time() if epoch is None else epoch
+    models = run_models(run_dir) if provider == "claude" else None
+    readings, warnings = normalize(provider, data, epoch, models)
+    path = sample_path(run_dir, provider)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".quota-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(
+                {"observed_at": epoch, "readings": readings, "warnings": warnings},
+                stream,
+            )
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return {"captured": provider, "warnings": warnings}
+
+
+def stop_reason(state):
+    """Motivo para a espera parar, ou None; leitura local do state.json já carregado."""
+    if state.get("status") != "running":
+        return str(state.get("status"))
+    if (state.get("recovery") or {}).get("mode") == "manual":
+        return "recovery_disarmed"
+    return None
+
+
+def sleep_until(run_dir, max_hours=SLEEP_DEFAULT_MAX_HOURS, clock=time.time, sleeper=time.sleep):
+    """Espera local pelo reset: (resultado, exit). Sem rede, cota ou modelo."""
+    import sk_state
+
+    pid = os.getpid()
+    started = clock()
+    with sk_state.file_lock(run_dir):
+        state = sk_state.load_state(run_dir)
+        reason = stop_reason(state)
+        if reason:
+            return {"action": "stop", "reason": reason}, 20
+        quota = state.get("quota") or initial_state()
+        if not quota.get("paused"):
+            return {"action": "wake", "reason": "not_paused"}, 0
+        plan, _ = wake_plan(quota.get("blocked") or [], quota.get("wait"), started)
+        wait = {
+            "basis": plan["basis"],
+            "wake_at": plan["wake_at"],
+            "retry_minutes": plan["retry_minutes"],
+            "pid": pid,
+            "started_at": started,
+        }
+        quota["wait"] = wait
+        state["quota"] = quota
+        sk_state.save_state(run_dir, state)
+    local = datetime.fromtimestamp(wait["wake_at"]).astimezone().strftime("%d/%m %H:%M")
+    sk_state.log_line(
+        run_dir, "quota", f"espera local ({wait['basis']}) até {local}; pid {pid}"
+    )
+    deadline = started + max_hours * 3600
+    while True:
+        state = sk_state.load_state(run_dir)
+        reason = stop_reason(state)
+        if reason:
+            return {"action": "stop", "reason": reason}, 20
+        current = state.get("quota") or {}
+        if not current.get("paused"):
+            return {"action": "wake", "reason": "released"}, 0
+        if (current.get("wait") or {}).get("pid") != pid:
+            return {"action": "stop", "reason": "superseded"}, 20
+        now = clock()
+        if now >= wait["wake_at"]:
+            return {"action": "wake", "reason": wait["basis"], "wake_at": wait["wake_at"]}, 0
+        if now >= deadline:
+            return {"action": "wake", "reason": "max_hours", "wake_at": wait["wake_at"]}, 0
+        sleeper(max(0.0, min(SLEEP_SLICE_SECONDS, wait["wake_at"] - now, deadline - now)))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("check", "wait", "capture", "sleep", "override"))
+    parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--provider", choices=PROVIDERS)
+    parser.add_argument("--capture", choices=PROVIDERS, help="só com check")
+    parser.add_argument("--max-hours", type=float, default=SLEEP_DEFAULT_MAX_HOURS)
+    parser.add_argument("--poll", type=float, default=POLL_SECONDS)
+    parser.add_argument("--expires-at", type=float, help="override: epoch de expiração")
+    parser.add_argument("--reason", default="", help="override: pedido literal do autor")
+    args = parser.parse_args(argv)
+    if not (args.run / "state.json").is_file():
+        parser.error("run sem state.json")
+    if args.command == "capture":
+        if not args.provider:
+            parser.error("capture exige --provider")
+        try:
+            print(json.dumps(capture(args.run, args.provider, json.load(sys.stdin))))
+            return 0
+        except (ValueError, TypeError, KeyError):
+            parser.error("JSON de cota inválido")
+    if args.command == "override":
+        if not args.provider or args.expires_at is None:
+            parser.error("override exige --provider e --expires-at")
+        try:
+            print(json.dumps(grant_override(args.run, args.provider, args.expires_at,
+                                            args.reason), ensure_ascii=False))
+            return 0
+        except ValueError as error:
+            parser.error(str(error))
+    if args.command == "sleep":
+        if args.max_hours <= 0 or not math.isfinite(args.max_hours):
+            parser.error("--max-hours deve ser finito e > 0")
+        result, code = sleep_until(args.run, args.max_hours)
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        return code
+    if args.capture:
+        if args.command != "check":
+            parser.error("--capture só vale com check")
+        try:
+            capture(args.run, args.capture, json.load(sys.stdin))
+        except (ValueError, TypeError, KeyError):
+            parser.error("JSON de cota inválido")
+    if args.poll < 1 or not math.isfinite(args.poll):
+        parser.error("--poll deve ser finito e >= 1 segundo")
+    while True:
+        result = check(args.run)
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        if result["action"] != "wait" or args.command == "check":
+            return {"continue": 0, "wait": 10, "stop": 20}[result["action"]]
+        time.sleep(args.poll)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
