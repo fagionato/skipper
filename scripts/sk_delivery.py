@@ -262,20 +262,20 @@ def approve(state, kind, request_id, reply, expected_revision, now):
 def record_test_gate(state, record):
     require_candidate(state)
     if record.get("candidate_id") != candidate_id(state):
-        raise DeliveryError("candidate_stale", "o test-all rodou em outro candidato")
+        raise DeliveryError("candidate_stale", "o gate do candidato rodou em outro candidato")
     state["test_gate"] = copy.deepcopy(record)
     state.setdefault("test_gate_attempts", []).append(copy.deepcopy(record))
     touch(state)
 
 
 def require_test_gate(state):
-    """D-065: com o PR aberto antes do test-all, o merge exige o verde no SHA do candidato."""
+    """D-065: com o PR aberto antes do gate, o merge exige o verde no SHA do candidato."""
     if not state.get("test_gate_required"):
         return
     gate = state.get("test_gate") or {}
     if (gate.get("candidate_id") != candidate_id(state) or gate.get("passed") is not True
             or gate.get("head_sha") != state["candidate"]["identity"]["head_sha"]):
-        raise DeliveryError("test_gate_pending", "make test-all verde no SHA do candidato pendente (sk_unit.py test-gate)")
+        raise DeliveryError("test_gate_pending", "gate do candidato verde no SHA pendente (sk_unit.py test-gate)")
 
 
 def eligibility(state, foundation):

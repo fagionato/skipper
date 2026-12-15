@@ -33,7 +33,7 @@ def head_sha(p):
                         f"refs/heads/{p['headRefName']}"], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
 if a[:2] == ["repo", "view"]:
-    print(json.dumps({"id": "R_fixture", "nameWithOwner": "test/Achei", "url": "https://example.test/test/Achei"}))
+    print(json.dumps({"id": "R_fixture", "nameWithOwner": "test/demo", "url": "https://example.test/test/demo"}))
 elif a[:1] == ["api"]:
     if a[1].endswith("/protection"):
         print("branch protection unavailable on Free private repository", file=sys.stderr); sys.exit(1)
@@ -44,9 +44,9 @@ elif a[:1] == ["api"]:
               "state": p["state"].lower(), "merged": p["state"] == "MERGED", "merged_at": p["mergedAt"],
               "merge_commit_sha": p.get("merge_commit_sha"),
               "base": {"ref": p.get("baseRefName", "main"), "sha": main,
-                       "repo": {"node_id": p.get("baseRepoId", "R_fixture"), "full_name": "test/Achei"}},
+                       "repo": {"node_id": p.get("baseRepoId", "R_fixture"), "full_name": "test/demo"}},
               "head": {"ref": p["headRefName"], "sha": head_sha(p),
-                       "repo": {"node_id": p.get("headRepoId", "R_fixture"), "full_name": "test/Achei"}}}))
+                       "repo": {"node_id": p.get("headRepoId", "R_fixture"), "full_name": "test/demo"}}}))
 elif a[:2] == ["pr", "list"]:
     head = opt("--head")
     print(json.dumps([{"number": p["number"], "url": p["url"], "headRefName": p["headRefName"]}
@@ -94,7 +94,7 @@ else:
 
 FAKE_MAKE = r'''#!/bin/sh
 if [ "$FAKE_MAKE_FAIL" = "$1" ]; then echo "erro simulado em $1"; exit 2; fi
-if [ "$1" = "gen" ]; then mkdir -p Achei.xcodeproj; fi
+if [ "$1" = "gen" ]; then mkdir -p Demo.xcodeproj; fi
 echo "make $1 ok"
 '''
 
@@ -129,10 +129,12 @@ class Base(unittest.TestCase):
         self.addCleanup(notes.stop)
 
         sh(root, "git", "init", "-q", "--bare", "-b", "main", "origin.git")
-        sh(root, "git", "clone", "-q", "origin.git", "Achei")
-        self.can = root / "Achei"
+        sh(root, "git", "clone", "-q", "origin.git", "demo")
+        self.can = root / "demo"
         (self.can / ".gitignore").write_text("*.xcodeproj/\nbuild/\n/android/gradlew\n")
-        (self.can / "README.md").write_text("achei\n")
+        fixture = Path(__file__).resolve().parent / "fixtures" / "ios-android.skipper.toml"
+        (self.can / ".skipper.toml").write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+        (self.can / "README.md").write_text("demo\n")
         sh(self.can, "git", "add", "-A")
         sh(self.can, "git", "commit", "-q", "-m", "init")
         sh(self.can, "git", "push", "-q", "origin", "HEAD:main")
@@ -167,6 +169,12 @@ class Base(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["failed"]["check"], check, out)
         return out
+
+    def write_config(self, text):
+        (self.can / ".skipper.toml").write_text(text, encoding="utf-8")
+
+    def minimal_config(self):
+        self.write_config('[project]\nid = "demo"\nname = "Demo"\n')
 
     def state(self, unit="US-001"):
         st = sk_state.load_state(self.run_dir)
@@ -276,13 +284,27 @@ class OpenTests(Base):
         self.assertEqual(out["branch"], "feat/us-001-titulo-legal")
         wt = Path(out["worktree"])
         self.assertEqual(wt, self.root / "wts" / "run" / "US-001")
-        self.assertTrue((wt / "Achei.xcodeproj").is_dir())
+        self.assertTrue((wt / "Demo.xcodeproj").is_dir())
         u = self.state()
         self.assertEqual((u["status"], u["branch"]), ("in_progress", "feat/us-001-titulo-legal"))
         self.assertEqual(u["base_main"], sh(self.can, "git", "rev-parse", "origin/main"))
         self.assertEqual(sk_state.load_state(self.run_dir)["current_us"], "US-001")
         self.assertEqual(sh(wt, "git", "branch", "--show-current"), u["branch"])
         self.assertIn("[open]", (self.run_dir / "RUN_LOG.md").read_text())
+
+    def test_open_with_neutral_adapter_skips_bootstrap(self):
+        self.minimal_config()
+        seen, original = [], sk_unit.run
+
+        def spy(cmd, *args, **kwargs):
+            seen.append(list(cmd))
+            return original(cmd, *args, **kwargs)
+
+        with mock.patch.object(sk_unit, "run", spy):
+            out = self.ok("open")
+        self.assertIn("sem_bootstrap", out["done"])
+        self.assertFalse((Path(out["worktree"]) / "Demo.xcodeproj").exists())
+        self.assertFalse([cmd for cmd in seen if cmd[:1] == ["make"]], seen)
 
     def test_idempotent(self):
         first = self.ok("open")
@@ -297,7 +319,7 @@ class OpenTests(Base):
 
     def test_no_gen(self):
         out = self.ok("open", "US-001", "--no-gen")
-        self.assertFalse((Path(out["worktree"]) / "Achei.xcodeproj").exists())
+        self.assertFalse((Path(out["worktree"]) / "Demo.xcodeproj").exists())
 
     def test_gen_failure(self):
         os.environ["FAKE_MAKE_FAIL"] = "gen"
@@ -325,6 +347,18 @@ class OpenTests(Base):
 
 
 class HygieneTests(Base):
+    def test_ignore_generated_globs_come_from_adapter(self):
+        wt = self.opened()
+        self.commit(wt, "foo.generated")
+        out = self.ok("hygiene", "US-001", "--trailer", "Co-Authored-By: Outro <o@x>")
+        self.assertNotIn("foo.generated", " ".join(out["warnings"]))
+        self.write_config(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[hygiene]\nignore_generated = ["*.generated"]\n'
+        )
+        out = self.ok("hygiene", "US-001", "--trailer", "Co-Authored-By: Outro <o@x>")
+        self.assertIn("foo.generated", " ".join(out["warnings"]))
+
     def test_happy_and_warnings(self):
         wt = self.opened()
         self.commit(wt, "a.orig")
@@ -566,6 +600,16 @@ class TestGateTests(Base):
         Path(self.state()["delivery"]["test_gate"]["log"]).write_text("adulterado")
         self.fails("merge", "test_gate_pending")
 
+    def test_test_gate_without_candidate_fails_citing_the_adapter_key(self):
+        self.android_with_pr()
+        self.write_config(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[delivery.android]\neach_sha = ["make android-test"]\n'
+        )
+        code, out = self.call("test-gate")
+        self.assertEqual(code, 2, out)
+        self.assertIn("delivery.android.candidate", out["failed"]["detail"])
+
     def test_merge_sem_test_gate_e_recusado(self):
         self.android_with_pr()
         started = self.ok("review-final", "US-001", "--start")
@@ -606,6 +650,27 @@ class PlatformTests(Base):
         brief.write_text("# Brief\n")
         self.ok("artifacts", unit, "--brief", str(brief))
 
+    def test_android_open_without_each_sha_fails_citing_the_adapter_key(self):
+        self.minimal_config()
+        self.set_unit(platform="android", risk="alto")
+        brief = self.root / "brief.md"
+        brief.write_text("# Brief\n")
+        self.ok("artifacts", "US-001", "--brief", str(brief))
+        code, out = self.call("open")
+        self.assertEqual(code, 2, out)
+        self.assertIn("delivery.android.each_sha", out["failed"]["detail"])
+        self.assertFalse((self.root / "wts" / "run" / "US-001").exists())
+
+    def test_android_brief_budget_comes_from_adapter(self):
+        fixture = (self.can / ".skipper.toml").read_text(encoding="utf-8")
+        self.write_config(fixture.replace("brief_max_tokens = 25000", "brief_max_tokens = 10"))
+        self.set_unit(platform="android", risk="alto")
+        brief = self.root / "brief.md"
+        brief.write_text("x" * 44)
+        out = self.fails("artifacts", "brief_grande", "US-001", "--brief", str(brief))
+        self.assertIn("10", out["failed"]["detail"])
+        self.assertIsNone(self.state()["brief_path"])
+
     def test_android_open_requires_the_registered_brief(self):
         self.set_unit(platform="android", risk="alto")
         out = self.fails("open", "missing_brief")
@@ -625,7 +690,7 @@ class PlatformTests(Base):
         out = self.ok("open")
         self.assertEqual(out["platform"], "android")
         self.assertIn("sem_gen_android", out["done"])
-        self.assertFalse((Path(out["worktree"]) / "Achei.xcodeproj").exists())
+        self.assertFalse((Path(out["worktree"]) / "Demo.xcodeproj").exists())
         self.assertEqual(self.state()["platform"], "android")
 
     def test_android_open_warns_on_low_disk_without_blocking(self):
@@ -990,7 +1055,7 @@ class DesignReviewTests(Base):
         with mock.patch.dict(os.environ, {"GH_REPO": "other/repo", "GH_HOST": "wrong.test"}), mock.patch.object(sk_unit, "run", spy):
             self.ok("merge")
         calls = [cmd for cmd in seen if cmd[:3] == ["gh", "pr", "merge"]]
-        self.assertEqual(calls[0][calls[0].index("--repo") + 1], "example.test/test/Achei")
+        self.assertEqual(calls[0][calls[0].index("--repo") + 1], "example.test/test/demo")
         api = [cmd for cmd in seen if cmd[:2] == ["gh", "api"]]
         self.assertTrue(all(cmd[cmd.index("--hostname") + 1] == "example.test" for cmd in api))
 
@@ -2229,6 +2294,17 @@ class ConcurrentIntegrationTests(Base):
         self.assertEqual(self.notify.call_count, 1)
         self.assertTrue(Path(source).is_dir())
 
+    def test_integration_checks_without_integration_commands_fails_citing_key(self):
+        self.ready()
+        self.race()
+        self.write_config(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[delivery.android]\neach_sha = ["make android-test"]\n'
+        )
+        code, out = self.call("integration-checks")
+        self.assertEqual(code, 2, out)
+        self.assertIn("delivery.android.integration", out["failed"]["detail"])
+
     def test_integration_complete_removes_source_cache_and_builds(self):
         source = Path(self.ready())
         cache = source.parent / f".gradle-{source.name}"
@@ -2656,7 +2732,7 @@ class QaTests(Base):
         self.assertFalse(Path(wt).exists())
         self.assertEqual(sh(self.can, "git", "branch", "--show-current"), branch)
         self.assertEqual(self.state()["status"], "awaiting_user_qa")
-        self.assertTrue((self.can / "Achei.xcodeproj").is_dir())
+        self.assertTrue((self.can / "Demo.xcodeproj").is_dir())
         self.assertTrue(self.ok("qa-prepare")["already"])
 
     def test_prepare_build_failure(self):
@@ -2671,7 +2747,7 @@ class QaTests(Base):
     def test_prepare_no_build(self):
         self.prready()
         self.ok("qa-prepare", "US-001", "--no-build")
-        self.assertFalse((self.can / "Achei.xcodeproj").exists())
+        self.assertFalse((self.can / "Demo.xcodeproj").exists())
 
     def test_prepare_requires_published_and_synced(self):
         wt = self.opened()
