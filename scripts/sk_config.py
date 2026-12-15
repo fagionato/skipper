@@ -2,10 +2,11 @@
 """Adaptador `.skipper.toml` do Skipper: localiza, lê e aplica os defaults da S1a.
 
 Uso:
-  sk_config.py [--repo <checkout>]
+  sk_config.py [--repo <checkout>] [--config <arquivo>]
 
 Sem `--repo`, procura `.skipper.toml` subindo a partir do diretório atual. Com `--repo`, a busca
-parte do checkout canônico informado. Imprime o adaptador normalizado em JSON e sai 2 com erro
+parte do checkout canônico informado. Com `--config`, lê explicitamente o arquivo informado (útil
+para adaptadores fora do repositório). Imprime o adaptador normalizado em JSON e sai 2 com erro
 claro quando o arquivo não existe.
 
 Chaves desta fase:

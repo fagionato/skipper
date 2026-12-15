@@ -46,11 +46,21 @@ DEFAULTS = {
 
 
 def parser_options(options=None) -> dict:
+    if options is not None and not isinstance(options, dict):
+        raise ValueError("queue.options deve ser uma tabela")
+    raw = dict(options or {})
     merged = dict(DEFAULTS)
-    if options:
-        if not isinstance(options, dict):
-            raise ValueError("queue.options deve ser uma tabela")
-        merged.update(options)
+    execution_dir = raw.get("execution_dir")
+    if isinstance(execution_dir, str) and execution_dir.strip():
+        clean = execution_dir.strip().strip("/")
+        merged["execution_dir"] = clean
+        if "plan_file" not in raw:
+            merged["plan_file"] = f"{clean}/plan.md"
+        if "units_dir" not in raw:
+            merged["units_dir"] = f"{clean}/units"
+        if "spikes_dir" not in raw:
+            merged["spikes_dir"] = f"{clean}/spikes"
+    merged.update(raw)
     for key in (
         "execution_dir",
         "plan_file",
@@ -619,7 +629,9 @@ def source_ref(ref):
 
 
 def resolve(repo, ref=None, options=None, selector=None):
-    if isinstance(repo, argparse.Namespace):
+    if isinstance(repo, argparse.Namespace) or (
+        hasattr(repo, "repo") and not isinstance(repo, (str, Path))
+    ):
         args = repo
         opts = parser_options(options)
         selector = _selector_from_namespace(args)

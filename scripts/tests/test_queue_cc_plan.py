@@ -39,6 +39,17 @@ class CcPlanTestBase(unittest.TestCase):
 
 
 class ResolveAndOrderingTests(CcPlanTestBase):
+    def test_execution_dir_derives_plan_and_unit_paths_by_default(self):
+        opts = cc_plan.parser_options({"execution_dir": "docs/plano"})
+        self.assertEqual(opts["plan_file"], "docs/plano/plan.md")
+        self.assertEqual(opts["units_dir"], "docs/plano/units")
+        self.assertEqual(opts["spikes_dir"], "docs/plano/spikes")
+        explicit = cc_plan.parser_options(
+            {"execution_dir": "docs/plano", "plan_file": "outro/p.md"}
+        )
+        self.assertEqual(explicit["plan_file"], "outro/p.md")
+        self.assertEqual(explicit["units_dir"], "docs/plano/units")
+
     def test_milestone_resolve_order_external_deps_and_include_deps(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.fixture_repo(tmp)
