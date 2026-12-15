@@ -17,6 +17,7 @@ Chaves desta fase:
   [gate]    pr_checks=[]
   [locks]   merge="skipper-merge.lock", merge_legacy=[], resources={}
   [sandbox] extra_ro=[], extra_rw=[], env=[]
+  [queue]   parser="", ref="origin/main", options={}
   [delivery.android] each_sha=[], candidate=[], candidate_timeout_s=10800,
                      integration=[], device="", device_lock_script="",
                      brief_max_tokens=25000
@@ -65,6 +66,7 @@ _DEFAULT_SECTIONS = {
         "resources": {},
     },
     "sandbox": {"extra_ro": [], "extra_rw": [], "env": []},
+    "queue": {"parser": "", "ref": "origin/main", "options": {}},
     "delivery": {
         "android": {
             "each_sha": [],
@@ -113,8 +115,16 @@ def _expand_path(raw, home: Path | None = None, base_dir: Path | None = None) ->
     return str(path)
 
 
-def find_config(repo=None) -> Path:
-    """Localiza `.skipper.toml` na raiz do checkout informado (ou subindo a partir do cwd)."""
+def find_config(repo=None, config=None) -> Path:
+    """Localiza `.skipper.toml` na raiz do checkout informado (ou sobe a partir do cwd).
+
+    Com `config`, usa explicitamente o arquivo informado (útil para adaptadores fora do repo).
+    """
+    if config is not None:
+        candidate = Path(config).expanduser().resolve()
+        if not candidate.is_file():
+            raise ConfigError(f"adaptador não encontrado: {candidate}")
+        return candidate
     start = Path(repo if repo is not None else os.getcwd()).expanduser().resolve()
     if start.is_file():
         start = start.parent
@@ -338,19 +348,38 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
     delivery = dict(delivery_raw)
     delivery["android"] = android
 
+    queue_raw = _table(raw, "queue", path)
+    queue = dict(queue_raw)
+    queue["parser"] = _optional_string(queue_raw.get("parser"), "queue.parser", path)
+    ref_value = queue_raw.get("ref", "origin/main")
+    if ref_value is None:
+        ref_value = "origin/main"
+    if not isinstance(ref_value, str):
+        raise ConfigError(f"queue.ref deve ser texto em {path}")
+    queue["ref"] = ref_value.strip()
+    options_raw = queue_raw.get("options", {})
+    if options_raw is None:
+        options_raw = {}
+    if not isinstance(options_raw, dict):
+        raise ConfigError(f"[queue.options] deve ser uma tabela em {path}")
+    queue["options"] = copy.deepcopy(options_raw)
+    if "on_done" in queue and queue["on_done"] is not None and not isinstance(queue["on_done"], str):
+        raise ConfigError(f"queue.on_done deve ser texto em {path}")
+
     return {
         "verify": verify,
         "hygiene": hygiene,
         "gate": gate,
         "locks": locks,
         "sandbox": sandbox,
+        "queue": queue,
         "delivery": delivery,
     }
 
 
-def load_config(repo=None, home=None) -> dict:
+def load_config(repo=None, home=None, config=None) -> dict:
     """Lê o adaptador e devolve um dict com os defaults desta fase."""
-    path = find_config(repo)
+    path = find_config(repo, config=config)
     try:
         with path.open("rb") as handle:
             raw = tomllib.load(handle)
@@ -414,8 +443,11 @@ def load_config(repo=None, home=None) -> dict:
     return result
 
 
-def try_load(repo=None, home=None) -> dict | None:
+def try_load(repo=None, home=None, config=None) -> dict | None:
     """Como `load_config`, mas devolve None só quando o adaptador não existe; inválido propaga."""
+    if config is not None:
+        find_config(repo, config=config)
+        return load_config(repo, home=home, config=config)
     try:
         find_config(repo)
     except ConfigError:
@@ -431,11 +463,12 @@ find = find_config
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", help="checkout canônico onde procurar .skipper.toml")
+    parser.add_argument("--config", help="caminho explícito de um adaptador .skipper.toml")
     parser.add_argument("repo_pos", nargs="?", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     repo = args.repo or args.repo_pos
     try:
-        config = load_config(repo)
+        config = load_config(repo, config=args.config)
     except ConfigError as exc:
         print(f"sk_config: {exc}", file=sys.stderr)
         return 2

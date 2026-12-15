@@ -1,0 +1,19 @@
+schema = 1
+
+[project]
+id = "demo-cc-plan"
+name = "Demo CC Plan"
+
+[queue]
+parser = "cc_plan"
+ref = ""
+
+[queue.options]
+execution_dir = "docs/execution"
+plan_file = "docs/execution/plan.md"
+units_dir = "docs/execution/units"
+spikes_dir = "docs/execution/spikes"
+id_prefix = "CC"
+order_policy = "plan-order-v1"
+include_deps_default = false
+allow_create_units = false

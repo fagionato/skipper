@@ -1,0 +1,19 @@
+schema = 1
+
+[project]
+id = "demo-stories"
+name = "Demo Stories"
+
+[queue]
+parser = "stories_md"
+ref = ""
+
+[queue.options]
+stories_file = "STORIES.md"
+bugs_file = "BUG_REPORTS.md"
+spec_file = "SPEC.md"
+phase_section = "16"
+default_platform = "ios"
+platforms = ["ios", "android"]
+include_phase_bugs = true
+allow_platform_both = false
