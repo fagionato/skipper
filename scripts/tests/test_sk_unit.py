@@ -306,6 +306,22 @@ class OpenTests(Base):
         self.assertFalse((Path(out["worktree"]) / "Demo.xcodeproj").exists())
         self.assertFalse([cmd for cmd in seen if cmd[:1] == ["make"]], seen)
 
+    def test_open_passes_bootstrap_timeout_from_adapter(self):
+        fixture = (self.can / ".skipper.toml").read_text(encoding="utf-8")
+        self.write_config(
+            fixture.replace("bootstrap_timeout_s = 900", "bootstrap_timeout_s = 1234")
+        )
+        seen, original = [], sk_unit.run
+
+        def spy(cmd, cwd=None, timeout=300, env=None):
+            if list(cmd)[:1] == ["make"]:
+                seen.append(timeout)
+            return original(cmd, cwd, timeout, env)
+
+        with mock.patch.object(sk_unit, "run", spy):
+            self.ok("open")
+        self.assertEqual(seen, [1234])
+
     def test_idempotent(self):
         first = self.ok("open")
         second = self.ok("open")
@@ -2306,6 +2322,23 @@ class ConcurrentIntegrationTests(Base):
         self.assertEqual(code, 2, out)
         self.assertIn("delivery.android.integration", out["failed"]["detail"])
 
+    def test_integration_checks_rejects_integration_missing_each_sha_or_candidate(self):
+        self.ready()
+        self.race()
+        self.ok("integration-prepare")
+        self.write_config(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[delivery.android]\n'
+            'each_sha = ["make android-test", "make parity"]\n'
+            'candidate = ["make test-all"]\n'
+            'integration = ["make android-test"]\n'
+        )
+        code, out = self.call("integration-checks")
+        self.assertEqual(code, 2, out)
+        detail = out["failed"]["detail"]
+        self.assertIn("delivery.android.integration", detail)
+        self.assertIn("make parity", detail)
+
     def test_integration_complete_removes_source_cache_and_builds(self):
         source = Path(self.ready())
         cache = source.parent / f".gradle-{source.name}"
@@ -2736,6 +2769,25 @@ class QaTests(Base):
         self.assertTrue((self.can / "Demo.xcodeproj").is_dir())
         self.assertTrue(self.ok("qa-prepare")["already"])
 
+    def test_prepare_passes_qa_build_timeout_from_adapter(self):
+        self.prready()
+        fixture = (self.can / ".skipper.toml").read_text(encoding="utf-8")
+        self.write_config(
+            fixture.replace("qa_build_timeout_s = 3600", "qa_build_timeout_s = 2345")
+        )
+        sh(self.can, "git", "add", ".skipper.toml")
+        sh(self.can, "git", "commit", "-q", "-m", "ajusta timeout de QA")
+        seen, original = [], sk_unit.run
+
+        def spy(cmd, cwd=None, timeout=300, env=None):
+            if list(cmd)[:1] == ["make"]:
+                seen.append(timeout)
+            return original(cmd, cwd, timeout, env)
+
+        with mock.patch.object(sk_unit, "run", spy):
+            self.ok("qa-prepare")
+        self.assertEqual(seen, [2345, 2345])
+
     def test_prepare_build_failure(self):
         self.prready()
         os.environ["FAKE_MAKE_FAIL"] = "build"
@@ -2808,6 +2860,11 @@ class QaTests(Base):
 
 
 class UsageTests(Base):
+    def test_command_argv_bad_quotes_raise_usage_citing_key(self):
+        with self.assertRaises(sk_unit.Usage) as caught:
+            sk_unit.command_argv("make gen 'x", "verify.bootstrap")
+        self.assertIn("verify.bootstrap", str(caught.exception))
+
     def test_bad_unit_and_unknown_unit(self):
         code, out = self.call("open", "XYZ")
         self.assertEqual(code, 2)

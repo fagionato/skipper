@@ -126,7 +126,10 @@ def run(cmd, cwd=None, timeout=300, env=None):
 
 
 def command_argv(spec, key: str) -> list[str]:
-    argv = shlex.split(str(spec))
+    try:
+        argv = shlex.split(str(spec))
+    except ValueError as exc:
+        raise Usage(f"{key} inválido no .skipper.toml: {exc}") from exc
     if not argv:
         raise Usage(f"{key} está vazio no .skipper.toml")
     return argv
@@ -590,7 +593,7 @@ def cmd_open(ctx: Ctx, args):
         else:
             for spec in bootstrap:
                 gen = run(command_argv(spec, "verify.bootstrap"), wt,
-                          timeout=verify["long_cmd_timeout_s"])
+                          timeout=verify["bootstrap_timeout_s"])
                 if gen.returncode != 0:
                     raise Fail("gen", f"{spec} falhou:\n{tail(gen)}")
             ctx.done.append("gen")
@@ -1193,12 +1196,25 @@ def cmd_integration_checks(ctx, args):
             "delivery.android.integration vazio/ausente no .skipper.toml: declare os "
             "comandos de validação da integração"
         )
+    spec_argvs = [
+        command_argv(spec, "delivery.android.integration") for spec in specs
+    ]
+    required = []
+    for key in ("each_sha", "candidate"):
+        for spec in android[key]:
+            required.append((spec, command_argv(spec, f"delivery.android.{key}")))
+    missing = [spec for spec, argv in required if argv not in spec_argvs]
+    if missing:
+        raise Usage(
+            "delivery.android.integration deve conter todos os comandos de "
+            "delivery.android.each_sha e delivery.android.candidate; faltam: "
+            + ", ".join(missing)
+        )
     records = []
     attempt = sk_delivery.identifier()
     ctx.heartbeat()
     seen_suffixes = set()
-    for index, spec in enumerate(specs):
-        command = command_argv(spec, "delivery.android.integration")
+    for index, (spec, command) in enumerate(zip(specs, spec_argvs)):
         result = run(command, wt, timeout=android["candidate_timeout_s"])
         suffix = re.sub(r"[^A-Za-z0-9_.-]+", "_", command[-1]).strip("_") or f"check-{index}"
         if suffix in seen_suffixes:
@@ -2217,7 +2233,7 @@ def cmd_qa_prepare(ctx: Ctx, args):
             commands.append(("verify.build", verify["build"]))
         for key, spec in commands:
             argv = command_argv(spec, key)
-            proc = run(argv, can, timeout=verify["long_cmd_timeout_s"])
+            proc = run(argv, can, timeout=verify["qa_build_timeout_s"])
             if proc.returncode != 0:
                 raise Fail("build", f"{spec} falhou no principal:\n{tail(proc)}", target=spec)
             ctx.done.append(done_tag(argv))
