@@ -1,0 +1,11 @@
+Você é o árbitro do pré-voo de um run da skill skipper no app Projeto Exemplo. Não edite nada no
+repositório. Escreva o briefing de cada unidade da fila abaixo, no formato dos nove campos de
+`<SKILL_DIR>/references/handoff-templates.md` § 0.1 (leia essa seção primeiro).
+
+  Checkout de leitura: <caminho com origin/main atual>
+  Fila: <IDs, títulos, fase, critérios abertos>
+
+Para cada unidade leia o bloco em STORIES.md (ou BUG_REPORTS.md), as § da SPEC citadas e o código que
+ela toca; confira com busca cada arquivo/símbolo que citar. Devolva um bloco Markdown por unidade com
+os nove campos, a classificação de risco com o motivo, as dependências entre unidades e a ordem
+sugerida, e a lista de decisões de produto previsíveis (pergunta + alternativas + recomendação).

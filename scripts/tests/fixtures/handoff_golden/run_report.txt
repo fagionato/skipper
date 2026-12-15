@@ -1,0 +1,24 @@
+## Relatório final
+
+- Run: <run-id> · escopo: <input> · período: <início>→<fim>
+- Resultado: <x US mergeadas / y aguardando autor / z puladas (já entregues)>
+- Por US: <US-NNN> — <título> — PR #<n> — <desfecho> (<pendência se houver>)
+
+### Resumo do que foi feito
+<3–6 bullets: funcionalidades, docs canônicos atualizados, decisões registradas>
+
+### Pendências abertas (se houver)
+- <US>: <pergunta/QA/asset> — <o que fazer>
+
+### Majors rejeitados na triagem (auditar)
+- <unidade> — PR #<n> — <achado> — <motivo> (ou "nenhum")
+
+### Candidatos a bug (do CONTEXTO.md)
+- <flake reincidente / achado fora do escopo / divergência SPEC × código> — <evidência> — registrar?
+  (só com pedido do autor, pelo <runbook>)
+
+### Métricas do run
+<saída de `sk_metrics.py report --run "$RUN_DIR"`: tokens por papel e por unidade, achados aceitos/
+rejeitados por severidade, rodadas; fontes sem leitura aparecem como indisponíveis, não como zero>
+
+Skill livre para um novo run? <sim/não (motivo)>

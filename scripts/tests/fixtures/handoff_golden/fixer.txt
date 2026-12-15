@@ -1,0 +1,16 @@
+O review adversarial da <US-NNN> (rodada <n>) levantou achados; o orquestrador fez a triagem e estes
+foram ACEITOS. Corrija CADA um (não há deferimento: se um deles estiver errado ou for inviável, PARE e
+explique com evidência). Não mexa no que não está na lista. Depois (tudo em primeiro plano; não deixe
+job em segundo plano nem encerre o turno "aguardando retomada"):
+- rode o gate da plataforma do que mudou: `ios` → `make build` + `make test TEST_ONLY=...`;
+  `android` → `make android-test` + `make parity` (+ `make test-all` só no caso do item 2 do
+  template §1; instrumentado só com `Scripts/run_android.py`, sem ele pare e reporte);
+- commit em pt-BR (trailer: <trailer>);
+- `git push` na mesma branch.
+
+Achados aceitos:
+<somente os aceitos, copiados literalmente do revisor, com a nota de triagem se houver>
+
+## Relatório final
+
+- Por achado → status (corrigido/defendido+motivo) + evidência (arquivo/teste).
