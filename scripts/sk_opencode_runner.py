@@ -333,6 +333,7 @@ def validate_android_cache(worktree, rw, extra_env):
 def _config_path(raw, home):
     text = str(raw).replace("${HOME}", str(home)).replace("$HOME", str(home))
     text = os.path.expandvars(text)
+    text = re.sub(r"/+", "/", text)
     if text == "~":
         return home
     if text.startswith("~/"):
@@ -347,7 +348,7 @@ def _path_variants(path):
 
 
 def _casefold_parts(path):
-    return tuple(part.casefold() for part in Path(path).parts)
+    return tuple(nfc(nfc(part).casefold()) for part in Path(path).parts)
 
 
 def _path_parts_variants(path):

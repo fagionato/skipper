@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -334,6 +335,7 @@ class Runner(unittest.TestCase):
         blocked = [
             "/", "..", "/Users", str(home.parent), str(link_parent),
             "~", "~/.ssh", "~/.ssh/id_rsa", "~/.SSH", "~/.Ssh/id_rsa",
+            "~//.ssh", "~//.ssh/id_rsa",
             "~/.gnupg", "~/.config", "~/.config/git", "~/.gradle", "~/.gradle/caches",
             "${HOME}/.GRADLE",
             str(state), str(state / "run-1"), str(state.parent),
@@ -341,6 +343,32 @@ class Runner(unittest.TestCase):
         ]
         for key in ("extra_ro", "extra_rw"):
             for value in blocked:
+                with self.subTest(key=key, value=value):
+                    (self.repo / ".skipper.toml").write_text(
+                        '[project]\nid = "demo"\n\n'
+                        f'[sandbox]\n{key} = [{json.dumps(value)}]\n',
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(runner.Usage) as caught:
+                        runner.sandbox_profile(
+                            self.repo, common, home=home, state_root=state
+                        )
+                    self.assertIn(f"sandbox.{key}", str(caught.exception))
+
+    def test_sandbox_rejects_nfd_candidates_against_nfc_home(self):
+        home = self.base / unicodedata.normalize("NFC", "Jos\u00e9") / "home"
+        state = home / "Library/Developer/skipper/runs/demo"
+        state.mkdir(parents=True)
+        (home / ".ssh").mkdir()
+        (home / ".ssh/id_rsa").write_text("chave", encoding="utf-8")
+        common = self.repo / ".git"
+        candidates = [
+            str(home), str(home / ".ssh"), str(home / ".ssh/id_rsa"),
+            str(home.parent), str(state), str(state / "run-1"),
+        ]
+        for key in ("extra_ro", "extra_rw"):
+            for nfc_value in candidates:
+                value = unicodedata.normalize("NFD", nfc_value)
                 with self.subTest(key=key, value=value):
                     (self.repo / ".skipper.toml").write_text(
                         '[project]\nid = "demo"\n\n'
@@ -364,7 +392,7 @@ class Runner(unittest.TestCase):
             '[project]\nid = "demo"\n\n'
             '[sandbox]\n'
             f'extra_ro = [{json.dumps(str(outside))}]\n'
-            'extra_rw = ["Library/Developer/Xcode"]\n',
+            'extra_rw = ["~/Library//Developer/Xcode"]\n',
             encoding="utf-8",
         )
         profile = runner.sandbox_profile(
