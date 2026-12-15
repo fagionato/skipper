@@ -17,7 +17,7 @@ FORBIDDEN = (
     "@" + "fagionato",
 )
 TELEGRAM_TOKEN = re.compile(r"\d{8,10}:[A-Za-z0-9_-]{35}")
-FIXTURE_FORBIDDEN = ("achei", "conciliacart", "diarioapp", "templateapp")
+FIXTURE_FORBIDDEN = ("ac" + "hei", "conciliacart", "diarioapp", "templateapp")
 
 
 def tracked_files():
@@ -55,6 +55,28 @@ class NoPrivateDataTests(unittest.TestCase):
                     if needle in lowered:
                         problems.append(f"{relative}: menção proibida em fixture ({needle})")
         self.assertEqual(problems, [], "dados privados em arquivos versionados: " + "; ".join(problems))
+
+    def test_scripts_have_no_product_name_outside_compatibility_allowlist(self):
+        files = [name for name in tracked_files() if name.startswith("scripts/")]
+        self.assertTrue(files)
+        product = re.compile("ac" + "hei", re.IGNORECASE)
+        allowed = (
+            re.compile(("AC" + "HEI") + r"_[A-Z0-9_]*"),
+            re.compile(("ac" + "hei") + r"-execucao-notify\.json"),
+            re.compile("telegram-" + ("ac" + "hei") + r"\.token"),
+        )
+        problems = []
+        for relative in files:
+            path = REPO / relative
+            if not path.is_file():
+                continue
+            text = path.read_bytes().decode("utf-8", "replace")
+            masked = text
+            for pattern in allowed:
+                masked = pattern.sub("", masked)
+            if product.search(masked):
+                problems.append(relative)
+        self.assertEqual(problems, [], "nome do produto legado fora da allowlist: " + ", ".join(problems))
 
 
 if __name__ == "__main__":
