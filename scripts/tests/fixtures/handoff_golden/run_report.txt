@@ -13,8 +13,8 @@
 ### Majors rejeitados na triagem (auditar)
 - <unidade> — PR #<n> — <achado> — <motivo> (ou "nenhum")
 
-### Candidatos a bug (do CONTEXTO.md)
-- <flake reincidente / achado fora do escopo / divergência SPEC × código> — <evidência> — registrar?
+### Candidatos a bug (do docs/HISTORICO-RUN.md)
+- <flake reincidente / achado fora do escopo / divergência docs/spec/EXEMPLO-SPEC.md × código> — <evidência> — registrar?
   (só com pedido do autor, pelo <runbook>)
 
 ### Métricas do run

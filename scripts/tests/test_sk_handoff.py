@@ -77,6 +77,7 @@ class HandoffRenderTests(unittest.TestCase):
     def test_section_0_and_reviewer_arbiter_literals_are_present(self):
         template = TEMPLATE.read_text(encoding="utf-8")
         literals = (
+            "Nota: §0 é lido pelo orquestrador; só os blocos de papel são renderizados pelo `sk_handoff`.",
             "## 0. Qualidade do prompt (leia antes de montar qualquer handoff)",
             "O template fixa a moldura",
             "O subagente começa do zero: só sabe o que o prompt diz e o que ele mesmo ler.",
@@ -95,9 +96,10 @@ class HandoffRenderTests(unittest.TestCase):
             "- **Cole o bloco da unidade.**",
             "- **Diga o porquê das restrições**",
             "- **Não repita a moldura**",
-            "- **Do `CONTEXTO.md`**",
+            "- **Do contexto do run**",
             "- **Teto de tamanho**",
             "- **Antes de enviar**",
+            "as regras do agente, a spec",
             "Formato da resposta (obrigatório):",
             "## Veredito",
             "APROVAR | MUDANÇAS NECESSÁRIAS",
@@ -112,6 +114,12 @@ class HandoffRenderTests(unittest.TestCase):
         for literal in literals:
             with self.subTest(literal=literal):
                 self.assertIn(literal, template)
+        section_0 = template.split("<!-- perfil: android_candidate -->", 1)[0]
+        self.assertNotIn("{{", section_0)
+        self.assertNotIn("{{#if", section_0)
+        self.assertNotIn("runbook-execucao.md", template)
+        self.assertNotIn("fixtures/BI", template)
+        self.assertNotIn("make android-build", template)
         self.assertNotIn("ac" + "hei", template.casefold())
 
     def test_android_conditional_only_with_android_candidate(self):
@@ -141,6 +149,160 @@ class HandoffRenderTests(unittest.TestCase):
         final_review = sk_handoff.render_handoff(android, "final_review")
         self.assertIn("Revisão final da entrega Android, somente leitura.", final_review)
         self.assertIn("Candidato:", final_review)
+
+    def test_standard_reviewer_evidence_period_stays_on_same_line(self):
+        config = load_fixture(STANDARD_CONFIG)
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn("`sk_unit.py hygiene` ok>.", reviewer)
+        self.assertNotIn("ok>\n.", reviewer)
+
+    def test_index_out_of_range_fails_closed(self):
+        config = load_fixture(STANDARD_CONFIG)
+        config["docs"]["canonical"] = [config["docs"]["canonical"][0]]
+        with self.assertRaises(sk_handoff.HandoffError) as caught:
+            sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn("docs.canonical[1]", str(caught.exception))
+
+        android = load_fixture(ANDROID_CONFIG)
+        android["delivery"]["android"]["each_sha"] = [
+            android["delivery"]["android"]["each_sha"][0]
+        ]
+        with self.assertRaises(sk_handoff.HandoffError) as caught:
+            sk_handoff.render_handoff(android, "reviewer")
+        self.assertIn("delivery.android.each_sha[1]", str(caught.exception))
+
+        template_text = TEMPLATE.read_text(encoding="utf-8")
+        extra = (
+            "{{docs.canonical[1]}} {{docs.canonical_stems[1]}} "
+            "{{guardrails.reviewer_checks[1]}} {{verify.bootstrap[1]}}"
+        )
+        template_text = template_text.replace("<<CAMPO 9>>", extra)
+        config = load_fixture(STANDARD_CONFIG)
+        config["docs"]["canonical"] = [config["docs"]["canonical"][0]]
+        config["guardrails"]["reviewer_checks"] = [config["guardrails"]["reviewer_checks"][0]]
+        config["verify"]["bootstrap"] = [config["verify"]["bootstrap"][0]]
+        with tempfile.TemporaryDirectory() as tmp:
+            template = Path(tmp) / "handoff-templates.md"
+            template.write_text(template_text, encoding="utf-8")
+            with self.assertRaises(sk_handoff.HandoffError) as caught:
+                sk_handoff.render_handoff(
+                    config, "reviewer", template_path=template
+                )
+            message = str(caught.exception)
+            for key in (
+                "docs.canonical[1]", "docs.canonical_stems[1]",
+                "guardrails.reviewer_checks[1]", "verify.bootstrap[1]",
+            ):
+                with self.subTest(key=key):
+                    self.assertIn(key, message)
+
+    def test_canonical_path_format_and_derived_docs(self):
+        config = load_fixture(STANDARD_CONFIG)
+        implementer = sk_handoff.render_handoff(config, "implementer")
+        self.assertIn("2. docs/spec/EXEMPLO-SPEC.md: <§x.y da US>", implementer)
+        self.assertIn(
+            "Consulte outras seções de docs/DEV-EXEMPLO.md, "
+            "docs/QUAL-EXEMPLO.md e docs/ARQ-EXEMPLO.md quando precisar;",
+            implementer,
+        )
+        self.assertNotIn("docs/index/docs", implementer)
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn(
+            "(docs/spec/EXEMPLO-SPEC.md, docs/ARQ-EXEMPLO.md, …)?",
+            reviewer,
+        )
+        pr_body = sk_handoff.render_handoff(config, "pr_body")
+        self.assertIn(
+            "<docs/spec/EXEMPLO-SPEC.md §0 #NNN (resumo) / docs/ARQ-EXEMPLO.md / ... / \"nenhum\">",
+            pr_body,
+        )
+
+    def test_generic_pr_body_implementation_summary_in_both_profiles(self):
+        for fixture in (STANDARD_CONFIG, ANDROID_CONFIG):
+            with self.subTest(fixture=fixture.name):
+                config = load_fixture(fixture)
+                text = sk_handoff.render_handoff(config, "pr_body")
+                self.assertIn("- <papel/modelo/esforço conforme perfil do run>", text)
+                for forbidden in ("DeepSeek", "Sonnet", "implementer_risk", "implementer_fallback"):
+                    self.assertNotIn(forbidden, text)
+
+    def test_run_context_default_and_declared(self):
+        config = load_fixture(STANDARD_CONFIG)
+        implementer = sk_handoff.render_handoff(config, "implementer")
+        self.assertIn("<trecho pertinente do docs/HISTORICO-RUN.md>", implementer)
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn("<docs/HISTORICO-RUN.md § Achados rejeitados>", reviewer)
+
+        config["docs"]["run_context"] = ""
+        implementer = sk_handoff.render_handoff(config, "implementer")
+        self.assertIn("<trecho pertinente do contexto do run>", implementer)
+        self.assertNotIn("HISTORICO-RUN.md", implementer)
+        self.assertNotIn("CONTEXTO.md", implementer)
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn("<achados já rejeitados no contexto do run>", reviewer)
+        self.assertNotIn("HISTORICO-RUN.md", reviewer)
+        report = sk_handoff.render_handoff(config, "run_report")
+        self.assertIn("### Candidatos a bug (do contexto do run)", report)
+
+    def test_android_build_parameter_and_fail_closed(self):
+        android = load_fixture(ANDROID_CONFIG)
+        implementer = sk_handoff.render_handoff(android, "implementer")
+        self.assertIn("`make android-compile` quando o alvo existir", implementer)
+        bug = sk_handoff.render_handoff(android, "implementer_bug")
+        self.assertIn("`make android-compile` quando o alvo existir", bug)
+        self.assertIn("rodar a suíte iOS completa (`make check-all`)", bug)
+        self.assertIn("só roda no caso do item 2", bug)
+        android["delivery"]["android"]["build"] = ""
+        with self.assertRaises(sk_handoff.HandoffError) as caught:
+            sk_handoff.render_handoff(android, "implementer")
+        self.assertIn("delivery.android.build", str(caught.exception))
+
+    def test_bug_prohibited_is_conditional_like_implementer(self):
+        standard = load_fixture(STANDARD_CONFIG)
+        bug = sk_handoff.render_handoff(standard, "implementer_bug")
+        self.assertIn(
+            "rodar a suíte completa (`make check-all`); tocar no checkout principal.",
+            bug,
+        )
+        self.assertNotIn("suíte iOS", bug)
+        android = load_fixture(ANDROID_CONFIG)
+        bug_android = sk_handoff.render_handoff(android, "implementer_bug")
+        self.assertIn("rodar a suíte iOS completa (`make check-all`)", bug_android)
+        self.assertIn("só roda no caso do item 2", bug_android)
+
+    def test_diagnostic_block_only_with_var(self):
+        config = load_fixture(STANDARD_CONFIG)
+        without = sk_handoff.render_handoff(config, "implementer_bug")
+        self.assertNotIn("Mandato: diagnóstico antes de correção.", without)
+        with_var = sk_handoff.render_handoff(
+            config, "implementer_bug", vars={"run.diagnostic": "1"}
+        )
+        self.assertIn("Mandato: diagnóstico antes de correção.", with_var)
+
+    def test_whitespace_only_required_values_fail_closed(self):
+        config = load_fixture(STANDARD_CONFIG)
+        config["docs"]["spec"] = "   "
+        config["docs"]["quality_reuse_rule"] = "\t"
+        config["guardrails"]["reviewer_checks"] = ["   "]
+        with self.assertRaises(sk_handoff.HandoffError) as caught:
+            sk_handoff.render_handoff(config, "reviewer")
+        message = str(caught.exception)
+        for key in (
+            "docs.spec", "docs.quality_reuse_rule", "guardrails.reviewer_checks",
+        ):
+            with self.subTest(key=key):
+                self.assertIn(key, message)
+
+        config = load_fixture(STANDARD_CONFIG)
+        config["verify"]["build"] = "   "
+        config["commit"]["lang"] = "   "
+        config["commit"]["trailer_template"] = "   "
+        with self.assertRaises(sk_handoff.HandoffError) as caught:
+            sk_handoff.render_handoff(config, "implementer")
+        message = str(caught.exception)
+        for key in ("verify.build", "commit.lang", "commit.trailer_template"):
+            with self.subTest(key=key):
+                self.assertIn(key, message)
 
     def test_fail_closed_reports_all_missing_keys(self):
         config = load_fixture(STANDARD_CONFIG)
@@ -224,19 +386,22 @@ class HandoffRenderTests(unittest.TestCase):
             repo = Path(tmp) / "repo"
             repo.mkdir()
             for name in (
-                "AGENTS.md", "SPEC.md", "STORIES.md", "ARCHITECTURE.md",
-                "DEVELOPMENT.md", "QUALITY.md",
+                "GUIA-AGENTE.md", "docs/spec/EXEMPLO-SPEC.md",
+                "docs/backlog/HISTORIAS.md", "docs/ARQ-EXEMPLO.md",
+                "docs/DEV-EXEMPLO.md", "docs/QUAL-EXEMPLO.md",
             ):
-                (repo / name).write_text("doc\n", encoding="utf-8")
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("doc\n", encoding="utf-8")
             with self.assertRaises(sk_handoff.HandoffError) as caught:
                 sk_handoff.render_handoff(
                     config, "reviewer", repo=repo
                 )
             message = str(caught.exception)
-            self.assertIn("docs.bugs (BUG_REPORTS.md)", message)
+            self.assertIn("docs.bugs (docs/backlog/DEFEITOS.md)", message)
             self.assertNotIn("docs.spec (", message)
 
-            (repo / "BUG_REPORTS.md").write_text("bugs\n", encoding="utf-8")
+            (repo / "docs/backlog/DEFEITOS.md").write_text("bugs\n", encoding="utf-8")
             rendered = sk_handoff.render_handoff(config, "reviewer", repo=repo)
             self.assertIn("Projeto Exemplo", rendered)
 
@@ -295,12 +460,12 @@ class HandoffRenderTests(unittest.TestCase):
         without_model = sk_handoff.render_handoff(config, "implementer")
         self.assertIn("<trailer>", without_model)
         self.assertNotIn("DeepSeek", without_model)
-        self.assertNotIn("noreply@example.com", without_model)
+        self.assertNotIn("noreply@exemplo.test", without_model)
         with_model = sk_handoff.render_handoff(
             config, "implementer", vars={"model": "Modelo Exemplo"}
         )
         self.assertIn(
-            "Co-Authored-By: Modelo Exemplo <noreply@example.com>", with_model
+            "Co-Authored-By: Modelo Exemplo <noreply@exemplo.test>", with_model
         )
         self.assertNotIn("<trailer>", with_model)
 

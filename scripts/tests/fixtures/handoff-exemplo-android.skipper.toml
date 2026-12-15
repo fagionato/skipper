@@ -7,32 +7,36 @@ name = "Projeto Exemplo"
 main_branch = "main"
 
 [branches]
-story = "feat/us-{num}-{slug}"
-bug = "fix/bug-{num}-{slug}"
-task = "chore/task-{num}-{slug}"
-spike = "chore/spike-{num}-{slug}"
-docs = "docs/{slug}"
+story = "feature/us-{num}-{slug}"
+bug = "bugfix/bug-{num}-{slug}"
+task = "tarefas/task-{num}-{slug}"
+spike = "pesquisa/{slug}"
+docs = "documentos/{slug}"
 
 [docs]
-agent_rules = "AGENTS.md"
-spec = "SPEC.md"
-spec_read_protocol = "o §0 só pelo protocolo de leitura do AGENTS.md"
-canonical = ["SPEC.md", "ARCHITECTURE.md", "DEVELOPMENT.md", "QUALITY.md", "catálogo"]
-quality_reuse_rule = "QUALITY.md item 7"
-stories = "STORIES.md"
-bugs = "BUG_REPORTS.md"
+agent_rules = "GUIA-AGENTE.md"
+spec = "docs/spec/EXEMPLO-SPEC.md"
+spec_read_protocol = "Leia o índice do projeto e só as seções indicadas"
+canonical = ["docs/spec/EXEMPLO-SPEC.md", "docs/ARQ-EXEMPLO.md", "docs/DEV-EXEMPLO.md", "docs/QUAL-EXEMPLO.md", "glossário"]
+quality_reuse_rule = "docs/QUAL-EXEMPLO.md §2"
+stories = "docs/backlog/HISTORIAS.md"
+bugs = "docs/backlog/DEFEITOS.md"
+architecture = "docs/ARQ-EXEMPLO.md"
+development = "docs/DEV-EXEMPLO.md"
+quality = "docs/QUAL-EXEMPLO.md"
+run_context = "docs/HISTORICO-RUN.md"
 
 [guardrails]
-source = '§ "Guardrails" e § "Testes"'
+source = '§ "Regras do exemplo" e § "Testes do exemplo"'
 reviewer_checks = [
-  "o produto funciona offline e sem coleta de dados pessoais",
-  "sem SDK de terceiros nem chamada de rede não autorizada",
-  "entradas inválidas não quebram o fluxo principal",
+  "o projeto fictício não guarda dados pessoais",
+  "sem biblioteca externa nem rede não declarada",
+  "entrada inválida devolve erro tratado",
 ]
 
 [commit]
 lang = "pt-BR"
-trailer_template = "Co-Authored-By: {model} <noreply@example.com>"
+trailer_template = "Co-Authored-By: {model} <noreply@exemplo.test>"
 
 [prompt.caps]
 briefing_lines = 40
@@ -50,16 +54,18 @@ reviewer_may_run_tests = false
 reviewer_may_run_tests = false
 
 [verify]
-bootstrap = ["make generate"]
-build = "make build"
-focused = 'make test TEST_ONLY="{tests}"'
-full = "make test-all"
-long_cmd_timeout_s = 600
+bootstrap = ["make setup"]
+build = "make compile"
+focused = 'make check TESTS="{tests}"'
+full = "make check-all"
+long_cmd_timeout_s = 300
+
 
 [delivery.android]
-each_sha = ["make android-test", "make parity"]
-candidate = ["make test-all"]
-integration = ["make android-test", "make parity", "make test-all"]
-device = "make android-device-test"
-device_lock_script = "Scripts/run_android.py"
-brief_max_tokens = 25000
+build = "make android-compile"
+each_sha = ["make android-unit", "make android-parity"]
+candidate = ["make candidate-suite"]
+integration = ["make android-unit", "make android-parity", "make candidate-suite"]
+device = "make device-suite"
+device_lock_script = "scripts/device-lock.py"
+brief_max_tokens = 12000

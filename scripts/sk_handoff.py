@@ -91,7 +91,22 @@ def _template_roles(template_path=None) -> dict[str, str]:
 
 
 def _strip_md_extension(value: str) -> str:
+    if "/" in value:
+        return value
     return value[:-3] if value.endswith(".md") else value
+
+
+def _blank(value) -> bool:
+    return not isinstance(value, str) or not value.strip()
+
+
+def _join_pt(items: list[str]) -> str:
+    items = [item.strip() for item in items if isinstance(item, str) and item.strip()]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " e " + items[-1]
 
 
 def format_trailer(config: dict, model: str) -> str:
@@ -244,22 +259,19 @@ def _render_conditions(text: str, conditions: dict, unknown: list[str]) -> str:
             if active() and has_newline:
                 output.append("\n")
             continue
-        emitted = False
         cursor = 0
         for match in CONDITIONAL_TAG.finditer(body):
             chunk = body[cursor : match.start()]
             if chunk and active():
                 output.append(chunk)
-                emitted = True
             apply_tag(match.group(1))
             cursor = match.end()
         tail = body[cursor:]
         if tail and active():
             output.append(tail)
-            emitted = True
-        # A quebra de linha acompanha a linha que produziu conteúdo, mesmo que
-        # um `#if` inline tenha aberto um ramo inativo até a próxima linha.
-        if emitted and has_newline:
+        # A quebra de linha pertence ao ramo ativo no fim da linha; uma linha
+        # que fecha um bloco condicional ainda termina a linha pendente.
+        if has_newline and active():
             output.append("\n")
     if stack:
         raise HandoffError("template com {{#if}} sem {{/if}} correspondente")
@@ -283,14 +295,20 @@ def _placeholder_base(token: str) -> tuple[str, int | None]:
 
 
 def _list_value(values, index, key: str, missing: list, config_key: str | None = None) -> str:
-    if not values:
+    values = list(values or [])
+    if not values or any(_blank(item) for item in values):
         missing.append(config_key or key)
         return ""
     if index is None:
         return "\n   ".join(values) if key == "guardrails.reviewer_checks" else " + ".join(values)
     if index >= len(values):
+        missing.append(f"{key}[{index}]")
         return ""
-    return values[index]
+    value = values[index]
+    if _blank(value):
+        missing.append(f"{key}[{index}]")
+        return ""
+    return value
 
 
 def _resolve(
@@ -318,88 +336,138 @@ def _resolve(
 
     if base == "project.id":
         value = (config.get("project") or {}).get("id", "")
-        if not value:
+        if _blank(value):
             missing.append("project.id")
-        return value
+        return str(value).strip() if isinstance(value, str) else ""
     if base == "project.name":
         value = (config.get("project") or {}).get("name", "")
-        if not value:
+        if _blank(value):
             missing.append("project.name")
-        return value
+        return str(value).strip() if isinstance(value, str) else ""
     if base == "project.main_branch":
         value = (config.get("project") or {}).get("main_branch", "")
-        if not value:
+        if _blank(value):
             missing.append("project.main_branch")
-        return value
+        return str(value).strip() if isinstance(value, str) else ""
     if base.startswith("branches."):
         kind = base.split(".", 1)[1]
         pattern = branches.get(kind, "")
-        if not pattern.strip():
+        if _blank(pattern):
             missing.append(base)
             return ""
-        return _format_branches(pattern)
+        return _format_branches(str(pattern).strip())
+
+    def required_text(key: str):
+        value = docs.get(key, "")
+        if _blank(value):
+            missing.append(f"docs.{key}")
+            return ""
+        return str(value).strip()
 
     if base == "docs.agent_rules":
-        value = docs.get("agent_rules", "")
-        if not value:
-            missing.append("docs.agent_rules")
-        return value
+        return required_text("agent_rules")
     if base == "docs.agent_rules_name":
-        value = docs.get("agent_rules", "")
-        if not value:
-            missing.append("docs.agent_rules")
-            return ""
-        return re.split(r"\s|,", value.strip(), maxsplit=1)[0]
+        value = required_text("agent_rules")
+        return re.split(r"\s|,", value, maxsplit=1)[0] if value else ""
     if base == "docs.spec":
-        value = docs.get("spec", "")
-        if not value:
-            missing.append("docs.spec")
-        return value
+        return required_text("spec")
     if base == "docs.spec_stem":
-        value = docs.get("spec", "")
-        if not value:
+        value = required_text("spec")
+        return _strip_md_extension(value) if value else ""
+    if base == "docs.spec_read_protocol":
+        return required_text("spec_read_protocol")
+    if base == "docs.quality_reuse_rule":
+        return required_text("quality_reuse_rule")
+    if base == "docs.stories":
+        return required_text("stories")
+    if base == "docs.bugs":
+        return required_text("bugs")
+    if base in ("docs.architecture", "docs.development", "docs.quality"):
+        key = base.split(".", 1)[1]
+        value = docs.get(key, "")
+        if not _blank(value):
+            return str(value).strip()
+        canonical = docs.get("canonical") or []
+        if not canonical or any(_blank(item) for item in canonical):
+            missing.append("docs.canonical")
+            return ""
+        for item in canonical:
+            stem = _strip_md_extension(str(item)).rsplit("/", 1)[-1].casefold()
+            if key in stem:
+                return str(item).strip()
+        return "os docs canônicos do adaptador"
+    if base == "docs.other_docs":
+        named = [
+            docs.get("development", ""),
+            docs.get("quality", ""),
+            docs.get("architecture", ""),
+        ]
+        if all(isinstance(item, str) and item.strip() for item in named):
+            return _join_pt([str(item).strip() for item in named])
+        canonical = docs.get("canonical") or []
+        if canonical and any(_blank(item) for item in canonical):
+            missing.append("docs.canonical")
+            return ""
+        spec = str(docs.get("spec", "")).strip()
+        others = [str(item).strip() for item in canonical if str(item).strip() != spec]
+        return _join_pt(others) or "outros documentos canônicos do adaptador"
+    if base == "docs.reviewer_docs":
+        quality = docs.get("quality", "")
+        development = docs.get("development", "")
+        if not _blank(quality) and not _blank(development):
+            return f"{str(quality).strip()} e {str(development).strip()}"
+        canonical = docs.get("canonical") or []
+        if not canonical or any(_blank(item) for item in canonical):
+            missing.append("docs.canonical")
+            return ""
+        spec = str(docs.get("spec", "")).strip()
+        others = [str(item).strip() for item in canonical if str(item).strip() != spec]
+        return _join_pt(others) or "os docs canônicos do adaptador"
+    if base == "docs.learnings_example":
+        spec_stem = _strip_md_extension(str(docs.get("spec", "")).strip())
+        if _blank(spec_stem):
             missing.append("docs.spec")
             return ""
-        return _strip_md_extension(value)
-    if base == "docs.spec_read_protocol":
-        value = docs.get("spec_read_protocol", "")
-        if not value:
-            missing.append("docs.spec_read_protocol")
-        return value
-    if base == "docs.quality_reuse_rule":
-        value = docs.get("quality_reuse_rule", "")
-        if not value:
-            missing.append("docs.quality_reuse_rule")
-        return value
-    if base == "docs.stories":
-        value = docs.get("stories", "")
-        if not value:
-            missing.append("docs.stories")
-        return value
-    if base == "docs.bugs":
-        value = docs.get("bugs", "")
-        if not value:
-            missing.append("docs.bugs")
-        return value
+        architecture = docs.get("architecture", "")
+        if not _blank(architecture):
+            example = _strip_md_extension(str(architecture).strip())
+        else:
+            canonical = docs.get("canonical") or []
+            if canonical and any(_blank(item) for item in canonical):
+                missing.append("docs.canonical")
+                return ""
+            spec = str(docs.get("spec", "")).strip()
+            others = [str(item).strip() for item in canonical if str(item).strip() != spec]
+            if not others:
+                missing.append("docs.canonical[1]")
+                return ""
+            example = _strip_md_extension(others[0])
+        return f'<{spec_stem} §0 #NNN (resumo) / {example} / ... / "nenhum">'
     if base == "docs.canonical":
         canonical = docs.get("canonical") or []
-        if not canonical:
+        if not canonical or any(_blank(item) for item in canonical):
             missing.append("docs.canonical")
             return ""
         if index is not None:
-            return canonical[index] if index < len(canonical) else ""
-        if all(re.fullmatch(r"[A-Za-z0-9_-]+", item) for item in canonical):
-            return "/".join(canonical)
-        return ", ".join(canonical)
+            if index >= len(canonical):
+                missing.append(f"docs.canonical[{index}]")
+                return ""
+            return str(canonical[index]).strip()
+        if all(re.fullmatch(r"[A-Za-z0-9_-]+", str(item).strip()) for item in canonical):
+            return "/".join(str(item).strip() for item in canonical)
+        return ", ".join(str(item).strip() for item in canonical)
     if base == "docs.canonical_stems":
         canonical = docs.get("canonical") or []
-        if not canonical:
+        if not canonical or any(_blank(item) for item in canonical):
             missing.append("docs.canonical")
             return ""
-        stems = [_strip_md_extension(item) for item in canonical]
+        stems = [_strip_md_extension(str(item).strip()) for item in canonical]
         if index is not None:
-            return stems[index] if index < len(stems) else ""
-        looks_like_path = any("/" in item or "." in item for item in stems)
+            if index >= len(stems):
+                missing.append(f"docs.canonical_stems[{index}]")
+                return ""
+            return stems[index]
+        looks_like_path = any("/" in item for item in stems)
         if looks_like_path:
             return ", ".join(stems)
         if len(stems) >= 2:
@@ -407,19 +475,23 @@ def _resolve(
         return stems[0]
     if base == "docs.canonical_short":
         canonical = docs.get("canonical") or []
-        if not canonical:
+        if not canonical or any(_blank(item) for item in canonical):
             missing.append("docs.canonical")
             return ""
-        stems = [_strip_md_extension(item) for item in canonical]
-        if len(stems) >= 2:
-            return stems[0] + "/" + stems[1] + "/…"
-        return stems[0] + "/…"
+        stems = [_strip_md_extension(str(item).strip()) for item in canonical]
+        if len(stems) < 2:
+            missing.append("docs.canonical[1]")
+            return ""
+        if any("/" in item for item in stems):
+            return stems[0] + ", " + stems[1] + ", …"
+        return stems[0] + "/" + stems[1] + "/…"
 
     if base == "guardrails.source":
         value = guardrails.get("source", "")
-        if not value:
+        if _blank(value):
             missing.append("guardrails.source")
-        return value
+            return ""
+        return str(value).strip()
     if base == "guardrails.reviewer_checks":
         return _list_value(
             guardrails.get("reviewer_checks") or [],
@@ -431,17 +503,19 @@ def _resolve(
 
     if base == "commit.lang":
         value = commit.get("lang", "")
-        if not value:
+        if _blank(value):
             missing.append("commit.lang")
-        return value
+            return ""
+        return str(value).strip()
     if base == "commit.trailer_template":
         value = commit.get("trailer_template", "")
-        if not value:
+        if _blank(value):
             missing.append("commit.trailer_template")
-        return value
+            return ""
+        return str(value).strip()
     if base == "commit.trailer":
         template = commit.get("trailer_template", "")
-        if not template:
+        if _blank(template):
             missing.append("commit.trailer_template")
             return ""
         model = vars_map.get("model", "").strip()
@@ -462,34 +536,38 @@ def _resolve(
         )
     if base == "verify.build":
         value = verify.get("build", "")
-        if not value:
+        if _blank(value):
             missing.append("verify.build")
-        return value
+            return ""
+        return str(value).strip()
     if base == "verify.focused":
         value = verify.get("focused", "")
-        if not value:
-            missing.append("verify.focused")
-        return value
-    if base == "verify.full":
-        value = verify.get("full", "")
-        if not value:
-            missing.append("verify.full")
-        return value
-    if base == "verify.focused_short":
-        value = verify.get("focused", "")
-        if not value:
+        if _blank(value):
             missing.append("verify.focused")
             return ""
+        return str(value).strip()
+    if base == "verify.full":
+        value = verify.get("full", "")
+        if _blank(value):
+            missing.append("verify.full")
+            return ""
+        return str(value).strip()
+    if base == "verify.focused_short":
+        value = verify.get("focused", "")
+        if _blank(value):
+            missing.append("verify.focused")
+            return ""
+        value = str(value).strip()
         marker = value.find("TEST_ONLY=")
         if marker != -1:
             return value[: marker + len("TEST_ONLY=")] + "..."
         return value
     if base == "verify.focused_label":
         value = verify.get("focused", "")
-        if not value:
+        if _blank(value):
             missing.append("verify.focused")
             return ""
-        return "TEST_ONLY" if "TEST_ONLY" in value else "testes focados"
+        return "TEST_ONLY" if "TEST_ONLY" in str(value) else "testes focados"
     if base == "verify.long_cmd_timeout_s":
         return str(verify.get("long_cmd_timeout_s", ""))
     if base == "verify.long_cmd_timeout_ms":
@@ -501,12 +579,14 @@ def _resolve(
     if base == "verify.long_cmds":
         build = verify.get("build", "")
         focused = verify.get("focused", "")
-        if not build:
+        if _blank(build):
             missing.append("verify.build")
-        if not focused:
+        if _blank(focused):
             missing.append("verify.focused")
-        if not build or not focused:
+        if _blank(build) or _blank(focused):
             return ""
+        build = str(build).strip()
+        focused = str(focused).strip()
         focused_short = (
             focused[: focused.find("TEST_ONLY=") + len("TEST_ONLY=")] + "..."
             if "TEST_ONLY=" in focused
@@ -521,16 +601,23 @@ def _resolve(
             return ""
         value = android[key]
         if isinstance(value, list):
-            if not value:
+            if not value or any(_blank(item) for item in value):
                 missing.append("delivery.android." + key)
                 return ""
             if index is not None:
-                return value[index] if index < len(value) else ""
-            return " + ".join(f"`{item}`" for item in value)
-        if value in ("", None):
+                if index >= len(value):
+                    missing.append(f"{base}[{index}]")
+                    return ""
+                item = value[index]
+                if _blank(item):
+                    missing.append(f"{base}[{index}]")
+                    return ""
+                return str(item).strip()
+            return " + ".join(f"`{str(item).strip()}`" for item in value)
+        if value is None or (isinstance(value, str) and _blank(value)):
             missing.append("delivery.android." + key)
             return ""
-        return str(value)
+        return str(value).strip()
 
     if base == "harness.reviewer_may_run_tests":
         # Usado sobretudo como condição; como placeholder devolve texto vazio e não quebra.
@@ -599,10 +686,7 @@ def _resolve_unit(base, role, unit, vars_map, config, missing) -> str:
                 "com casos de borda e notas>"
             )
         if role == "implementer_bug":
-            return (
-                f"<bloco do bug colado literal de {docs.get('bugs', '')}, "
-                "com sintoma, causa_raiz, impacto e regressão esperada>"
-            )
+            return f"<bloco do bug colado literal de {docs.get('bugs', '')}>"
         return "<bloco da US colado literal, com casos de borda>"
     raise HandoffError(f"placeholder desconhecido no template: {{{{{base}}}}}")
 
@@ -613,11 +697,14 @@ RUNTIME_DEFAULTS = {
     "run.branch": "<branch>",
     "run.round": "<n>",
     "run.previous_sha": "<sha da rodada anterior>",
+    "run.previous_review_sha": "<sha anterior>",
     "run.constraints": "<state.constraints literal>",
-    "run.context": "<trecho pertinente do CONTEXTO.md>",
+    "run.context": "<trecho pertinente do contexto do run>",
+    "run.context_name": "contexto do run",
     "run.directed_reading": "<campo 7 do briefing: documento § seção — por que importa aqui>",
     "run.non_objectives": "<campo 5>",
-    "run.rejected_findings": "<CONTEXTO.md § Achados rejeitados>",
+    "run.rejected_findings": "<achados já rejeitados no contexto do run>",
+    "run.android_brief_context": "os artefatos e fixtures de referência do pacote",
     "run.evidence": "<build e testes focados: comandos + resultado; `sk_unit.py hygiene` ok>",
     "run.accepted_findings": "<somente os aceitos, copiados literalmente do revisor, com a nota de triagem se houver>",
     "run.accepted_refs": "<lista com ref>",
@@ -644,10 +731,7 @@ RUNTIME_DEFAULTS = {
     "run.criteria_evidence": "<critério> → <evidência: teste/comando/arquivo:linha>",
     "run.gate_result": "<verde / retry registrado: ...>",
     "run.arbiter_outcome": "<critérios comprovados / divergência e como foi resolvida>",
-    "run.implementation_summary": (
-        "<papel: implementer (DeepSeek V4.1 Flash max) | implementer_risk (perfil do run; unidade [Opus]\n"
-        "  ou fundação Android) | implementer_fallback (Sonnet high, motivo: <erro de capacidade do runner>)>"
-    ),
+    "run.implementation_summary": "<papel/modelo/esforço conforme perfil do run>",
     "run.review_meta": "<harness/modelo/esforço>",
     "run.review_round1": "<n achados>",
     "run.review_accepted": "<lista>",
@@ -681,6 +765,20 @@ RUNTIME_DEFAULTS = {
 def _resolve_run(base, role, config, vars_map, missing) -> str:
     if base in vars_map:
         return vars_map[base]
+    docs = config.get("docs") or {}
+    if base == "run.context":
+        run_context = str(docs.get("run_context") or "").strip()
+        if run_context:
+            return f"<trecho pertinente do {run_context}>"
+        return RUNTIME_DEFAULTS["run.context"]
+    if base == "run.context_name":
+        run_context = str(docs.get("run_context") or "").strip()
+        return run_context or RUNTIME_DEFAULTS["run.context_name"]
+    if base == "run.rejected_findings":
+        run_context = str(docs.get("run_context") or "").strip()
+        if run_context:
+            return f"<{run_context} § Achados rejeitados>"
+        return RUNTIME_DEFAULTS["run.rejected_findings"]
     if base == "run.decisions":
         if role in ("reviewer", "reviewer_round", "final_review"):
             return "<campo 8 do briefing + state.decisions da unidade, literais>"
@@ -697,9 +795,7 @@ def _resolve_run(base, role, config, vars_map, missing) -> str:
         main = (config.get("project") or {}).get("main_branch") or "main"
         return f"<sha origin/{main}>"
     if base == "run.implementation_summary":
-        if role == "pr_body" and _has_android_candidate(config):
-            return RUNTIME_DEFAULTS[base]
-        return "<papel/modelo/esforço conforme perfil do run>"
+        return RUNTIME_DEFAULTS[base]
     if base in RUNTIME_DEFAULTS:
         return RUNTIME_DEFAULTS[base]
     # Placeholders run.* vindos de --var já foram tratados acima; um run.* novo
@@ -724,6 +820,12 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "docs.quality_reuse_rule",
     "docs.stories",
     "docs.bugs",
+    "docs.architecture",
+    "docs.development",
+    "docs.quality",
+    "docs.other_docs",
+    "docs.reviewer_docs",
+    "docs.learnings_example",
     "docs.canonical",
     "docs.canonical_stems",
     "docs.canonical_short",
@@ -750,6 +852,7 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "delivery.android.integration",
     "delivery.android.device",
     "delivery.android.device_lock_script",
+    "delivery.android.build",
     "delivery.android.brief_max_tokens",
     "delivery.android.candidate_timeout_s",
     "harness.reviewer_may_run_tests",
@@ -770,6 +873,8 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "run.pr_number",
     "run.pending",
     "run.main_initial_verification",
+    "run.context",
+    "run.rejected_findings",
     "run.diagnostic",
     "run.final_review_correction",
 }
@@ -823,6 +928,11 @@ def _missing_docs_paths(config: dict, repo) -> list[str]:
         ("docs.stories", docs.get("stories", ""), False),
         ("docs.bugs", docs.get("bugs", ""), False),
     )
+    candidates = list(candidates) + [
+        ("docs.architecture", docs.get("architecture", ""), False),
+        ("docs.development", docs.get("development", ""), False),
+        ("docs.quality", docs.get("quality", ""), False),
+    ]
     for key, value, take_token in candidates:
         if not value.strip():
             continue

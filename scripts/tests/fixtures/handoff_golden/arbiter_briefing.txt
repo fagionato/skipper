@@ -5,7 +5,7 @@ repositório. Escreva o briefing de cada unidade da fila abaixo, no formato dos 
   Checkout de leitura: <caminho com origin/main atual>
   Fila: <IDs, títulos, fase, critérios abertos>
 
-Para cada unidade leia o bloco em STORIES.md (ou BUG_REPORTS.md), as § da SPEC citadas e o código que
+Para cada unidade leia o bloco em docs/backlog/HISTORIAS.md (ou docs/backlog/DEFEITOS.md), as § da docs/spec/EXEMPLO-SPEC.md citadas e o código que
 ela toca; confira com busca cada arquivo/símbolo que citar. Devolva um bloco Markdown por unidade com
 os nove campos, a classificação de risco com o motivo, as dependências entre unidades e a ordem
 sugerida, e a lista de decisões de produto previsíveis (pergunta + alternativas + recomendação).

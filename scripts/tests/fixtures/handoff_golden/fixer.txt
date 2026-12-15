@@ -2,9 +2,9 @@ O review adversarial da <US-NNN> (rodada <n>) levantou achados; o orquestrador f
 foram ACEITOS. Corrija CADA um (não há deferimento: se um deles estiver errado ou for inviável, PARE e
 explique com evidência). Não mexa no que não está na lista. Depois (tudo em primeiro plano; não deixe
 job em segundo plano nem encerre o turno "aguardando retomada"):
-- rode o gate da plataforma do que mudou: `ios` → `make build` + `make test TEST_ONLY=...`;
-  `android` → `make android-test` + `make parity` (+ `make test-all` só no caso do item 2 do
-  template §1; instrumentado só com `Scripts/run_android.py`, sem ele pare e reporte);
+- rode o gate da plataforma do que mudou: `ios` → `make compile` + `make check TESTS="{tests}"`;
+  `android` → `make android-unit` + `make android-parity` (+ `make candidate-suite` só no caso do item 2 do
+  template §1; instrumentado só com `scripts/device-lock.py`, sem ele pare e reporte);
 - commit em pt-BR (trailer: <trailer>);
 - `git push` na mesma branch.
 

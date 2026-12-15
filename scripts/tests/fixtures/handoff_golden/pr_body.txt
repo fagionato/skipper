@@ -1,19 +1,18 @@
 ## <US-NNN> — <título>
 
-Refs: <§x.y da SPEC> · Fase <...> · Plataforma: <ios|android> · Story: `STORIES.md`.
+Refs: <§x.y da docs/spec/EXEMPLO-SPEC.md> · Fase <...> · Plataforma: <ios|android> · Story: `docs/backlog/HISTORIAS.md`.
 
 ### O que mudou
 <2–4 bullets por área>
 
 ### Verificação do orquestrador
 - <critério> → <evidência: teste/comando/arquivo:linha>
-- Gate: `make test-all` (iOS) | `make android-test` + `make parity` + `make test-all` no SHA
+- Gate: `make check-all` (iOS) | `make android-unit` + `make android-parity` + `make candidate-suite` no SHA
   mesclado (Android, <ID>) — <verde / retry registrado: ...>
 - Árbitro (se houve): <critérios comprovados / divergência e como foi resolvida>
 
 ### Implementação
-- <papel: implementer (DeepSeek V4.1 Flash max) | implementer_risk (perfil do run; unidade [Opus]
-  ou fundação Android) | implementer_fallback (Sonnet high, motivo: <erro de capacidade do runner>)>
+- <papel/modelo/esforço conforme perfil do run>
 
 ### Review adversarial
 - Rodada 1 (<harness/modelo/esforço>; risco <normal/alto>): <n achados> → aceitos: <lista> ·
@@ -27,7 +26,7 @@ Refs: <§x.y da SPEC> · Fase <...> · Plataforma: <ios|android> · Story: `STOR
 - **Majors rejeitados (auditar):** <achado — motivo da rejeição — árbitro: confirmou/não houve> (ou "nenhum")
 
 ### Aprendizados e decisões
-- <SPEC §0 #NNN (resumo) / ARCHITECTURE / ... / "nenhum">
+- <docs/spec/EXEMPLO-SPEC.md §0 #NNN (resumo) / docs/ARQ-EXEMPLO.md / ... / "nenhum">
 
 ### Pendência (se houver)
 - <QA do autor: checklist resumido / asset: ...>

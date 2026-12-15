@@ -8,7 +8,9 @@ Só roda quando as duas envs apontam para arquivos fora do repo:
 O teste extrai cada bloco do arquivo original em tempo de execução (nenhum texto do projeto
 legado fica versionado aqui), aplica a tabela de trocas de nomes e as únicas diferenças
 estruturais pedidas na S3a (IDs reais -> <ID>, marcadores explícitos de briefing e nome do
-runbook de bug), e compara com o render. Qualquer outra diferença falha com diff unificado.
+runbook de bug), e compara com o render. Textos que o núcleo deixou genéricos (taxonomia de
+perfis do PR e contexto do brief Android) entram por `--var` a partir do original. Qualquer
+outra diferença falha com diff unificado.
 """
 
 import difflib
@@ -85,6 +87,9 @@ def extract_expected(source: str) -> dict[str, str]:
         blocks[role] = fenced_after(source, anchor, lang)
     addendum = fenced_after(source, "## 2.1 Revisão final Android", "text")
     blocks["final_review"] = blocks["reviewer"] + "\n\n" + addendum
+    blocks["final_review_correction"] = fenced_after(
+        source, "Depois de uma correção", "text"
+    )
     narrow_match = re.search(
         r"\*\*Rodada 2/3 \(escopo estreito\)\.\*\*.*?```text\n(.*?)\n```",
         source,
@@ -114,10 +119,19 @@ class GoldenLocalTests(unittest.TestCase):
         cls.source = cls.source_path.read_text(encoding="utf-8")
         cls.config = sk_config.load_config(config=cls.config_path)
         cls.expected_blocks = extract_expected(cls.source)
+        context_match = re.search(
+            r"contra ele e (.+?), sem exigir leitura",
+            cls.expected_blocks["reviewer"],
+        )
+        cls.android_brief_context = swap_names(context_match.group(1)) if context_match else None
 
-    def assert_same_block(self, role):
-        expected = normalize_legacy_placeholders(self.expected_blocks[role], role).rstrip("\n")
-        rendered = sk_handoff.render_handoff(self.config, role).rstrip("\n")
+    def assert_same_block(self, role, expected=None, vars_map=None):
+        if expected is None:
+            expected = self.expected_blocks[role]
+        expected = normalize_legacy_placeholders(expected, role).rstrip("\n")
+        rendered = sk_handoff.render_handoff(
+            self.config, role, vars=vars_map
+        ).rstrip("\n")
         if expected != rendered:
             diff = "\n".join(
                 difflib.unified_diff(
@@ -130,14 +144,36 @@ class GoldenLocalTests(unittest.TestCase):
             )
             self.fail(f"golden divergente para {role}:\n{diff}")
 
+    def _vars_for(self, role, expected=None):
+        vars_map = {}
+        if role in ("reviewer", "reviewer_round", "final_review"):
+            if self.android_brief_context:
+                vars_map["run.android_brief_context"] = self.android_brief_context
+        if role == "pr_body":
+            block = expected or self.expected_blocks[role]
+            normalized = normalize_legacy_placeholders(block, role)
+            match = re.search(
+                r"### Implementação\n- (.*?)\n\n### Review adversarial",
+                normalized,
+                re.S,
+            )
+            if not match:
+                raise AssertionError("bloco de implementação do PR não encontrado")
+            vars_map["run.implementation_summary"] = match.group(1)
+        return vars_map
+
     def test_implementer_matches_original_block(self):
         self.assert_same_block("implementer")
 
     def test_reviewer_matches_original_block(self):
-        self.assert_same_block("reviewer")
+        self.assert_same_block(
+            "reviewer", vars_map=self._vars_for("reviewer")
+        )
 
     def test_reviewer_round_matches_original_narrow_block(self):
-        self.assert_same_block("reviewer_round")
+        self.assert_same_block(
+            "reviewer_round", vars_map=self._vars_for("reviewer_round")
+        )
 
     def test_fixer_matches_original_block(self):
         self.assert_same_block("fixer")
@@ -152,29 +188,148 @@ class GoldenLocalTests(unittest.TestCase):
         self.assert_same_block("arbiter_briefing")
 
     def test_final_review_matches_original_block_plus_addendum(self):
-        self.assert_same_block("final_review")
+        self.assert_same_block(
+            "final_review", vars_map=self._vars_for("final_review")
+        )
 
     def test_pr_body_matches_original_block(self):
-        self.assert_same_block("pr_body")
+        self.assert_same_block("pr_body", vars_map=self._vars_for("pr_body"))
 
     def test_run_report_matches_original_block(self):
         self.assert_same_block("run_report")
 
-    def test_implementer_bug_contains_original_bug_variant_rules(self):
-        marker = "**Fila de bugs.**"
-        if marker not in self.source:
-            self.skipTest("origem sem a seção de fila de bugs")
-        paragraph = self.source.split(marker, 1)[1].split("\n\n", 1)[0]
+    def _bug_variant_expected(self):
+        paragraph = self.source.split("**Fila de bugs.**", 1)[1].split("\n\n", 1)[0]
         inline = re.findall(r"`([^`]+)`", paragraph)
         quoted = re.findall(r'"([^"]+)"', paragraph)
-        rendered = swap_names(sk_handoff.render_handoff(self.config, "implementer_bug"))
-        collapsed = re.sub(r"\s+", " ", rendered)
-        for literal in [*inline, *quoted]:
-            if literal == "Critério aberto → implementação":
-                continue
-            expected = re.sub(r"\s+", " ", swap_names(literal))
-            with self.subTest(literal=literal):
-                self.assertIn(expected, collapsed)
+        bug_header = swap_names(
+            next(item for item in inline if item.startswith("Você é o implementador da correção"))
+        )
+        branch_span = swap_names(next(item for item in inline if item.startswith("Branch:")))
+        branch = branch_span.split(":", 1)[1].strip()
+        bug_span = swap_names(next(item for item in inline if item.startswith("Bug:")))
+        bug_content = bug_span.split(":", 1)[1].lstrip()
+        def collapse(text):
+            return re.sub(r"\s+", " ", swap_names(text)).strip()
+
+        scope_quote = collapse(
+            next(item for item in quoted if item.startswith("Escopo:"))
+        )
+        old_criterion = collapse(
+            next(item for item in quoted if item.startswith("Critério aberto"))
+        )
+        new_criterion = collapse(
+            next(item for item in quoted if item.startswith("sintoma →"))
+        )
+        fields_match = re.search(
+            r"texto de `([^`]+)` e\s*`([^`]+)`", paragraph
+        )
+        if not fields_match:
+            raise AssertionError("campos de fechamento do bug não encontrados")
+        resolution_raw, regression_raw = fields_match.groups()
+        docs = self.config["docs"]
+        stories = docs["stories"]
+        bugs = docs["bugs"]
+
+        expected = normalize_legacy_placeholders(
+            self.expected_blocks["implementer"], "implementer"
+        )
+        expected = re.sub(
+            r"(?m)^Você é o implementador da .*? do app ",
+            bug_header + " do app ",
+            expected,
+            count=1,
+        )
+        expected = re.sub(
+            r"(?m)^(  Branch:   )\S+( \()",
+            lambda match: match.group(1) + branch + match.group(2),
+            expected,
+            count=1,
+        )
+        lines = expected.splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith("  US:       "):
+                tail_match = re.search(r"(\s+\|\s+Fase .*)$", line)
+                if not tail_match:
+                    raise AssertionError("linha US sem Fase/Refs")
+                lines[index] = "  Bug:      " + bug_content + tail_match.group(1)
+            elif line.startswith("Bloco da unidade ("):
+                lines[index] = line.replace("Bloco da unidade (", "Bloco do bug (", 1)
+            elif line == f"<bloco da US colado literal de {stories}, com casos de borda e notas>":
+                lines[index] = f"<bloco do bug colado literal de {bugs}>"
+        expected = "\n".join(lines)
+        expected = expected.replace(
+            "Escopo: implemente exatamente os critérios abertos acima.",
+            scope_quote + ".",
+        )
+        expected = expected.replace(
+            "Em divergência entre US e", "Em divergência entre o bug e"
+        )
+        expected = expected.replace(
+            "Casos de borda da US", "Casos de borda do bug"
+        )
+        diagnostic = swap_names(
+            fenced_after(self.source, "**Modo diagnóstico primeiro**", "text")
+        )
+        marker = "\n\nObrigatório:"
+        if marker not in expected:
+            raise AssertionError("seção Obrigatório não encontrada no implementador")
+        expected = expected.replace(
+            marker, "\n\n" + diagnostic + marker, 1
+        )
+        expected = expected.replace(
+            f"marcar critérios em {stories}",
+            f"marcar o bug resolvido em {bugs}",
+            1,
+        )
+        prohibited_end = "tocar no checkout principal."
+        if prohibited_end not in expected:
+            raise AssertionError("linha Proibido do implementador não encontrada")
+        expected = expected.replace(
+            prohibited_end,
+            prohibited_end
+            + f"\nProibido também: editar {bugs} (o orquestrador fecha o report; "
+            + f"proponha no relatório o texto de `{resolution_raw}` e\n`{regression_raw}`).",
+            1,
+        )
+        expected = re.sub(
+            r"(?m)^- " + re.escape(old_criterion) + r".*$",
+            "- " + new_criterion + ".",
+            expected,
+            count=1,
+        )
+        return expected.rstrip("\n")
+
+    def test_implementer_bug_matches_assembled_variant_and_diagnostic_block(self):
+        expected = self._bug_variant_expected()
+        rendered = sk_handoff.render_handoff(
+            self.config,
+            "implementer_bug",
+            vars={"run.diagnostic": "1"},
+        ).rstrip("\n")
+        if expected != rendered:
+            diff = "\n".join(
+                difflib.unified_diff(
+                    expected.splitlines(),
+                    rendered.splitlines(),
+                    fromfile="original/implementer_bug",
+                    tofile="render/implementer_bug",
+                    lineterm="",
+                )
+            )
+            self.fail(f"golden divergente para implementer_bug:\n{diff}")
+
+    def test_final_review_correction_matches_original_second_block(self):
+        expected = (
+            self.expected_blocks["final_review"]
+            + "\n\n"
+            + self.expected_blocks["final_review_correction"]
+        )
+        vars_map = self._vars_for("final_review", self.expected_blocks["final_review"])
+        vars_map["run.final_review_correction"] = "1"
+        self.assert_same_block(
+            "final_review", expected=expected, vars_map=vars_map
+        )
 
 
 if __name__ == "__main__":

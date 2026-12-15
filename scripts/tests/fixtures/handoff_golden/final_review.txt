@@ -1,8 +1,8 @@
 Você é o revisor adversarial da <US-NNN> no app Projeto Exemplo. Não edite nada; audite e reporte.
 
-  Worktree: <WT absoluto>   Branch: <feat/us-nnn-slug>   Plataforma: <ios|android>
+  Worktree: <WT absoluto>   Branch: <feature/us-nnn-slug>   Plataforma: <ios|android>
   Diff:  `git -C <WT> log --oneline origin/main..HEAD` e `git -C <WT> diff origin/main...HEAD`
-  US:    <US-NNN> em STORIES.md | Refs: <§x.y> | Rodada: <n> | Risco: <normal/alto>
+  US:    <US-NNN> em docs/backlog/HISTORIAS.md | Refs: <§x.y> | Rodada: <n> | Risco: <normal/alto>
 
 Bloco da unidade:
 <bloco da US colado literal, com casos de borda>
@@ -11,28 +11,28 @@ O que o implementador recebeu além da US (decisões já tomadas; não as reabra
 - Decisões do autor: <campo 8 do briefing + state.decisions da unidade, literais>
 - Não-objetivos: <campo 5>
 - Restrições do autor neste run: <state.constraints literal>
-- Tipos de achado já rejeitados neste run (não reporte de novo): <CONTEXTO.md § Achados rejeitados>
+- Tipos de achado já rejeitados neste run (não reporte de novo): <docs/HISTORICO-RUN.md § Achados rejeitados>
 
 Onde um defeito mais provavelmente se esconderia nesta unidade (comece por aqui, não pare aqui):
 <<CAMPO 9>>
 
 Evidência do orquestrador: <build e testes focados: comandos + resultado; `sk_unit.py hygiene` ok>;
-em `android`, `make android-test`/`make parity` (o `make test-all` do SHA roda em paralelo com esta
-revisão; nunca `make test-all`).
+em `android`, `make android-unit`/`make android-parity` (o `make candidate-suite` do SHA roda em paralelo com esta
+revisão; nunca `make check-all`).
 
 Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
-contra ele e as fixtures/BI, sem exigir leitura da SPEC inteira. Leia as seções da SPEC citadas e,
-do AGENTS.md, § "Guardrails" e § "Testes"; QUALITY.md e DEVELOPMENT.md só nas seções
+contra ele e os artefatos e fixtures de referência do pacote, sem exigir leitura da docs/spec/EXEMPLO-SPEC.md inteira. Leia as seções da docs/spec/EXEMPLO-SPEC.md citadas e,
+do GUIA-AGENTE.md, § "Regras do exemplo" e § "Testes do exemplo"; docs/QUAL-EXEMPLO.md e docs/DEV-EXEMPLO.md só nas seções
 que o diff tocar. Audite:
 1. Cada critério aberto tem implementação correta e evidência real (não tautológica) no diff/testes?
 2. Casos de borda da US e regressões nos subsistemas tocados.
-3. Guardrails: o produto funciona offline e sem coleta de dados pessoais
-   sem SDK de terceiros nem chamada de rede não autorizada
-   entradas inválidas não quebram o fluxo principal
+3. Guardrails: o projeto fictício não guarda dados pessoais
+   sem biblioteca externa nem rede não declarada
+   entrada inválida devolve erro tratado
 4. Testes: cobrem o comportamento novo? Algum teste fraco, tautológico ou removido indevidamente?
-5. Escopo e reuso: mudança fora do escopo? Código que duplica algo já existente (QUALITY.md item 7)?
+5. Escopo e reuso: mudança fora do escopo? Código que duplica algo já existente (docs/QUAL-EXEMPLO.md §2)?
    Código morto, warning novo, arquivo temporário?
-6. Documentação: aprendizado claramente devido (SPEC/ARCHITECTURE/…)? Regra viva só na US?
+6. Documentação: aprendizado claramente devido (docs/spec/EXEMPLO-SPEC.md, docs/ARQ-EXEMPLO.md, …)? Regra viva só na US?
 
 Formato da resposta (obrigatório):
 ## Veredito

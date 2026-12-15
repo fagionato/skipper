@@ -69,7 +69,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config["delivery"]["android"], {
                 "each_sha": [], "candidate": [], "candidate_timeout_s": 10800,
                 "integration": [], "device": "", "device_lock_script": "",
-                "brief_max_tokens": 25000,
+                "build": "", "brief_max_tokens": 25000,
             })
 
     def test_ios_android_fixture_loads_every_declared_adapter_key(self):
@@ -96,6 +96,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(android["integration"], ["make android-test", "make parity", "make test-all"])
             self.assertEqual(android["device"], "make android-device-test")
             self.assertEqual(android["device_lock_script"], "Scripts/run_android.py")
+            self.assertEqual(android["build"], "make android-build")
             self.assertEqual(android["brief_max_tokens"], 25000)
 
     def test_invalid_adapter_sections_cite_the_key(self):
@@ -113,6 +114,8 @@ class ConfigTests(unittest.TestCase):
                 ("[project]\nid = \"demo\"\n[locks]\nresources = { \"bad/key\" = \"ok.lock\" }\n", "locks.resources"),
                 ("[project]\nid = \"demo\"\n[sandbox]\nenv = [\"bad-name\"]\n", "sandbox.env"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\ncandidate = [\"\"]\n", "delivery.android.candidate"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\nbuild = 1\n", "delivery.android.build"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\ncandidate = [\"x\"]\n", "delivery.android.build"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\nbrief_max_tokens = true\n", "delivery.android.brief_max_tokens"),
             )
             for index, (toml, key) in enumerate(cases):
@@ -355,6 +358,8 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config["docs"], {
                 "agent_rules": "", "spec": "", "spec_read_protocol": "",
                 "canonical": [], "quality_reuse_rule": "", "stories": "", "bugs": "",
+                "architecture": "", "development": "", "quality": "",
+                "run_context": "",
             })
             self.assertEqual(config["guardrails"], {"source": "", "reviewer_checks": []})
             self.assertEqual(config["commit"], {"lang": "pt-BR", "trailer_template": ""})
@@ -370,16 +375,28 @@ class ConfigTests(unittest.TestCase):
         fixture = SCRIPTS / "tests" / "fixtures" / "handoff-exemplo.skipper.toml"
         config = sk_config.load_config(config=fixture)
         self.assertEqual(config["project"]["name"], "Projeto Exemplo")
-        self.assertEqual(config["branches"]["story"], "feat/us-{num}-{slug}")
-        self.assertEqual(config["docs"]["canonical"][0], "SPEC.md")
-        self.assertEqual(config["docs"]["quality_reuse_rule"], "QUALITY.md item 7")
+        self.assertEqual(config["branches"]["story"], "feature/us-{num}-{slug}")
+        self.assertEqual(config["docs"]["canonical"][0], "docs/spec/EXEMPLO-SPEC.md")
+        self.assertEqual(config["docs"]["architecture"], "docs/ARQ-EXEMPLO.md")
+        self.assertEqual(config["docs"]["development"], "docs/DEV-EXEMPLO.md")
+        self.assertEqual(config["docs"]["quality"], "docs/QUAL-EXEMPLO.md")
+        self.assertEqual(config["docs"]["run_context"], "docs/HISTORICO-RUN.md")
+        self.assertEqual(config["docs"]["quality_reuse_rule"], "docs/QUAL-EXEMPLO.md §2")
         self.assertEqual(config["guardrails"]["reviewer_checks"][0],
-                         "o produto funciona offline e sem coleta de dados pessoais")
+                         "o projeto fictício não guarda dados pessoais")
         self.assertEqual(config["commit"]["trailer_template"],
-                         "Co-Authored-By: {model} <noreply@example.com>")
+                         "Co-Authored-By: {model} <noreply@exemplo.test>")
         self.assertTrue(config["harness"]["claude"]["reviewer_may_run_tests"])
         self.assertFalse(config["harness"]["opencode"]["reviewer_may_run_tests"])
-        self.assertEqual(config["verify"]["focused"], 'make test TEST_ONLY="{tests}"')
+        self.assertEqual(config["verify"]["focused"], 'make check TESTS="{tests}"')
+        android_fixture = SCRIPTS / "tests" / "fixtures" / "handoff-exemplo-android.skipper.toml"
+        android_config = sk_config.load_config(config=android_fixture)
+        self.assertEqual(android_config["delivery"]["android"]["build"],
+                         "make android-compile")
+        self.assertNotEqual(
+            android_config["delivery"]["android"]["candidate"],
+            [android_config["verify"]["full"]],
+        )
         with tempfile.TemporaryDirectory() as tmp:
             text = fixture.read_text(encoding="utf-8").replace(
                 "[harness.claude]\nreviewer_may_run_tests = true",
@@ -404,6 +421,10 @@ class ConfigTests(unittest.TestCase):
             ("[docs]\nquality_reuse_rule = true\n", "docs.quality_reuse_rule"),
             ("[docs]\nstories = 1\n", "docs.stories"),
             ("[docs]\nbugs = 1\n", "docs.bugs"),
+            ("[docs]\narchitecture = 1\n", "docs.architecture"),
+            ("[docs]\ndevelopment = []\n", "docs.development"),
+            ("[docs]\nquality = true\n", "docs.quality"),
+            ("[docs]\nrun_context = 1\n", "docs.run_context"),
             ("[docs]\ntipografia = \"x\"\n", "docs.tipografia"),
             ("[guardrails]\nsource = 1\n", "guardrails.source"),
             ("[guardrails]\nreviewer_checks = \"x\"\n", "guardrails.reviewer_checks"),

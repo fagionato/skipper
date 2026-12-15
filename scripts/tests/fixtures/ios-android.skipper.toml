@@ -55,4 +55,5 @@ candidate_timeout_s = 10800
 integration = ["make android-test", "make parity", "make test-all"]
 device = "make android-device-test"
 device_lock_script = "Scripts/run_android.py"
+build = "make android-build"
 brief_max_tokens = 25000

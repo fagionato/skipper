@@ -14,9 +14,10 @@ Chaves desta fase:
   [paths]   state_root, worktree_root, legacy_state_roots=[]
   [branches] story, bug, task, spike, docs (padrões de branch)
   [docs]    agent_rules, spec, spec_read_protocol, canonical=[], quality_reuse_rule,
-            stories, bugs
+            stories, bugs, architecture="", development="", quality="", run_context=""
   [guardrails] source, reviewer_checks=[]
-  [commit]  lang="pt-BR", trailer_template="" (precisa conter {model} quando preenchido)
+  [commit]  lang="pt-BR", trailer_template="" (precisa conter {model} quando preenchido;
+            não embuta um modelo concreto no template)
   [prompt.caps] briefing_lines=40, implementer_kb=8, reviewer_kb=6, arbiter_kb=6
   [harness.<nome>] reviewer_may_run_tests (claude=true, demais=false)
   [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600,
@@ -27,7 +28,7 @@ Chaves desta fase:
   [sandbox] extra_ro=[], extra_rw=[], env=[]
   [queue]   parser="", ref="origin/main", options={}
   [delivery.android] each_sha=[], candidate=[], candidate_timeout_s=10800,
-                     integration=[], device="", device_lock_script="",
+                     integration=[], device="", device_lock_script="", build="",
                      brief_max_tokens=25000
 O default de `state_root` é `~/Library/Developer/skipper/runs/<project.id>`. Seções ausentes
 ganham defaults neutros (recurso desligado); os comandos de produto vêm do adaptador.
@@ -63,6 +64,10 @@ DEFAULT_DOCS = {
     "quality_reuse_rule": "",
     "stories": "",
     "bugs": "",
+    "architecture": "",
+    "development": "",
+    "quality": "",
+    "run_context": "",
 }
 DEFAULT_GUARDRAILS = {"source": "", "reviewer_checks": []}
 DEFAULT_COMMIT = {"lang": "pt-BR", "trailer_template": ""}
@@ -114,6 +119,7 @@ _DEFAULT_SECTIONS = {
             "integration": [],
             "device": "",
             "device_lock_script": "",
+            "build": "",
             "brief_max_tokens": DEFAULT_ANDROID_BRIEF_MAX_TOKENS,
         }
     },
@@ -312,6 +318,18 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
         ),
         "stories": _optional_string(docs_raw.get("stories"), "docs.stories", path),
         "bugs": _optional_string(docs_raw.get("bugs"), "docs.bugs", path),
+        "architecture": _optional_string(
+            docs_raw.get("architecture"), "docs.architecture", path
+        ),
+        "development": _optional_string(
+            docs_raw.get("development"), "docs.development", path
+        ),
+        "quality": _optional_string(
+            docs_raw.get("quality"), "docs.quality", path
+        ),
+        "run_context": _optional_string(
+            docs_raw.get("run_context"), "docs.run_context", path
+        ),
     }
 
     guardrails_raw = _table(raw, "guardrails", path)
@@ -471,6 +489,9 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             "delivery.android.device_lock_script",
             path,
         ),
+        build=_optional_string(
+            android_raw.get("build"), "delivery.android.build", path
+        ),
         brief_max_tokens=_positive_int(
             android_raw.get("brief_max_tokens"),
             "delivery.android.brief_max_tokens",
@@ -478,6 +499,12 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             DEFAULT_ANDROID_BRIEF_MAX_TOKENS,
         ),
     )
+    if any(android[key] for key in ("each_sha", "candidate", "integration", "device")):
+        if not android["build"].strip():
+            raise ConfigError(
+                "delivery.android.build é obrigatório quando o perfil "
+                f"android_candidate está configurado em {path}"
+            )
     delivery = dict(delivery_raw)
     delivery["android"] = android
 

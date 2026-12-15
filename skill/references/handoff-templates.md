@@ -1,5 +1,7 @@
 # Prompts e templates
 
+Nota: §0 é lido pelo orquestrador; só os blocos de papel são renderizados pelo `sk_handoff`.
+
 Modelos prontos para os subagentes, PR e relatório. Substitua `<...>` pelos valores reais; o prompt
 entregue ao subagente deve ser **autossuficiente** (sessão fria). `<trailer>` é o `Co-Authored-By:` do
 harness e do modelo real do papel (tabela de perfis do Skipper), ex.: o template declarado em
@@ -18,7 +20,7 @@ prompt. O subagente começa do zero: só sabe o que o prompt diz e o que ele mes
 2. **Onde mexer**: arquivo + símbolo que **existem** (conferidos com busca no pré-voo). O que não foi
    conferido leva a palavra "hipótese" na frente; nunca apresente palpite como fato.
 3. **Reuso obrigatório**: o que já existe e deve ser reaproveitado, com arquivo e símbolo
-   ({{docs.quality_reuse_rule}}) e o precedente mais parecido no código. "Nenhum encontrado" é resposta válida.
+   (`quality_reuse_rule` do adaptador) e o precedente mais parecido no código. "Nenhum encontrado" é resposta válida.
 4. **Armadilha**: onde a abordagem óbvia dá errado, ou o que é difícil na unidade (concorrência, ordem
    de eventos, gate de compilação, fronteira entre subsistemas). Sem armadilha conhecida, escreva isso.
 5. **Não-objetivos**: o que parece parte da unidade e pertence a outra US, ou não deve ser tocado.
@@ -33,28 +35,30 @@ prompt. O subagente começa do zero: só sabe o que o prompt diz e o que ele mes
 
 ### 0.2 Regras de montagem
 
-- **Aponte, não despeje.** Nunca mande ler um documento canônico inteiro: {{docs.canonical}} somam
-  centenas de KB. Cite a seção. As únicas leituras fixas são as listadas no template.
+- **Aponte, não despeje.** Nunca mande ler um documento canônico inteiro: as regras do agente, a spec
+  e os docs canônicos do adaptador (`agent_rules`, `spec` e `canonical`) somam centenas de KB. Cite a
+  seção. As únicas leituras fixas são as listadas no template.
 - **Cole o bloco da unidade.** O texto da US (ou do bug) entra literal no prompt, com critérios, casos
-  de borda e notas de implementação; o subagente não precisa abrir `{{docs.stories}}` inteira para achá-lo.
+  de borda e notas de implementação; o subagente não precisa abrir a `stories` do adaptador inteira
+  para achá-lo.
 - **Diga o porquê das restrições** quando ele não for óbvio; uma regra com motivo é aplicada melhor nos
   casos que o prompt não previu.
 - **Não repita a moldura** no briefing nem enfatize com maiúsculas o que o template já diz.
-- **Do `CONTEXTO.md`**, cole as seções 1–3 só no que toca os arquivos e subsistemas da unidade.
-- **Teto de tamanho**, sem contar o bloco da unidade colado: briefing até ~{{prompt.caps.briefing_lines}} linhas; prompt do
-  implementador até ~{{prompt.caps.implementer_kb}} KB; do revisor até ~{{prompt.caps.reviewer_kb}} KB; do árbitro até ~{{prompt.caps.arbiter_kb}} KB. Passou do teto: corte contexto
+- **Do contexto do run** (`run_context` do adaptador, quando declarado), cole as seções 1–3 só no que
+  toca os arquivos e subsistemas da unidade.
+- **Teto de tamanho**, sem contar o bloco da unidade colado: briefing até ~40 linhas; prompt do
+  implementador até ~8 KB; do revisor até ~6 KB; do árbitro até ~6 KB. Passou do teto: corte contexto
   acessório, nunca os campos 2–6 do briefing.
 - **Antes de enviar**, releia como quem não viu o pré-voo: dá para começar sem perguntar nada? Algum
   termo do prompt só existe na sua cabeça ou no `RUN_LOG.md`?
-{{#if android_candidate}}- **Unidade `android`**: o brief da §0.3 substitui a SPEC inteira no prompt e é registrado no run
+- **Unidade `android`**: o brief da §0.3 substitui a spec inteira no prompt e é registrado no run
   (`brief_path`); relatório e revisão também (`report_path`/`review_path`, `sk_unit.py artifacts`).
   No runner OpenCode o sandbox não lê fora da worktree: **cole o brief**, não só o caminho.
-- **Lançamento Android no runner:** acrescente `--allow-ro` do SDK/JDK, `--allow-rw` somente do AVD
+- **Lançamento Android no runner:** acrescente as permissões de leitura do SDK/JDK, de escrita do AVD
   (`ANDROID_AVD_HOME`) e do cache isolado da unidade, irmão da worktree
-  (`$(dirname "$WT")/.gradle-$(basename "$WT")`), e `--env ANDROID_HOME --env ANDROID_SDK_ROOT --env
-  JAVA_HOME --env ANDROID_AVD_HOME --env GRADLE_USER_HOME --env GRADLE_OPTS`, conforme o bloco de toolchain do
-  `runbook-execucao.md` §3; nunca libere `$HOME/.gradle` global. Toolchain ausente → pare e reporte.
-{{/if}}
+  (`$(dirname "$WT")/.gradle-$(basename "$WT")`), e as variáveis de toolchain declaradas no adaptador;
+  nunca libere `$HOME/.gradle` global. Toolchain ausente → pare e reporte.
+
 <!-- perfil: android_candidate -->
 {{#if android_candidate}}## 0.3 Brief da unidade Android (≤{{delivery.android.brief_max_tokens}} tokens)
 
@@ -110,12 +114,12 @@ campos-chave. Os comandos de verificação da unidade são os declarados em `[ve
 {{/if}}
 ## 1. Coder (implementador) — subagente novo
 
-No [runner OpenCode](runner-opencode.md) (`sk_opencode_runner.py run`), o texto abaixo é o conteúdo de
+No runner OpenCode (`sk_opencode_runner.py run`), o texto abaixo é o conteúdo de
 `--prompt-file`: a sessão é fria e não interativa, sem MCP nem web, e o modelo/variante vêm do perfil
 do run. Nesse caso troque o item 4 por "Não faça push: o orquestrador publica a branch depois do seu
 relatório" (o agente não tem `git push`) e mantenha o resto. A última mensagem do agente é o relatório
 pedido no fim do prompt, encabeçado por `## Relatório final`; o runner trata a seção ausente como
-entrega incompleta. No [runner Codex](runner-codex.md#implementador-no-codex) valem as mesmas trocas,
+entrega incompleta. No runner Codex valem as mesmas trocas,
 com o trailer de `[commit].trailer_template` (trocando `{model}` pelo modelo real do papel).
 
 <!-- role: implementer -->
@@ -132,7 +136,7 @@ Leia antes de codar, na worktree e nesta ordem:
 2. {{docs.spec}}: <{{unit.spec_refs}}> ({{docs.spec_read_protocol}}).
 3. Leitura dirigida desta unidade:
    {{run.directed_reading}}
-Consulte outras seções de {{docs.canonical[2]}}, {{docs.canonical[3]}} e {{docs.canonical[1]}} quando precisar; não leia
+Consulte outras seções de {{docs.other_docs}} quando precisar; não leia
 esses documentos inteiros.{{#if android_candidate}} Em unidade `android`, o brief da §0.3 colado neste prompt substitui a
 {{docs.spec_stem}} inteira: leia o brief e só as seções que ele citar.{{/if}}
 
@@ -156,10 +160,10 @@ encerre com os commits feitos e o relatório final.
 
 Obrigatório:
 {{#if android_candidate}}1. `ios`: `{{verify.bootstrap}}` ao adicionar ou mover arquivos; depois `{{verify.build}}`. `android`: não rode
-   `{{verify.bootstrap}}` (o compile vem de `{{delivery.android.each_sha[0]}}`; `make android-build` quando o alvo existir).
+   `{{verify.bootstrap}}` (o compile vem de `{{delivery.android.each_sha[0]}}`; `{{delivery.android.build}}` quando o alvo existir).
 2. Testes focados do que mudou:
    - `ios`: `{{verify.focused}}` (um ou mais alvos; ver
-     {{docs.canonical[2]}}), incluindo as classes existentes dos subsistemas que tocou. Não rode a suíte
+     {{docs.development}}), incluindo as classes existentes dos subsistemas que tocou. Não rode a suíte
      completa: o orquestrador roda depois.
    - `android`: {{delivery.android.each_sha}}. {{delivery.android.candidate}} só se o diff tocar algo
      fora de `android/` e de documentação (`*.md`); senão o orquestrador o roda no SHA candidato (<ID>). Nunca `{{verify.full}}` em unidade `android`. Teste instrumentado só por
@@ -218,7 +222,7 @@ Leia antes de codar, na worktree e nesta ordem:
 2. {{docs.spec}}: <{{unit.spec_refs}}> ({{docs.spec_read_protocol}}).
 3. Leitura dirigida desta unidade:
    {{run.directed_reading}}
-Consulte outras seções de {{docs.canonical[2]}}, {{docs.canonical[3]}} e {{docs.canonical[1]}} quando precisar; não leia
+Consulte outras seções de {{docs.other_docs}} quando precisar; não leia
 esses documentos inteiros.{{#if android_candidate}} Em unidade `android`, o brief da §0.3 colado neste prompt substitui a
 {{docs.spec_stem}} inteira: leia o brief e só as seções que ele citar.{{/if}}
 
@@ -230,8 +234,7 @@ Briefing do orquestrador:
 Restrições do autor neste run (tocar nelas = pare e reporte): {{run.constraints}}.
 Contexto de unidades anteriores: {{run.context}}.
 
-Escopo: corrija a causa raiz descrita (se ela estiver errada, pare e reporte com evidência) e escreva
-um teste de regressão que falha sem a correção. Não refaça critérios já marcados `{{unit.done_marker}}`; não
+Escopo: corrija a causa raiz descrita (se ela estiver errada, pare e reporte com evidência) e escreva um teste de regressão que falha sem a correção. Não refaça critérios já marcados `{{unit.done_marker}}`; não
 amplie escopo. Em divergência entre o bug e {{docs.spec_stem}}, a {{docs.spec_stem}} vence (§0 × seção: regra de divergência do
 {{docs.agent_rules_name}}). Casos de borda do bug valem como critério. Antes de criar tipo, view ou fluxo novo, procure
 o que já existe e reutilize.
@@ -249,10 +252,10 @@ explicitamente que o bug não está resolvido.
 
 {{/if}}Obrigatório:
 {{#if android_candidate}}1. `ios`: `{{verify.bootstrap}}` ao adicionar ou mover arquivos; depois `{{verify.build}}`. `android`: não rode
-   `{{verify.bootstrap}}` (o compile vem de `{{delivery.android.each_sha[0]}}`; `make android-build` quando o alvo existir).
+   `{{verify.bootstrap}}` (o compile vem de `{{delivery.android.each_sha[0]}}`; `{{delivery.android.build}}` quando o alvo existir).
 2. Testes focados do que mudou:
    - `ios`: `{{verify.focused}}` (um ou mais alvos; ver
-     {{docs.canonical[2]}}), incluindo as classes existentes dos subsistemas que tocou. Não rode a suíte
+     {{docs.development}}), incluindo as classes existentes dos subsistemas que tocou. Não rode a suíte
      completa: o orquestrador roda depois.
    - `android`: {{delivery.android.each_sha}}. {{delivery.android.candidate}} só se o diff tocar algo
      fora de `android/` e de documentação (`*.md`); senão o orquestrador o roda no SHA candidato (<ID>). Nunca `{{verify.full}}` em unidade `android`. Teste instrumentado só por
@@ -268,10 +271,14 @@ explicitamente que o bug não está resolvido.
    `status: incomplete` (saída ≠ 0) se a árvore estiver suja ou a seção faltar; o orquestrador retoma
    esta mesma sessão.
 
-Proibido: marcar o bug resolvido em {{docs.bugs}}; editar {{docs.spec}}; abrir PR; mexer em outros branches/
+{{#if android_candidate}}Proibido: marcar o bug resolvido em {{docs.bugs}}; editar {{docs.spec}}; abrir PR; mexer em outros branches/
+worktrees; `git push` para outro ref; rodar a suíte iOS completa (`{{verify.full}}`) — em `android`
+o {{delivery.android.candidate}} só roda no caso do item 2; tocar no checkout principal.
+Proibido também: editar {{docs.bugs}} (o orquestrador fecha o report; proponha no relatório o texto de `resolucao` e
+`regressao`).{{else}}Proibido: marcar o bug resolvido em {{docs.bugs}}; editar {{docs.spec}}; abrir PR; mexer em outros branches/
 worktrees; `git push` para outro ref; rodar a suíte completa (`{{verify.full}}`); tocar no checkout principal.
 Proibido também: editar {{docs.bugs}} (o orquestrador fecha o report; proponha no relatório o texto de `resolucao` e
-`regressao`).
+`regressao`).{{/if}}
 
 Dúvida, caso de borda não coberto pela {{docs.spec_stem}}, decisão de produto ou "onde mexer" do briefing que não
 bate com o código → pare e reporte com evidência. Não escolha sozinho.
@@ -291,7 +298,7 @@ bate com o código → pare e reporte com evidência. Não escolha sozinho.
 ## 2. Reviewer — subagente novo a cada rodada
 
 Revisor externo de risco alto: salve este prompt num arquivo e lance pelo runner do perfil
-([runner Codex](runner-codex.md) no Claude Code, também para o revisor normal; [runner OpenCode](runner-opencode.md) com
+(runner Codex no Claude Code, também para o revisor normal; runner OpenCode com
 `--role reviewer_risk` no Codex), sessão nova, sem `--session`. O revisor externo não roda build nem
 testes: a evidência vem no prompt. Quando o harness permitir build/teste focado, isso vem da
 capacidade declarada em `[harness.<nome>] reviewer_may_run_tests`. Correções voltam ao implementador
@@ -322,11 +329,11 @@ Onde um defeito mais provavelmente se esconderia nesta unidade (comece por aqui,
 
 Evidência do orquestrador: {{run.evidence}}{{#if android_candidate}};
 em `android`, `{{delivery.android.each_sha[0]}}`/`{{delivery.android.each_sha[1]}}` (o `{{delivery.android.candidate[0]}}` do SHA roda em paralelo com esta
-revisão; nunca `{{verify.full}}`){{/if}}.
+revisão; nunca `{{verify.full}}`).{{else}}.{{/if}}
 
 {{#if android_candidate}}Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
-contra ele e as fixtures/BI, sem exigir leitura da {{docs.spec_stem}} inteira. {{/if}}Leia as seções da {{docs.spec_stem}} citadas e,
-do {{docs.agent_rules_name}}, {{guardrails.source}}; {{docs.canonical[3]}} e {{docs.canonical[2]}} só nas seções
+contra ele e {{run.android_brief_context}}, sem exigir leitura da {{docs.spec_stem}} inteira. {{/if}}Leia as seções da {{docs.spec_stem}} citadas e,
+do {{docs.agent_rules_name}}, {{guardrails.source}}; {{docs.reviewer_docs}} só nas seções
 que o diff tocar.{{#if harness.reviewer_may_run_tests}} Você pode rodar build e testes focados que não alterem arquivos versionados; não rode a suíte completa.{{/if}} Audite:
 {{#if reviewer_round}}Esta é a rodada {{run.round}} (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador: {{run.accepted_refs}}.
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
@@ -379,16 +386,16 @@ Não reabra achados rejeitados nem faça nova auditoria geral.
 
 Este modo é independente das rodadas estreitas 2/3 e depende do perfil de entrega `android_candidate`
 (`[delivery.android]` configurado). Use após fechamento, sync-main, publish e PR; na primeira vez, em
-paralelo com a rodada 1 e o `test-gate` no mesmo SHA (runbook §4.1). Monte o prompt com o template §2
-(auditoria completa) e acrescente o bloco `final_review` abaixo.
+paralelo com a rodada 1 e o `test-gate` no mesmo SHA. Monte o prompt com o template §2 (auditoria
+completa) e acrescente o bloco `final_review` abaixo.
 
-Depois de uma correção (runbook §4.1 passo 6), a revisão final nova faz a auditoria completa **e**
-substitui a rodada 2 estreita; acrescente `--var run.final_review_correction=1` (e os valores de
-fechamento).
+Depois de uma correção (passo 6 do fluxo de revisão final), a revisão final nova faz a auditoria
+completa **e** substitui a rodada 2 estreita; acrescente `--var run.final_review_correction=1` (e os
+valores de fechamento).
 
 Para runner externo, `--final-review` registra identidade e prova automaticamente. Para nativo,
 `review-final --start` precede o lançamento, e `--finish` importa a prova conferida pelo
-orquestrador. Schema/comandos: [delivery-state.md](delivery-state.md). Cada retry é outra tentativa;
+orquestrador. Schema/comandos do documento de estado de entrega do run. Cada retry é outra tentativa;
 nunca sobrescreva um resultado ou apague tentativa incompleta antiga.
 
 <!-- role: final_review -->
@@ -403,7 +410,7 @@ Esta tentativa não autoriza correções adicionais; achados seguem triagem e li
 
 Fechamento dos achados aceitos. A revisão anterior (rodada 1 e/ou revisão final no SHA {{run.correction_sha}}) teve
 estes achados ACEITOS pelo orquestrador: {{run.accepted_previous}}. Além da auditoria completa, confirme que
-cada um foi fechado (`git -C {{run.wt}} diff {{run.correction_sha}}..HEAD`) e que a correção não quebrou nada.
+cada um foi fechado (`git -C {{run.wt}} diff {{run.previous_review_sha}}..HEAD`) e que a correção não quebrou nada.
 Não reabra achados rejeitados: {{run.rejected_previous}}.{{/if}}
 ```
 <!-- /role -->
@@ -544,7 +551,7 @@ Refs: <{{unit.refs}} da {{docs.spec_stem}}> · Fase {{unit.phase}} · Plataforma
 {{/if}}- **Majors rejeitados (auditar):** {{run.rejected_majors}}
 
 ### Aprendizados e decisões
-- <{{docs.canonical_stems[0]}} §0 #NNN (resumo) / {{docs.canonical_stems[1]}} / ... / "nenhum">
+- {{docs.learnings_example}}
 
 ### Pendência (se houver)
 - {{run.pending}}
@@ -573,7 +580,7 @@ Fluxo autorizado pela skill `skipper` (autorização permanente da invocação, 
 ### Majors rejeitados na triagem (auditar)
 - {{run.rejected_majors_line}}
 
-### Candidatos a bug (do CONTEXTO.md)
+### Candidatos a bug (do {{run.context_name}})
 - <flake reincidente / achado fora do escopo / divergência {{docs.spec_stem}} × código> — <evidência> — registrar?
   (só com pedido do autor, pelo {{run.new_bug_runbook}})
 
