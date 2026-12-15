@@ -46,6 +46,7 @@ from pathlib import Path
 import sk_quota
 import sk_delivery
 import sk_queue_stories
+import sk_queue
 import sk_config
 
 ACTIVE_STATUSES = {"running", "waiting_user"}
@@ -75,6 +76,7 @@ RUNTIME_FILES = (
     "sk_delivery.py",
     "sk_merge_lock.py",
     "sk_queue_stories.py",
+    "sk_queue.py",
     "sk_metrics.py",
     "sk_wait.py",
     "sk_config.py",
@@ -268,7 +270,80 @@ def log_line(run_dir: Path, tag: str, text: str):
         fh.write(f"- [{stamp}] {tag_part}{text}\n")
 
 
+def _queue_item_from_envelope(unit: dict) -> dict:
+    checks = unit.get("checks") or {}
+    total = int(checks.get("total", 0) or 0)
+    open_count = int(checks.get("open", 0) or 0)
+    unit_status = unit.get("status")
+    if unit_status == "delivered":
+        status, notes = "merged", "já entregue na main antes do run"
+    elif unit_status in {"dropped", "retired"}:
+        status, notes = "skipped", "unidade descartada/retirada na main"
+    elif 0 < open_count < total:
+        status, notes = "partial", "parte dos critérios já entregue na main"
+    else:
+        status, notes = "pending", ""
+    facets = unit.get("facets") or {}
+    risk_obj = unit.get("risk") or {}
+    extra = unit.get("extra") or {}
+    raw_platform = str(facets.get("platform", "") or "").strip()
+    if raw_platform:
+        try:
+            platform = sk_queue_stories.normalize_platform(raw_platform, unit["id"])
+        except sk_queue_stories.PlatformError as exc:
+            die(str(exc))
+    else:
+        # Parser sem conceito de plataforma preserva vazio; o roteador já trata ausência
+        # como iOS onde for necessário.
+        platform = ""
+    # `risk.level` do contrato (normal|complexo) vira o valor histórico do estado (normal|alto)
+    # enquanto os perfis de dois níveis da S4 não substituem o roteamento atual.
+    risk = "alto" if risk_obj.get("level") == "complexo" else "normal"
+    return {
+        "id": unit["id"],
+        "title": unit.get("title", ""),
+        "phase": extra.get("phase")
+        or facets.get("epic")
+        or facets.get("milestone")
+        or "",
+        "kind": unit.get("kind", ""),
+        "path": unit.get("source_path", ""),
+        "ready": bool(unit.get("runnable", False)),
+        "runnable": bool(unit.get("runnable", False)),
+        "platform": platform,
+        "foundation": bool(facets.get("foundation", False)),
+        "opus_marker": bool(facets.get("opus_marker", False)),
+        "risk": risk,
+        "risk_source": risk_obj.get("source", "pre_voo"),
+        "risk_reasons": list(risk_obj.get("reasons") or []),
+        "status": status,
+        "open_criteria": open_count,
+        "opus": bool(facets.get("opus", False)),
+        "depends_on": list(unit.get("depends_on") or []),
+        "decision_gates": list(unit.get("decision_gates") or []),
+        "external_dependencies": copy.deepcopy(
+            unit.get("external_dependencies") or []
+        ),
+        "definition_digest": unit.get("definition_digest", ""),
+        "pr": None,
+        "worktree": None,
+        "branch": None,
+        "base_main": None,
+        "brief_path": None,
+        "report_path": None,
+        "review_path": None,
+        "agents": [],
+        "rounds": {"review": 0, "fix": 0},
+        "user_test": None,
+        "design_review": None,
+        "notes": notes,
+    }
+
+
 def queue_from_resolved(data) -> list:
+    if isinstance(data, dict) and data.get("schema") == 1 and "units" in data:
+        sk_queue.validate_envelope(data)
+        return [_queue_item_from_envelope(unit) for unit in data["units"]]
     us_list = data.get("us", data) if isinstance(data, dict) else data
     queue = []
     for item in us_list:
@@ -648,13 +723,28 @@ def cmd_init(args) -> int:
         die("Codex exige perfil confirmado e --model igual ao orquestrador do perfil")
 
     queue = []
+    queue_source = None
     if args.queue_file:
         raw = (
             sys.stdin.read()
             if args.queue_file == "-"
             else Path(args.queue_file).read_text(encoding="utf-8")
         )
-        queue = queue_from_resolved(json.loads(raw))
+        try:
+            resolved_data = json.loads(raw)
+            queue = queue_from_resolved(resolved_data)
+        except (ValueError, json.JSONDecodeError) as exc:
+            die(str(exc))
+        if (
+            isinstance(resolved_data, dict)
+            and resolved_data.get("schema") == 1
+            and "units" in resolved_data
+        ):
+            queue_source = {
+                "parser": resolved_data["parser"],
+                "source_sha": resolved_data["source_sha"],
+                "ordering": copy.deepcopy(resolved_data["ordering"]),
+            }
 
     if args.worktrees_base:
         worktrees_base = Path(args.worktrees_base).expanduser() / run_id
@@ -692,6 +782,7 @@ def cmd_init(args) -> int:
             "cwd": os.getcwd(),
         },
         "profile": profile,
+        "queue_source": queue_source,
         "queue": queue,
         "current_us": None,
         "last_error": None,
@@ -945,6 +1036,12 @@ def cmd_arm(args) -> int:
             runtime / name
         ).resolve():
             shutil.copy2(here / name, runtime / name)
+    parsers_src = here / "queue_parsers"
+    if parsers_src.is_dir():
+        parsers_dst = runtime / "queue_parsers"
+        parsers_dst.mkdir(exist_ok=True)
+        for item in parsers_src.glob("*.py"):
+            shutil.copy2(item, parsers_dst / item.name)
     with file_lock(run_dir):
         state = load_state(run_dir)
         if state.get("status") != "running":
@@ -1108,7 +1205,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--kind", choices=["phase", "range", "single", "bugs"], required=True
     )
     p_init.add_argument(
-        "--queue-file", help="JSON da sk_queue_stories.py resolve (ou - para stdin)"
+        "--queue-file",
+        help="JSON do envelope sk_queue.py resolve (ou formato antigo; - para stdin)",
     )
     p_init.add_argument("--canonical", required=True)
     p_init.add_argument("--worktrees-base")

@@ -1,0 +1,17 @@
+schema = 1
+
+[project]
+id = "demo-backlog"
+name = "Demo Backlog"
+
+[queue]
+parser = "backlog_dir"
+ref = ""
+
+[queue.options]
+root = "docs/product/backlog"
+kinds = ["EP", "US", "TASK", "BUG"]
+done_states = ["done"]
+dropped_states = ["dropped"]
+not_ready_states = ["backlog", ""]
+include_epic_body_refs = true
