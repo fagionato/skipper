@@ -486,6 +486,7 @@ class CodexImplementer(CodexRunnerBase):
         self.assertIn("--ignore-rules", call["args"])
         self.assertNotIn("-s", call["args"])
         self.assertIn("Você é o implementador", call["stdin"])
+        self.assertIn("user story do Demo", call["stdin"])
         self.assertIn("Co-Authored-By: Codex gpt-6-luna", call["stdin"])
         self.assertNotIn("GITHUB_TOKEN", call["env"])
         self.assertEqual(Path(result["result_file"]).parent, self.run_dir / "evidence")
