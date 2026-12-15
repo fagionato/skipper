@@ -328,10 +328,16 @@ class Runner(unittest.TestCase):
         state = home / "Library/Developer/skipper/runs/demo"
         state.mkdir(parents=True)
         common = self.repo / ".git"
+        canonical = self.repo
+        link_parent = home / "link-parent"
+        link_parent.symlink_to(home.parent, target_is_directory=True)
         blocked = [
-            "~", "~/.ssh", "~/.ssh/id_rsa", "~/.gnupg", "~/.config", "~/.config/git",
-            "~/.gradle", "~/.gradle/caches", str(state), str(state / "run-1"),
-            str(common), str(common / "config"),
+            "/", "..", "/Users", str(home.parent), str(link_parent),
+            "~", "~/.ssh", "~/.ssh/id_rsa", "~/.SSH", "~/.Ssh/id_rsa",
+            "~/.gnupg", "~/.config", "~/.config/git", "~/.gradle", "~/.gradle/caches",
+            "${HOME}/.GRADLE",
+            str(state), str(state / "run-1"), str(state.parent),
+            str(common), str(common / "config"), str(canonical), str(canonical.parent),
         ]
         for key in ("extra_ro", "extra_rw"):
             for value in blocked:
@@ -346,6 +352,26 @@ class Runner(unittest.TestCase):
                             self.repo, common, home=home, state_root=state
                         )
                     self.assertIn(f"sandbox.{key}", str(caught.exception))
+
+    def test_sandbox_accepts_legitimate_extra_paths(self):
+        home = self.base / "home"
+        state = home / "Library/Developer/skipper/runs/demo"
+        outside = self.base / "outside"
+        xcode = home / "Library/Developer/Xcode"
+        outside.mkdir(parents=True)
+        xcode.mkdir(parents=True)
+        (self.repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\n\n'
+            '[sandbox]\n'
+            f'extra_ro = [{json.dumps(str(outside))}]\n'
+            'extra_rw = ["Library/Developer/Xcode"]\n',
+            encoding="utf-8",
+        )
+        profile = runner.sandbox_profile(
+            self.repo, self.repo / ".git", home=home, state_root=state
+        )
+        self.assertIn(f'(subpath "{outside}")', profile)
+        self.assertIn(f'(subpath "{xcode}")', profile)
 
     def test_sandbox_profile_confines_home_and_lists_only_needed_exceptions(self):
         home = self.base / "home"

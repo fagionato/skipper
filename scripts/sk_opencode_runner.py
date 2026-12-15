@@ -346,26 +346,48 @@ def _path_variants(path):
     return (absolute, Path(os.path.realpath(absolute)))
 
 
+def _casefold_parts(path):
+    return tuple(part.casefold() for part in Path(path).parts)
+
+
+def _path_parts_variants(path):
+    found = []
+    for variant in _path_variants(path):
+        parts = _casefold_parts(variant)
+        if parts not in found:
+            found.append(parts)
+    return found
+
+
+def _parts_within(inner, outer):
+    return len(inner) >= len(outer) and inner[:len(outer)] == outer
+
+
 def validate_sandbox_config_paths(config, home, state_root, common_dir):
-    home_roots = [
-        ("$HOME", Path(home).resolve(), False),
-        ("~/.ssh", Path(home).resolve() / ".ssh", True),
-        ("~/.gnupg", Path(home).resolve() / ".gnupg", True),
-        ("~/.config", Path(home).resolve() / ".config", True),
-        ("~/.gradle", Path(home).resolve() / ".gradle", True),
+    home_path = Path(home).resolve()
+    common_path = Path(common_dir).resolve()
+    forbidden_roots = [
+        ("$HOME", home_path, False),
+        ("~/.ssh", home_path / ".ssh", True),
+        ("~/.gnupg", home_path / ".gnupg", True),
+        ("~/.config", home_path / ".config", True),
+        ("~/.gradle", home_path / ".gradle", True),
         ("a raiz de estado do Skipper", Path(state_root).resolve(), True),
-        ("o git-common-dir", Path(common_dir).resolve(), True),
+        ("o git-common-dir", common_path, True),
+        ("a raiz do checkout canônico", common_path.parent, True),
+        ("/Users", Path("/Users"), False),
     ]
     for key in ("extra_ro", "extra_rw"):
         dotted = f"sandbox.{key}"
         for raw in config["sandbox"].get(key, []):
-            path = _config_path(raw, home)
-            for label, root, include_children in home_roots:
-                roots = _path_variants(root)
-                for variant in _path_variants(path):
-                    for root_variant in roots:
-                        if variant == root_variant or (
-                            include_children and is_within(variant, root_variant)
+            path_parts = _path_parts_variants(_config_path(raw, home))
+            for label, root, block_children in forbidden_roots:
+                for root_parts in _path_parts_variants(root):
+                    for candidate_parts in path_parts:
+                        if (
+                            candidate_parts == root_parts
+                            or (block_children and _parts_within(candidate_parts, root_parts))
+                            or _parts_within(root_parts, candidate_parts)
                         ):
                             raise Usage(
                                 f"{dotted} recusa caminho proibido ({label}): {raw!r}"
