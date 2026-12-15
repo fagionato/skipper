@@ -51,6 +51,67 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config["paths"]["legacy_state_roots"], [])
             self.assertIn("worktree_root", config["paths"])
 
+    def test_neutral_section_defaults_disable_product_features(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = write_repo(tmp, '[project]\nid = "demo"\n')
+            config = sk_config.load_config(repo)
+            self.assertEqual(config["verify"], {
+                "bootstrap": [], "build": "", "focused": "", "full": "",
+                "long_cmd_timeout_s": 600,
+            })
+            self.assertEqual(config["hygiene"], {"ignore_generated": []})
+            self.assertEqual(config["gate"], {"pr_checks": []})
+            self.assertEqual(config["locks"], {
+                "merge": "skipper-merge.lock", "merge_legacy": [], "resources": {},
+            })
+            self.assertEqual(config["sandbox"], {"extra_ro": [], "extra_rw": [], "env": []})
+            self.assertEqual(config["delivery"]["android"], {
+                "each_sha": [], "candidate": [], "candidate_timeout_s": 10800,
+                "integration": [], "device": "", "device_lock_script": "",
+                "brief_max_tokens": 25000,
+            })
+
+    def test_ios_android_fixture_loads_every_declared_adapter_key(self):
+        fixture = SCRIPTS / "tests" / "fixtures" / "ios-android.skipper.toml"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = write_repo(tmp, fixture.read_text(encoding="utf-8"))
+            config = sk_config.load_config(repo)
+            self.assertEqual(config["verify"]["bootstrap"], ["make gen"])
+            self.assertEqual(config["verify"]["build"], "make build")
+            self.assertIn("{tests}", config["verify"]["focused"])
+            self.assertEqual(config["verify"]["full"], "make test-shards")
+            self.assertEqual(config["hygiene"]["ignore_generated"], ["*.xcodeproj", "*.xcodeproj/*"])
+            self.assertEqual(config["gate"]["pr_checks"], ["Scripts/check_spec_s0.py"])
+            self.assertEqual(config["locks"]["merge"], "skipper-merge.lock")
+            self.assertEqual(config["locks"]["merge_legacy"], ["legacy-merge.lock"])
+            self.assertEqual(config["locks"]["resources"]["sim"], "Library/Developer/Demo-sim.lock")
+            self.assertIn("Library/Developer/Xcode", config["sandbox"]["extra_rw"])
+            self.assertIn("GRADLE_OPTS", config["sandbox"]["env"])
+            android = config["delivery"]["android"]
+            self.assertEqual(android["each_sha"], ["make android-test", "make parity"])
+            self.assertEqual(android["candidate"], ["make test-all"])
+            self.assertEqual(android["integration"], ["make android-test", "make parity", "make test-all"])
+            self.assertEqual(android["device"], "make android-device-test")
+            self.assertEqual(android["device_lock_script"], "Scripts/run_android.py")
+            self.assertEqual(android["brief_max_tokens"], 25000)
+
+    def test_invalid_adapter_sections_cite_the_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = (
+                ("[project]\nid = \"demo\"\n[verify]\nbootstrap = \"make gen\"\n", "verify.bootstrap"),
+                ("[project]\nid = \"demo\"\n[verify]\nlong_cmd_timeout_s = 0\n", "verify.long_cmd_timeout_s"),
+                ("[project]\nid = \"demo\"\n[locks]\nmerge = \"\"\n", "locks.merge"),
+                ("[project]\nid = \"demo\"\n[sandbox]\nenv = [\"bad-name\"]\n", "sandbox.env"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\ncandidate = [\"\"]\n", "delivery.android.candidate"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\nbrief_max_tokens = true\n", "delivery.android.brief_max_tokens"),
+            )
+            for index, (toml, key) in enumerate(cases):
+                with self.subTest(key=key):
+                    repo = write_repo(tmp, toml, name=f"bad-{index}")
+                    with self.assertRaises(sk_config.ConfigError) as caught:
+                        sk_config.load_config(repo)
+                    self.assertIn(key, str(caught.exception))
+
     def test_explicit_paths_and_name_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

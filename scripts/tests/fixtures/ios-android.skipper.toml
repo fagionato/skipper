@@ -1,0 +1,56 @@
+# Adaptador sintético iOS + Android com os valores equivalentes aos da S1a.
+schema = 1
+
+[project]
+id = "demo"
+name = "Demo"
+main_branch = "main"
+
+[verify]
+bootstrap = ["make gen"]
+build = "make build"
+focused = 'make test TEST_ONLY="{tests}"'
+full = "make test-shards"
+long_cmd_timeout_s = 600
+
+[hygiene]
+ignore_generated = ["*.xcodeproj", "*.xcodeproj/*"]
+
+[gate]
+pr_checks = ["Scripts/check_spec_s0.py"]
+
+[locks]
+merge = "skipper-merge.lock"
+merge_legacy = ["legacy-merge.lock"]
+resources = { sim = "Library/Developer/Demo-sim.lock" }
+
+[sandbox]
+extra_ro = ["Library/Android/sdk"]
+extra_rw = [
+  "Library/Developer/Xcode",
+  "Library/Developer/CoreSimulator",
+  "Library/Developer/XCTestDevices",
+  "Library/Caches/com.apple.dt.xcodebuild",
+  "Library/Caches/com.apple.dt.Xcode",
+  "Library/Caches/org.swift.swiftpm",
+  "Library/org.swift.swiftpm",
+  "Library/Logs/CoreSimulator",
+]
+env = [
+  "DEVELOPER_DIR",
+  "ANDROID_HOME",
+  "ANDROID_SDK_ROOT",
+  "JAVA_HOME",
+  "ANDROID_AVD_HOME",
+  "GRADLE_USER_HOME",
+  "GRADLE_OPTS",
+]
+
+[delivery.android]
+each_sha = ["make android-test", "make parity"]
+candidate = ["make test-all"]
+candidate_timeout_s = 10800
+integration = ["make android-test", "make parity", "make test-all"]
+device = "make android-device-test"
+device_lock_script = "Scripts/run_android.py"
+brief_max_tokens = 25000
