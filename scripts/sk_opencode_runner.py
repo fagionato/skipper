@@ -68,10 +68,18 @@ PROBE_PROMPT = "Responda apenas com a palavra OK. Não use ferramentas."
 FINAL_TEXT_LIMIT = 60000
 REPORT_HEADING = re.compile(r"^##\s+Relat[óo]rio final\s*$", re.IGNORECASE | re.MULTILINE)
 
-def adapter_config(worktree):
-    """Adaptador do checkout da worktree; ausente vale os defaults neutros, inválido é Usage."""
+def canonical_checkout(worktree, common_dir=None):
+    """Checkout canônico do repositório: diretório pai do git-common-dir."""
+    common = common_dir
+    if common is None:
+        common = git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common).resolve().parent
+
+
+def adapter_config(worktree, common_dir=None):
+    """Adaptador do checkout canônico; ausente vale os defaults neutros, inválido é Usage."""
     try:
-        config = sk_config.try_load(worktree)
+        config = sk_config.try_load(canonical_checkout(worktree, common_dir=common_dir))
     except sk_config.ConfigError as exc:
         raise Usage(str(exc)) from exc
     return config if config is not None else sk_config.default_sections()
@@ -333,6 +341,37 @@ def _config_path(raw, home):
     return path if path.is_absolute() else home / path
 
 
+def _path_variants(path):
+    absolute = Path(os.path.abspath(str(path)))
+    return (absolute, Path(os.path.realpath(absolute)))
+
+
+def validate_sandbox_config_paths(config, home, state_root, common_dir):
+    home_roots = [
+        ("$HOME", Path(home).resolve(), False),
+        ("~/.ssh", Path(home).resolve() / ".ssh", True),
+        ("~/.gnupg", Path(home).resolve() / ".gnupg", True),
+        ("~/.config", Path(home).resolve() / ".config", True),
+        ("~/.gradle", Path(home).resolve() / ".gradle", True),
+        ("a raiz de estado do Skipper", Path(state_root).resolve(), True),
+        ("o git-common-dir", Path(common_dir).resolve(), True),
+    ]
+    for key in ("extra_ro", "extra_rw"):
+        dotted = f"sandbox.{key}"
+        for raw in config["sandbox"].get(key, []):
+            path = _config_path(raw, home)
+            for label, root, include_children in home_roots:
+                roots = _path_variants(root)
+                for variant in _path_variants(path):
+                    for root_variant in roots:
+                        if variant == root_variant or (
+                            include_children and is_within(variant, root_variant)
+                        ):
+                            raise Usage(
+                                f"{dotted} recusa caminho proibido ({label}): {raw!r}"
+                            )
+
+
 def configured_sandbox_paths(config, home, key):
     paths = [_config_path(raw, home) for raw in config["sandbox"].get(key, [])]
     return [path for path in paths if path.exists()]
@@ -351,11 +390,23 @@ def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=No
     validate_android_cache(worktree, rw, ())
     home = Path(home or Path.home()).resolve()
     worktree = Path(worktree).resolve()
+    common = Path(common_dir).resolve()
     if config is None:
-        config = adapter_config(worktree)
+        config = adapter_config(worktree, common_dir=common)
+    if state_root is None:
+        try:
+            state_root = sk_state.default_root(repo=common.parent, home=home)
+        except sk_config.ConfigError as exc:
+            raise Usage(str(exc)) from exc
+    state_root = Path(state_root).expanduser().resolve()
+    validate_sandbox_config_paths(config, home, state_root, common)
     rw, ro = alias_paths(rw), alias_paths(ro)
-    configured_ro = alias_paths(configured_sandbox_paths(config, home, "extra_ro"))
-    configured_rw = alias_paths(configured_sandbox_paths(config, home, "extra_rw"))
+    configured_ro = [] if read_only else alias_paths(
+        configured_sandbox_paths(config, home, "extra_ro")
+    )
+    configured_rw = [] if read_only else alias_paths(
+        configured_sandbox_paths(config, home, "extra_rw")
+    )
     for path in configured_ro:
         if path not in ro:
             ro.append(path)
@@ -366,7 +417,6 @@ def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=No
         home / ".local/state/opencode",
         home / ".opencode",
     ]
-    common = Path(common_dir).resolve()
     # `agent_dirs` troca os diretórios do próprio agente (runner Codex): ele não vê os do OpenCode.
     read_write = [*(opencode_dirs if agent_dirs is None else map(Path, agent_dirs)), *map(Path, rw)]
     if not read_only:
@@ -431,12 +481,6 @@ def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=No
             )
     # Depois das liberações (a última regra vence): o estado do run fica fora do repo, e config/hooks do
     # Git comum executariam fora do sandbox quando o orquestrador ou o autor usarem o Git.
-    if state_root is None:
-        try:
-            state_root = sk_state.default_root(repo=worktree, home=home)
-        except sk_config.ConfigError as exc:
-            raise Usage(str(exc)) from exc
-    state_root = Path(state_root).expanduser().resolve()
     rw_state = state_root_releases(rw, state_root)
     ro_state = [p for p in state_root_releases(ro, state_root) if p not in rw_state]
     lines += [
@@ -508,12 +552,13 @@ def git(worktree, *args):
 
 def resolved_state_root(worktree, run=None):
     """Raiz do estado via `sk_state.default_root`; com `--run` explícito, aceita a pasta pai sem config."""
+    canonical = canonical_checkout(worktree)
     try:
-        return sk_state.default_root(repo=worktree)
+        return sk_state.default_root(repo=canonical)
     except sk_config.ConfigError as exc:
         if run:
             try:
-                config = sk_config.try_load(worktree)
+                config = sk_config.try_load(canonical)
             except sk_config.ConfigError as invalid:
                 raise Usage(str(invalid)) from invalid
             if config is None:
@@ -534,7 +579,10 @@ class Context:
             raise Usage(
                 "opencode não encontrado no PATH (indisponível, por exemplo, na nuvem)"
             )
-        self.config = adapter_config(self.worktree)
+        common = git(
+            self.worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        self.config = adapter_config(self.worktree, common_dir=common)
         combined_env = list(dict.fromkeys(
             [*extra_env, *self.config["sandbox"].get("env", [])]
         ))
@@ -553,9 +601,6 @@ class Context:
                 raise Usage(
                     "sem sandbox-exec: confinamento indisponível; use --no-sandbox só com autorização do responsável"
                 )
-            common = git(
-                self.worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"
-            )
             profile = sandbox_profile(
                 self.worktree, common, rw, ro, read_only=role in READ_ONLY_ROLES,
                 state_root=self.state_root, config=self.config,

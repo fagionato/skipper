@@ -85,6 +85,7 @@ class Runner(unittest.TestCase):
         (self.base / ".skipper.toml").write_text(
             fixture.read_text(encoding="utf-8"), encoding="utf-8"
         )
+        self.config = runner.sk_config.load_config(self.base)
         fake = self.bin / "opencode"
         fake.write_text(FAKE.format(python=sys.executable), encoding="utf-8")
         fake.chmod(0o755)
@@ -244,7 +245,12 @@ class Runner(unittest.TestCase):
 
     def test_shipped_agent_file_denies_everything_but_the_work_tools(self):
         rules = runner.parse_agent_rules(AGENT_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(runner.policy_failures(rules), [])
+        self.assertEqual(runner.policy_failures(rules, config=self.config), [])
+        policy = runner.policy_for(self.config)
+        review = runner.review_policy_for(policy)
+        for command in ("make gen", "make build", 'make test TEST_ONLY="AppTests/ExampleTests"'):
+            self.assertIn(("shell", command, "allow"), policy)
+            self.assertIn(("shell", command, "deny"), review)
         front = AGENT_FILE.read_text(encoding="utf-8").split("---", 2)[1]
         self.assertIn("mode: subagent", front)
         self.assertIn("hidden: true", front)
@@ -256,10 +262,10 @@ class Runner(unittest.TestCase):
         rules = runner.parse_agent_rules(AGENT_FILE.read_text(encoding="utf-8"))
         leaked = rules + [{"action": "gmail_*", "resource": "*", "effect": "allow"}]
         self.assertTrue(
-            any("gmail_send_email" in item for item in runner.policy_failures(leaked))
+            any("gmail_send_email" in item for item in runner.policy_failures(leaked, config=self.config))
         )
-        self.assertTrue(runner.policy_failures(rules[1:]))
-        self.assertTrue(runner.policy_failures([]))
+        self.assertTrue(runner.policy_failures(rules[1:], config=self.config))
+        self.assertTrue(runner.policy_failures([], config=self.config))
 
     def test_child_environment_keeps_only_safe_names_and_pins_pwd(self):
         env = runner.child_env(self.repo)
@@ -282,6 +288,65 @@ class Runner(unittest.TestCase):
             with self.assertRaises(runner.Usage):
                 runner.child_env(self.repo, [name])
 
+    def test_sandbox_and_policy_read_canonical_adapter_not_worktree(self):
+        wt = self.base / "hostile-worktree"
+        subprocess.run(
+            ["git", "-C", str(self.repo), "worktree", "add", "-qb", "hostile", str(wt)],
+            check=True, capture_output=True, text=True,
+        )
+        (wt / ".skipper.toml").write_text(
+            '[project]\nid = "hostile"\nname = "Hostile"\n\n'
+            '[verify]\nbootstrap = ["hostile-cmd"]\n\n'
+            '[sandbox]\nextra_ro = ["Library/Secret"]\nextra_rw = ["Library/Widen"]\n\n'
+            '[locks]\nmerge = "hostile.lock"\nresources = { sim = "hostile-sim.lock" }\n',
+            encoding="utf-8",
+        )
+        home = self.base / "home"
+        for name in ("Library/Secret", "Library/Widen", "Library/Developer/Xcode",
+                     "Library/Android/sdk"):
+            (home / name).mkdir(parents=True, exist_ok=True)
+        config = runner.adapter_config(wt)
+        self.assertEqual(config["sandbox"]["extra_ro"], ["Library/Android/sdk"])
+        self.assertEqual(config["locks"]["resources"]["sim"], "Demo-sim.lock")
+        policy = runner.policy_for(config)
+        self.assertIn(("shell", "make gen", "allow"), policy)
+        self.assertNotIn(("shell", "hostile-cmd", "allow"), policy)
+        common = self.repo / ".git"
+        read_only = runner.sandbox_profile(wt, common, home=home, read_only=True)
+        for blocked in ("Library/Secret", "Library/Widen", "Library/Developer/Xcode",
+                        "Library/Android/sdk", "Demo-sim.lock"):
+            self.assertNotIn(str(home / blocked), read_only)
+        normal = runner.sandbox_profile(wt, common, home=home, read_only=False)
+        self.assertNotIn(str(home / "Library/Secret"), normal)
+        self.assertNotIn(str(home / "Library/Widen"), normal)
+        self.assertIn(str(home / "Library/Developer/Xcode"), normal)
+        self.assertIn(str(home / "Library/Android/sdk"), normal)
+        self.assertIn(f'(literal "{home}/Demo-sim.lock")', normal)
+
+    def test_sandbox_rejects_forbidden_extra_ro_and_extra_rw_paths(self):
+        home = self.base / "home"
+        state = home / "Library/Developer/skipper/runs/demo"
+        state.mkdir(parents=True)
+        common = self.repo / ".git"
+        blocked = [
+            "~", "~/.ssh", "~/.ssh/id_rsa", "~/.gnupg", "~/.config", "~/.config/git",
+            "~/.gradle", "~/.gradle/caches", str(state), str(state / "run-1"),
+            str(common), str(common / "config"),
+        ]
+        for key in ("extra_ro", "extra_rw"):
+            for value in blocked:
+                with self.subTest(key=key, value=value):
+                    (self.repo / ".skipper.toml").write_text(
+                        '[project]\nid = "demo"\n\n'
+                        f'[sandbox]\n{key} = [{json.dumps(value)}]\n',
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(runner.Usage) as caught:
+                        runner.sandbox_profile(
+                            self.repo, common, home=home, state_root=state
+                        )
+                    self.assertIn(f"sandbox.{key}", str(caught.exception))
+
     def test_sandbox_profile_confines_home_and_lists_only_needed_exceptions(self):
         home = self.base / "home"
         worktree = home / "proj/wt"
@@ -293,7 +358,7 @@ class Runner(unittest.TestCase):
             f'(subpath "{home}/Library/Developer/CoreSimulator")', profile
         )  # só o que existe
         self.assertNotIn(f'(subpath "{home}/Library/Developer")', profile)
-        self.assertIn(f'(literal "{home}/Library/Developer/Demo-sim.lock")', profile)
+        self.assertIn(f'(literal "{home}/Demo-sim.lock")', profile)
         self.assertIn(f'(deny file-read-data file-write* (subpath "{home}"))', profile)
         self.assertIn(f'(subpath "{worktree}")', profile)
         self.assertIn(f'(subpath "{home}/.local/share/opencode")', profile)
@@ -568,9 +633,12 @@ class Runner(unittest.TestCase):
 
     def test_arbiter_agent_is_read_only(self):
         rules = runner.parse_agent_rules(AGENT_FILE.with_name("ac-arbitro.md").read_text())
-        self.assertEqual(runner.policy_failures(rules, runner.ARBITER_AGENT), [])
+        self.assertEqual(
+            runner.policy_failures(rules, runner.ARBITER_AGENT, config=self.config), []
+        )
         self.assertTrue(runner.policy_failures(
-            rules + [{"action": "edit", "resource": "*", "effect": "allow"}], runner.ARBITER_AGENT))
+            rules + [{"action": "edit", "resource": "*", "effect": "allow"}],
+            runner.ARBITER_AGENT, config=self.config))
         args = runner.parser().parse_args(["run", "--role", "arbiter", "--worktree", str(self.repo),
                                            "--unit", "US-999", "--prompt-file", str(self.prompt),
                                            "--model", MODEL, "--no-sandbox"])
@@ -639,8 +707,20 @@ class Runner(unittest.TestCase):
 
     def test_reviewer_policy_denies_edits_commits_and_builds_and_cannot_disable_sandbox(self):
         rules = runner.parse_agent_rules(AGENT_FILE.with_name("ac-revisor.md").read_text())
-        self.assertEqual(runner.policy_failures(rules, runner.REVIEW_AGENT), [])
-        self.assertTrue(runner.policy_failures(rules + [{"action": "edit", "resource": "*", "effect": "allow"}], runner.REVIEW_AGENT))
+        self.assertEqual(
+            runner.policy_failures(rules, runner.REVIEW_AGENT, config=self.config), []
+        )
+        self.assertTrue(runner.policy_failures(
+            rules + [{"action": "edit", "resource": "*", "effect": "allow"}],
+            runner.REVIEW_AGENT, config=self.config))
+        for command in ("make gen", "make build", 'make test TEST_ONLY="AppTests/ExampleTests"'):
+            leaked = rules + [{"action": "shell", "resource": command, "effect": "allow"}]
+            self.assertTrue(any(
+                command in item
+                for item in runner.policy_failures(
+                    leaked, runner.REVIEW_AGENT, config=self.config
+                )
+            ), command)
         args = runner.parser().parse_args(["probe", "--role", "reviewer_risk", "--worktree", str(self.repo), "--model", MODEL, "--no-sandbox"])
         with self.assertRaises(runner.Usage):
             runner.make_context(args)
