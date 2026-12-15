@@ -345,6 +345,101 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(state["project"]["name"], "Projeto Quebrado")
             self.assertNotIn("\n", state["project"]["name"])
 
+    def test_new_handoff_sections_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = write_repo(tmp, '[project]\nid = "demo"\n')
+            config = sk_config.load_config(repo)
+            self.assertEqual(config["branches"], {
+                "story": "", "bug": "", "task": "", "spike": "", "docs": "",
+            })
+            self.assertEqual(config["docs"], {
+                "agent_rules": "", "spec": "", "spec_read_protocol": "",
+                "canonical": [], "quality_reuse_rule": "", "stories": "", "bugs": "",
+            })
+            self.assertEqual(config["guardrails"], {"source": "", "reviewer_checks": []})
+            self.assertEqual(config["commit"], {"lang": "pt-BR", "trailer_template": ""})
+            self.assertEqual(config["prompt"]["caps"], {
+                "briefing_lines": 40, "implementer_kb": 8,
+                "reviewer_kb": 6, "arbiter_kb": 6,
+            })
+            self.assertTrue(config["harness"]["claude"]["reviewer_may_run_tests"])
+            for name in ("codex", "opencode", "muse", "dsh"):
+                self.assertFalse(config["harness"][name]["reviewer_may_run_tests"])
+
+    def test_handoff_fixture_loads_new_sections_and_harness_override(self):
+        fixture = SCRIPTS / "tests" / "fixtures" / "handoff-exemplo.skipper.toml"
+        config = sk_config.load_config(config=fixture)
+        self.assertEqual(config["project"]["name"], "Projeto Exemplo")
+        self.assertEqual(config["branches"]["story"], "feat/us-{num}-{slug}")
+        self.assertEqual(config["docs"]["canonical"][0], "SPEC.md")
+        self.assertEqual(config["docs"]["quality_reuse_rule"], "QUALITY.md item 7")
+        self.assertEqual(config["guardrails"]["reviewer_checks"][0],
+                         "o produto funciona offline e sem coleta de dados pessoais")
+        self.assertEqual(config["commit"]["trailer_template"],
+                         "Co-Authored-By: {model} <noreply@example.com>")
+        self.assertTrue(config["harness"]["claude"]["reviewer_may_run_tests"])
+        self.assertFalse(config["harness"]["opencode"]["reviewer_may_run_tests"])
+        self.assertEqual(config["verify"]["focused"], 'make test TEST_ONLY="{tests}"')
+        with tempfile.TemporaryDirectory() as tmp:
+            text = fixture.read_text(encoding="utf-8").replace(
+                "[harness.claude]\nreviewer_may_run_tests = true",
+                "[harness.claude]\nreviewer_may_run_tests = false",
+            )
+            repo = write_repo(
+                tmp,
+                text
+                + "\n[harness.custom]\nreviewer_may_run_tests = true\n",
+            )
+            overridden = sk_config.load_config(repo)
+            self.assertFalse(overridden["harness"]["claude"]["reviewer_may_run_tests"])
+            self.assertTrue(overridden["harness"]["custom"]["reviewer_may_run_tests"])
+
+    def test_invalid_handoff_sections_cite_the_key(self):
+        cases = (
+            ("[docs]\nagent_rules = 1\n", "docs.agent_rules"),
+            ("[docs]\nspec = 1\n", "docs.spec"),
+            ("[docs]\nspec_read_protocol = []\n", "docs.spec_read_protocol"),
+            ("[docs]\ncanonical = \"SPEC.md\"\n", "docs.canonical"),
+            ("[docs]\ncanonical = [\"\"]\n", "docs.canonical"),
+            ("[docs]\nquality_reuse_rule = true\n", "docs.quality_reuse_rule"),
+            ("[docs]\nstories = 1\n", "docs.stories"),
+            ("[docs]\nbugs = 1\n", "docs.bugs"),
+            ("[docs]\ntipografia = \"x\"\n", "docs.tipografia"),
+            ("[guardrails]\nsource = 1\n", "guardrails.source"),
+            ("[guardrails]\nreviewer_checks = \"x\"\n", "guardrails.reviewer_checks"),
+            ("[guardrails]\nreviewer_checks = [\"\"]\n", "guardrails.reviewer_checks"),
+            ("[guardrails]\nproibido = []\n", "guardrails.proibido"),
+            ("[commit]\nlang = \"\"\n", "commit.lang"),
+            ("[commit]\nlang = 1\n", "commit.lang"),
+            ("[commit]\ntrailer_template = \"Co-Authored-By: X\"\n", "commit.trailer_template"),
+            ("[commit]\ntrailer_template = 1\n", "commit.trailer_template"),
+            ("[commit]\ntrailer = \"x\"\n", "commit.trailer"),
+            ("[prompt.caps]\nbriefing_lines = 0\n", "prompt.caps.briefing_lines"),
+            ("[prompt.caps]\nimplementer_kb = true\n", "prompt.caps.implementer_kb"),
+            ("[prompt.caps]\nreviewer_kb = \"6\"\n", "prompt.caps.reviewer_kb"),
+            ("[prompt.caps]\narbiter_kb = -1\n", "prompt.caps.arbiter_kb"),
+            ("[prompt.caps]\ndesconhecida = 1\n", "prompt.caps.desconhecida"),
+            ("[prompt]\noutra = {}\n", "prompt.outra"),
+            ("[harness.claude]\nreviewer_may_run_tests = \"sim\"\n",
+             "harness.claude.reviewer_may_run_tests"),
+            ("[harness.claude]\noutra = true\n", "harness.claude.outra"),
+            ("[harness]\nclaude = true\n", "[harness.claude]"),
+            ("[branches]\nstory = 1\n", "branches.story"),
+            ("[branches]\nrelease = \"release/{slug}\"\n", "branches.release"),
+            ('branches = "x"\n[project]\nid = "demo"\n', "[branches]"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, (section, key) in enumerate(cases):
+                with self.subTest(key=key):
+                    if section.startswith("branches ="):
+                        body = section
+                    else:
+                        body = '[project]\nid = "demo"\n' + section
+                    repo = write_repo(tmp, body, name=f"bad-handoff-{index}")
+                    with self.assertRaises(sk_config.ConfigError) as caught:
+                        sk_config.load_config(repo)
+                    self.assertIn(key, str(caught.exception))
+
     def test_find_and_summary_without_root_report_missing_config_clearly(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = clean_env()

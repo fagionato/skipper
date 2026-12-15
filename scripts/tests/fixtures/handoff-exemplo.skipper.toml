@@ -1,0 +1,57 @@
+# Adaptador sintético da fase S3a: projeto fictício "Projeto Exemplo", sem Android.
+schema = 1
+
+[project]
+id = "exemplo"
+name = "Projeto Exemplo"
+main_branch = "main"
+
+[branches]
+story = "feat/us-{num}-{slug}"
+bug = "fix/bug-{num}-{slug}"
+task = "chore/task-{num}-{slug}"
+spike = "chore/spike-{num}-{slug}"
+docs = "docs/{slug}"
+
+[docs]
+agent_rules = "AGENTS.md"
+spec = "SPEC.md"
+spec_read_protocol = "o §0 só pelo protocolo de leitura do AGENTS.md"
+canonical = ["SPEC.md", "ARCHITECTURE.md", "DEVELOPMENT.md", "QUALITY.md", "catálogo"]
+quality_reuse_rule = "QUALITY.md item 7"
+stories = "STORIES.md"
+bugs = "BUG_REPORTS.md"
+
+[guardrails]
+source = '§ "Guardrails" e § "Testes"'
+reviewer_checks = [
+  "o produto funciona offline e sem coleta de dados pessoais",
+  "sem SDK de terceiros nem chamada de rede não autorizada",
+  "entradas inválidas não quebram o fluxo principal",
+]
+
+[commit]
+lang = "pt-BR"
+trailer_template = "Co-Authored-By: {model} <noreply@example.com>"
+
+[prompt.caps]
+briefing_lines = 40
+implementer_kb = 8
+reviewer_kb = 6
+arbiter_kb = 6
+
+[harness.claude]
+reviewer_may_run_tests = true
+
+[harness.codex]
+reviewer_may_run_tests = false
+
+[harness.opencode]
+reviewer_may_run_tests = false
+
+[verify]
+bootstrap = ["make generate"]
+build = "make build"
+focused = 'make test TEST_ONLY="{tests}"'
+full = "make test-all"
+long_cmd_timeout_s = 600

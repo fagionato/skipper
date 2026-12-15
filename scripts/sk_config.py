@@ -12,6 +12,13 @@ claro quando o arquivo não existe.
 Chaves desta fase:
   [project] id, name, main_branch="main"
   [paths]   state_root, worktree_root, legacy_state_roots=[]
+  [branches] story, bug, task, spike, docs (padrões de branch)
+  [docs]    agent_rules, spec, spec_read_protocol, canonical=[], quality_reuse_rule,
+            stories, bugs
+  [guardrails] source, reviewer_checks=[]
+  [commit]  lang="pt-BR", trailer_template="" (precisa conter {model} quando preenchido)
+  [prompt.caps] briefing_lines=40, implementer_kb=8, reviewer_kb=6, arbiter_kb=6
+  [harness.<nome>] reviewer_may_run_tests (claude=true, demais=false)
   [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600,
             bootstrap_timeout_s=900, qa_build_timeout_s=3600
   [hygiene] ignore_generated=[]
@@ -48,8 +55,39 @@ DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S = 3600
 DEFAULT_LOCKS_MERGE = "skipper-merge.lock"
 DEFAULT_ANDROID_CANDIDATE_TIMEOUT_S = 10800
 DEFAULT_ANDROID_BRIEF_MAX_TOKENS = 25000
+DEFAULT_DOCS = {
+    "agent_rules": "",
+    "spec": "",
+    "spec_read_protocol": "",
+    "canonical": [],
+    "quality_reuse_rule": "",
+    "stories": "",
+    "bugs": "",
+}
+DEFAULT_GUARDRAILS = {"source": "", "reviewer_checks": []}
+DEFAULT_COMMIT = {"lang": "pt-BR", "trailer_template": ""}
+DEFAULT_PROMPT_CAPS = {
+    "briefing_lines": 40,
+    "implementer_kb": 8,
+    "reviewer_kb": 6,
+    "arbiter_kb": 6,
+}
+DEFAULT_BRANCHES = {"story": "", "bug": "", "task": "", "spike": "", "docs": ""}
+DEFAULT_HARNESSES = {
+    "claude": {"reviewer_may_run_tests": True},
+    "codex": {"reviewer_may_run_tests": False},
+    "opencode": {"reviewer_may_run_tests": False},
+    "muse": {"reviewer_may_run_tests": False},
+    "dsh": {"reviewer_may_run_tests": False},
+}
 
 _DEFAULT_SECTIONS = {
+    "branches": dict(DEFAULT_BRANCHES),
+    "docs": copy.deepcopy(DEFAULT_DOCS),
+    "guardrails": copy.deepcopy(DEFAULT_GUARDRAILS),
+    "commit": dict(DEFAULT_COMMIT),
+    "prompt": {"caps": dict(DEFAULT_PROMPT_CAPS)},
+    "harness": copy.deepcopy(DEFAULT_HARNESSES),
     "verify": {
         "bootstrap": [],
         "build": "",
@@ -243,7 +281,101 @@ def _string_map(value, dotted: str, path: Path) -> dict[str, str]:
     return result
 
 
+def _reject_unknown(table: dict, allowed, section: str, path: Path) -> None:
+    unknown = sorted(key for key in table if key not in allowed)
+    if unknown:
+        keys = ", ".join(f"{section}.{key}" for key in unknown)
+        raise ConfigError(f"chave(s) desconhecida(s): {keys} em {path}")
+
+
 def _normalize_sections(raw: dict, path: Path) -> dict:
+    branches_raw = _table(raw, "branches", path)
+    _reject_unknown(branches_raw, set(DEFAULT_BRANCHES), "branches", path)
+    branches = {
+        key: _optional_string(branches_raw.get(key), f"branches.{key}", path)
+        for key in DEFAULT_BRANCHES
+    }
+
+    docs_raw = _table(raw, "docs", path)
+    _reject_unknown(docs_raw, set(DEFAULT_DOCS), "docs", path)
+    docs = {
+        "agent_rules": _optional_string(
+            docs_raw.get("agent_rules"), "docs.agent_rules", path
+        ),
+        "spec": _optional_string(docs_raw.get("spec"), "docs.spec", path),
+        "spec_read_protocol": _optional_string(
+            docs_raw.get("spec_read_protocol"), "docs.spec_read_protocol", path
+        ),
+        "canonical": _string_list(docs_raw.get("canonical"), "docs.canonical", path),
+        "quality_reuse_rule": _optional_string(
+            docs_raw.get("quality_reuse_rule"), "docs.quality_reuse_rule", path
+        ),
+        "stories": _optional_string(docs_raw.get("stories"), "docs.stories", path),
+        "bugs": _optional_string(docs_raw.get("bugs"), "docs.bugs", path),
+    }
+
+    guardrails_raw = _table(raw, "guardrails", path)
+    _reject_unknown(guardrails_raw, set(DEFAULT_GUARDRAILS), "guardrails", path)
+    guardrails = {
+        "source": _optional_string(
+            guardrails_raw.get("source"), "guardrails.source", path
+        ),
+        "reviewer_checks": _string_list(
+            guardrails_raw.get("reviewer_checks"),
+            "guardrails.reviewer_checks",
+            path,
+        ),
+    }
+
+    commit_raw = _table(raw, "commit", path)
+    _reject_unknown(commit_raw, set(DEFAULT_COMMIT), "commit", path)
+    lang_raw = commit_raw.get("lang", DEFAULT_COMMIT["lang"])
+    commit_lang = _string(lang_raw, "commit.lang", path)
+    trailer_raw = _optional_string(
+        commit_raw.get("trailer_template"), "commit.trailer_template", path
+    )
+    if trailer_raw and "{model}" not in trailer_raw:
+        raise ConfigError(
+            f"commit.trailer_template deve conter {{model}} em {path}"
+        )
+    commit = {"lang": commit_lang, "trailer_template": trailer_raw}
+
+    prompt_raw = _table(raw, "prompt", path)
+    _reject_unknown(prompt_raw, {"caps"}, "prompt", path)
+    caps_raw = prompt_raw.get("caps", {})
+    if caps_raw is None:
+        caps_raw = {}
+    if not isinstance(caps_raw, dict):
+        raise ConfigError(f"[prompt.caps] deve ser uma tabela em {path}")
+    _reject_unknown(caps_raw, set(DEFAULT_PROMPT_CAPS), "prompt.caps", path)
+    caps = {
+        key: _positive_int(
+            caps_raw.get(key), f"prompt.caps.{key}", path, default
+        )
+        for key, default in DEFAULT_PROMPT_CAPS.items()
+    }
+    prompt = dict(prompt_raw)
+    prompt["caps"] = caps
+
+    harness_raw = _table(raw, "harness", path)
+    harness = copy.deepcopy(DEFAULT_HARNESSES)
+    for name, table in harness_raw.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"[harness] tem nome de harness inválido em {path}")
+        if not isinstance(table, dict):
+            raise ConfigError(f"[harness.{name}] deve ser uma tabela em {path}")
+        _reject_unknown(table, {"reviewer_may_run_tests"}, f"harness.{name}", path)
+        entry = harness.setdefault(
+            name, {"reviewer_may_run_tests": name == "claude"}
+        )
+        if "reviewer_may_run_tests" in table:
+            flag = table["reviewer_may_run_tests"]
+            if type(flag) is not bool:
+                raise ConfigError(
+                    f"harness.{name}.reviewer_may_run_tests deve ser booleano em {path}"
+                )
+            entry["reviewer_may_run_tests"] = flag
+
     verify_raw = _table(raw, "verify", path)
     verify = dict(verify_raw)
     verify.update(
@@ -368,6 +500,12 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
         raise ConfigError(f"queue.on_done deve ser texto em {path}")
 
     return {
+        "branches": branches,
+        "docs": docs,
+        "guardrails": guardrails,
+        "commit": commit,
+        "prompt": prompt,
+        "harness": harness,
         "verify": verify,
         "hygiene": hygiene,
         "gate": gate,
