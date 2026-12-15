@@ -109,6 +109,22 @@ def _join_pt(items: list[str]) -> str:
     return ", ".join(items[:-1]) + " e " + items[-1]
 
 
+def _dedupe_docs(values, spec, exclude=()) -> list[str]:
+    excluded = {str(spec).strip()} if spec is not None else set()
+    for item in exclude or ():
+        if isinstance(item, str) and item.strip():
+            excluded.add(item.strip())
+    result = []
+    for value in values or ():
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text or text in excluded or text in result:
+            continue
+        result.append(text)
+    return result
+
+
 def format_trailer(config: dict, model: str) -> str:
     """Formata `[commit].trailer_template` com o modelo real do papel; nunca tem fallback literal."""
     template = ((config.get("commit") or {}).get("trailer_template")) or ""
@@ -396,33 +412,53 @@ def _resolve(
             if key in stem:
                 return str(item).strip()
         return "os docs canônicos do adaptador"
-    if base == "docs.other_docs":
-        named = [
-            docs.get("development", ""),
-            docs.get("quality", ""),
-            docs.get("architecture", ""),
-        ]
-        if all(isinstance(item, str) and item.strip() for item in named):
-            return _join_pt([str(item).strip() for item in named])
-        canonical = docs.get("canonical") or []
-        if canonical and any(_blank(item) for item in canonical):
-            missing.append("docs.canonical")
-            return ""
+    if base in (
+        "docs.other_docs",
+        "docs.other_docs_sentence",
+        "docs.reviewer_docs",
+        "docs.reviewer_docs_clause",
+    ):
         spec = str(docs.get("spec", "")).strip()
-        others = [str(item).strip() for item in canonical if str(item).strip() != spec]
-        return _join_pt(others) or "outros documentos canônicos do adaptador"
-    if base == "docs.reviewer_docs":
-        quality = docs.get("quality", "")
-        development = docs.get("development", "")
-        if not _blank(quality) and not _blank(development):
-            return f"{str(quality).strip()} e {str(development).strip()}"
-        canonical = docs.get("canonical") or []
-        if not canonical or any(_blank(item) for item in canonical):
-            missing.append("docs.canonical")
+        if base in ("docs.other_docs", "docs.other_docs_sentence"):
+            named = [
+                docs.get("development", ""),
+                docs.get("quality", ""),
+                docs.get("architecture", ""),
+            ]
+            if any(isinstance(item, str) and item.strip() for item in named):
+                items = _dedupe_docs(named, spec)
+            else:
+                canonical = docs.get("canonical") or []
+                if canonical and any(_blank(item) for item in canonical):
+                    missing.append("docs.canonical")
+                    return ""
+                items = _dedupe_docs(canonical, spec)
+            if base == "docs.other_docs":
+                return _join_pt(items)
+            if not items:
+                return ""
+            return (
+                f"Consulte outras seções de {_join_pt(items)} quando precisar; "
+                "não leia\nesses documentos inteiros."
+            )
+        named = [docs.get("quality", ""), docs.get("development", "")]
+        if any(isinstance(item, str) and item.strip() for item in named):
+            items = _dedupe_docs(
+                named, spec, exclude=(guardrails.get("source"),)
+            )
+        else:
+            canonical = docs.get("canonical") or []
+            if not canonical or any(_blank(item) for item in canonical):
+                missing.append("docs.canonical")
+                return ""
+            items = _dedupe_docs(
+                canonical, spec, exclude=(guardrails.get("source"),)
+            )
+        if base == "docs.reviewer_docs":
+            return _join_pt(items)
+        if not items:
             return ""
-        spec = str(docs.get("spec", "")).strip()
-        others = [str(item).strip() for item in canonical if str(item).strip() != spec]
-        return _join_pt(others) or "os docs canônicos do adaptador"
+        return f"; {_join_pt(items)} só nas seções\nque o diff tocar"
     if base == "docs.learnings_example":
         spec_stem = _strip_md_extension(str(docs.get("spec", "")).strip())
         if _blank(spec_stem):
@@ -824,7 +860,9 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "docs.development",
     "docs.quality",
     "docs.other_docs",
+    "docs.other_docs_sentence",
     "docs.reviewer_docs",
+    "docs.reviewer_docs_clause",
     "docs.learnings_example",
     "docs.canonical",
     "docs.canonical_stems",

@@ -114,13 +114,95 @@ class HandoffRenderTests(unittest.TestCase):
         for literal in literals:
             with self.subTest(literal=literal):
                 self.assertIn(literal, template)
-        section_0 = template.split("<!-- perfil: android_candidate -->", 1)[0]
+        section_0 = template.split("## 0. Qualidade do prompt", 1)[1].split(
+            "<!-- perfil: android_candidate -->", 1
+        )[0]
         self.assertNotIn("{{", section_0)
         self.assertNotIn("{{#if", section_0)
         self.assertNotIn("runbook-execucao.md", template)
         self.assertNotIn("fixtures/BI", template)
         self.assertNotIn("make android-build", template)
         self.assertNotIn("ac" + "hei", template.casefold())
+
+    def test_section_0_3_placeholders_are_known_schema_keys(self):
+        template = TEMPLATE.read_text(encoding="utf-8")
+        note = template.split("## 0. Qualidade do prompt", 1)[0]
+        self.assertIn(
+            "A §0.3 é um modelo que o orquestrador preenche com as chaves do adaptador:",
+            note,
+        )
+        section_03 = template.split("## 0.3", 1)[1].split("## 1. Coder", 1)[0]
+        self.assertIn(
+            "Modelo para o orquestrador: preencha as chaves do adaptador",
+            section_03,
+        )
+        placeholders = set()
+        for match in sk_handoff.PLACEHOLDER_TOKEN.finditer(section_03):
+            token = match.group(1).strip()
+            if token.startswith("#") or token in ("else", "/if"):
+                continue
+            base = sk_handoff._placeholder_base(token)[0]
+            with self.subTest(token=token):
+                self.assertIn(base, sk_handoff.KNOWN_BASE_KEYS)
+            placeholders.add(base)
+        expected = {
+            "delivery.android.brief_max_tokens",
+            "delivery.android.candidate",
+            "delivery.android.each_sha",
+            "docs.stories",
+        }
+        self.assertEqual(placeholders, expected)
+        config = load_fixture(ANDROID_CONFIG)
+        for dotted in expected:
+            with self.subTest(schema_key=dotted):
+                value = config
+                for part in dotted.split("."):
+                    self.assertIn(part, value)
+                    value = value[part]
+                self.assertIn(f"{{{{{dotted}}}}}", note)
+                self.assertIn(f"{{{{{dotted}}}}}", section_03)
+
+    def test_other_docs_dedupes_and_excludes_spec(self):
+        config = load_fixture(STANDARD_CONFIG)
+        config["docs"]["quality"] = config["docs"]["development"]
+        config["docs"]["architecture"] = config["docs"]["spec"]
+        implementer = sk_handoff.render_handoff(config, "implementer")
+        self.assertIn(
+            "Consulte outras seções de docs/DEV-EXEMPLO.md quando precisar; não leia\n"
+            "esses documentos inteiros.",
+            implementer,
+        )
+        self.assertNotIn(
+            "Consulte outras seções de docs/DEV-EXEMPLO.md, docs/DEV-EXEMPLO.md",
+            implementer,
+        )
+        self.assertNotIn(
+            "Consulte outras seções de docs/spec/EXEMPLO-SPEC.md", implementer
+        )
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn(
+            'do GUIA-AGENTE.md, § "Regras do exemplo" e § "Testes do exemplo"; '
+            "docs/DEV-EXEMPLO.md só nas seções\nque o diff tocar. Audite:",
+            reviewer,
+        )
+        self.assertNotIn(
+            "docs/DEV-EXEMPLO.md e docs/DEV-EXEMPLO.md", reviewer
+        )
+
+        config["docs"]["development"] = config["docs"]["spec"]
+        config["docs"]["quality"] = config["docs"]["spec"]
+        config["docs"]["architecture"] = config["docs"]["spec"]
+        config["guardrails"]["source"] = config["docs"]["spec"]
+        implementer = sk_handoff.render_handoff(config, "implementer")
+        self.assertNotIn("Consulte outras seções", implementer)
+        self.assertNotIn("não leia", implementer)
+        self.assertNotIn("quando precisar; de", implementer)
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertNotIn("só nas seções", reviewer)
+        self.assertNotIn(";  só", reviewer)
+        self.assertIn(
+            "do GUIA-AGENTE.md, docs/spec/EXEMPLO-SPEC.md. Audite:", reviewer
+        )
 
     def test_android_conditional_only_with_android_candidate(self):
         standard = load_fixture(STANDARD_CONFIG)

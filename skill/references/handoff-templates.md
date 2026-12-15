@@ -1,6 +1,9 @@
 # Prompts e templates
 
 Nota: §0 é lido pelo orquestrador; só os blocos de papel são renderizados pelo `sk_handoff`.
+A §0.3 é um modelo que o orquestrador preenche com as chaves do adaptador:
+`{{delivery.android.brief_max_tokens}}`, `{{delivery.android.candidate}}`,
+`{{delivery.android.each_sha}}` e `{{docs.stories}}`.
 
 Modelos prontos para os subagentes, PR e relatório. Substitua `<...>` pelos valores reais; o prompt
 entregue ao subagente deve ser **autossuficiente** (sessão fria). `<trailer>` é o `Co-Authored-By:` do
@@ -61,6 +64,9 @@ prompt. O subagente começa do zero: só sabe o que o prompt diz e o que ele mes
 
 <!-- perfil: android_candidate -->
 {{#if android_candidate}}## 0.3 Brief da unidade Android (≤{{delivery.android.brief_max_tokens}} tokens)
+
+Modelo para o orquestrador: preencha as chaves do adaptador `{{delivery.android.brief_max_tokens}}`,
+`{{delivery.android.candidate}}`, `{{delivery.android.each_sha}}` e `{{docs.stories}}` ao montar o brief.
 
 O orquestrador escreve no run dir (`brief-<unidade>.md`), registra com
 `sk_unit.py artifacts --brief` e cola no prompt do implementador e do revisor. A base é o documento
@@ -136,8 +142,7 @@ Leia antes de codar, na worktree e nesta ordem:
 2. {{docs.spec}}: <{{unit.spec_refs}}> ({{docs.spec_read_protocol}}).
 3. Leitura dirigida desta unidade:
    {{run.directed_reading}}
-Consulte outras seções de {{docs.other_docs}} quando precisar; não leia
-esses documentos inteiros.{{#if android_candidate}} Em unidade `android`, o brief da §0.3 colado neste prompt substitui a
+{{docs.other_docs_sentence}}{{#if android_candidate}} Em unidade `android`, o brief da §0.3 colado neste prompt substitui a
 {{docs.spec_stem}} inteira: leia o brief e só as seções que ele citar.{{/if}}
 
 Bloco da unidade (critérios abertos: {{unit.open_criteria}}):
@@ -222,8 +227,7 @@ Leia antes de codar, na worktree e nesta ordem:
 2. {{docs.spec}}: <{{unit.spec_refs}}> ({{docs.spec_read_protocol}}).
 3. Leitura dirigida desta unidade:
    {{run.directed_reading}}
-Consulte outras seções de {{docs.other_docs}} quando precisar; não leia
-esses documentos inteiros.{{#if android_candidate}} Em unidade `android`, o brief da §0.3 colado neste prompt substitui a
+{{docs.other_docs_sentence}}{{#if android_candidate}} Em unidade `android`, o brief da §0.3 colado neste prompt substitui a
 {{docs.spec_stem}} inteira: leia o brief e só as seções que ele citar.{{/if}}
 
 Bloco do bug (critérios abertos: {{unit.open_criteria}}):
@@ -333,8 +337,7 @@ revisão; nunca `{{verify.full}}`).{{else}}.{{/if}}
 
 {{#if android_candidate}}Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
 contra ele e {{run.android_brief_context}}, sem exigir leitura da {{docs.spec_stem}} inteira. {{/if}}Leia as seções da {{docs.spec_stem}} citadas e,
-do {{docs.agent_rules_name}}, {{guardrails.source}}; {{docs.reviewer_docs}} só nas seções
-que o diff tocar.{{#if harness.reviewer_may_run_tests}} Você pode rodar build e testes focados que não alterem arquivos versionados; não rode a suíte completa.{{/if}} Audite:
+do {{docs.agent_rules_name}}, {{guardrails.source}}{{docs.reviewer_docs_clause}}.{{#if harness.reviewer_may_run_tests}} Você pode rodar build e testes focados que não alterem arquivos versionados; não rode a suíte completa.{{/if}} Audite:
 {{#if reviewer_round}}Esta é a rodada {{run.round}} (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador: {{run.accepted_refs}}.
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
 `git -C {{run.wt}} diff {{run.previous_sha}}..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
