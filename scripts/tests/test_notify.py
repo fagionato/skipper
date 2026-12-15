@@ -91,6 +91,59 @@ class NotifyTests(unittest.TestCase):
             self.assertIn("prefixo=[Outro · skipper] evento", result.stdout)
             self.assertIn("tópico=nenhum", result.stdout)
 
+    def test_discover_chat_keeps_the_effective_legacy_token_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            legacy = home / ".config/secretaria/telegram-achei.token"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text("123:legacy\n", encoding="utf-8")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            curl = bin_dir / "curl"
+            curl.write_text(
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                '  *getUpdates*) printf \'%s\' \'{"ok":true,"result":[{"message":{"chat":{"id":987654}}}]}\' ;;\n'
+                '  *) printf \'%s\' \'{"ok":true}\' ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            curl.chmod(0o755)
+            env = base_env(home, PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+            result = subprocess.run(
+                ["bash", str(NOTIFY), "discover-chat"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config_path = home / ".config/secretaria/skipper-notify.json"
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(config["telegram"]["chat_id"], "987654")
+            self.assertEqual(Path(config["telegram"]["token_file"]), legacy)
+            self.assertTrue(Path(config["telegram"]["token_file"]).is_file())
+            dry = subprocess.run(
+                ["bash", str(NOTIFY), "--project", "Demo", "--tag", "t",
+                 "--message", "m", "--dry-run"],
+                env=base_env(home),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("token=presente", dry.stdout)
+
+    def test_help_shows_the_full_header_including_fallback_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                ["bash", str(NOTIFY), "--help"],
+                env=base_env(Path(tmp) / "home"),
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("(ACHEI_* continua aceito como fallback).", result.stdout)
+
     def test_legacy_config_file_is_used_when_new_one_does_not_exist(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

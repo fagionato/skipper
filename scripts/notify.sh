@@ -39,7 +39,7 @@ LEGACY_TOKEN_FILE="$HOME/.config/secretaria/telegram-achei.token"
 API_BASE="${SKIPPER_TELEGRAM_API_BASE:-${ACHEI_TELEGRAM_API_BASE:-https://api.telegram.org}}"
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -207,7 +207,7 @@ discover_chat() {
   local tok resp target
   tok="$(token_value)" || die "token do bot ausente — rode setup-telegram primeiro"
   resp="$(curl -fsS --max-time 15 "$API_BASE/bot$tok/getUpdates")" || die "falha ao falar com a API do Telegram (token/rede)"
-  target="$(setup_token_path)"
+  target="$(token_file_path)"
   CONF="$CONF" TOKEN_FILE="$target" RESP="$resp" python3 - <<'PY' || exit 1
 import json, os, sys
 resp = json.loads(os.environ["RESP"])
