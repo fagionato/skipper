@@ -17,6 +17,7 @@ FORBIDDEN = (
     "@" + "fagionato",
 )
 TELEGRAM_TOKEN = re.compile(r"\d{8,10}:[A-Za-z0-9_-]{35}")
+FIXTURE_FORBIDDEN = ("achei", "conciliacart", "diarioapp", "templateapp")
 
 
 def tracked_files():
@@ -49,6 +50,10 @@ class NoPrivateDataTests(unittest.TestCase):
                     problems.append(f"{relative}: {needle}")
             if TELEGRAM_TOKEN.search(text):
                 problems.append(f"{relative}: padrão de token do Telegram")
+            if relative.startswith("scripts/tests/fixtures/"):
+                for needle in FIXTURE_FORBIDDEN:
+                    if needle in lowered:
+                        problems.append(f"{relative}: menção proibida em fixture ({needle})")
         self.assertEqual(problems, [], "dados privados em arquivos versionados: " + "; ".join(problems))
 
 

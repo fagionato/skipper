@@ -37,10 +37,10 @@ import sk_opencode_runner
 
 
 def canonical_seed_block():
-    """Bloco bash canônico da semeadura (§3 do runbook), extraído verbatim.
+    """Bloco bash da fixture congelada; reapontar para references/ na S3.
 
-    Executar o texto publicado (em vez de uma cópia à mão) é o que prova o contrato do BUG-291:
-    o teste acompanha qualquer edição do runbook.
+    Executa o texto da fixture sintética mínima (o bloco de semeadura continua sendo exercitado
+    de verdade sob bash + set -e).
     """
     text = RUNBOOK.read_text(encoding="utf-8")
     blocks = re.findall(r"(?ms)^([ \t]*)```bash[ \t]*\n(.*?)^\1```", text)
