@@ -1,0 +1,1200 @@
+#!/usr/bin/env python3
+"""Estado persistido da skill skipper.
+
+Único escritor normal: o orquestrador (via este helper). O watchdog (OpenCode)
+e o `claim` (cron Claude/heartbeat Codex) só gravam no caminho de desistência
+(`watchdog_timeout`) e no próprio registro de retomada, sob o mesmo lock.
+O guard sk_quota mantém apenas a avaliação de cota, sob o lock compartilhado.
+
+Uso principal:
+  sk_state.py init --root R --scope "fase 12" --kind phase --queue-file q.json \
+      --canonical <dir> [--worktrees-base <dir>] --orchestrator-session ses_... \
+      [--harness opencode|claude|codex] [--model M] [--profile-file perfil.json]
+      # sem --worktrees-base: <canonical>-worktrees/<run-id> (registrada no RUN_LOG.md)
+  sk_state.py find --root R
+  sk_state.py get  --run D [dot.path]
+  sk_state.py set  --run D dot.path VALUE
+  sk_state.py push --run D dot.path VALUE
+  sk_state.py beat --run D
+  sk_state.py log  --run D --tag TAG "texto"
+  sk_state.py status --run D
+  sk_state.py arm    --run D --cron-id ID --session local_...   # Claude Code
+  sk_state.py claim  --run D --cron-id ID                       # Claude Code
+  sk_state.py arm    --run D --automation-id ID --session UUID  # Codex heartbeat
+  sk_state.py claim  --run D --automation-id ID                 # Codex heartbeat
+  sk_state.py disarm --run D --reason "pedido explícito de pausa"
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+import sk_quota
+import sk_delivery
+import sk_queue_stories
+import sk_config
+
+ACTIVE_STATUSES = {"running", "waiting_user"}
+HARNESSES = ("opencode", "claude", "codex")
+# Retomada por cron Claude/heartbeat Codex: checa a cada 30 min (cada disparo é um turno
+# pago de modelo; o progresso normal vem das notificações de fim de tarefa); só retoma com
+# heartbeat parado há 2 min e 5 min desde a última tentativa; 3 tentativas sem
+# heartbeat novo viram waiting_user (watchdog_timeout).
+RECOVERY_DEFAULTS = {
+    "poll_seconds": 1800,
+    "stall_seconds": 120,
+    "cooldown_seconds": 300,
+    "max_attempts": 3,
+}
+RUNTIME_FILES = (
+    "sk_state.py",
+    "notify.sh",
+    "sk_claude_profile.py",
+    "sk_codex_profile.py",
+    "sk_opencode_runner.py",
+    "sk_muse_runner.py",
+    "sk_codex_runner.py",
+    "sk_claude_runner.py",
+    "sk_quota.py",
+    "sk_sentinel.py",
+    "sk_unit.py",
+    "sk_delivery.py",
+    "sk_merge_lock.py",
+    "sk_queue_stories.py",
+    "sk_metrics.py",
+    "sk_wait.py",
+    "sk_config.py",
+)
+
+
+def default_root(repo=None, home=None) -> Path:
+    """Raiz dos runs: SKIPPER_EXEC_ROOT > ACHEI_EXEC_ROOT > [paths].state_root do adaptador."""
+    env = os.environ.get("SKIPPER_EXEC_ROOT") or os.environ.get("ACHEI_EXEC_ROOT")
+    if env:
+        return Path(env).expanduser()
+    config = sk_config.load_config(repo, home=home)
+    return Path(config["paths"]["state_root"]).expanduser()
+
+
+def project_info(state) -> dict:
+    """Projeto gravado no estado pelo `init` (`project.id` / `project.name`)."""
+    project = state.get("project") if isinstance(state, dict) else None
+    if isinstance(project, dict):
+        name = project.get("name") or project.get("id") or ""
+        return {"id": str(project.get("id") or ""), "name": str(name)}
+    if isinstance(project, str):
+        return {"id": "", "name": project}
+    return {"id": "", "name": ""}
+
+
+def project_name(state, default: str = "Skipper") -> str:
+    return project_info(state)["name"] or default
+
+
+def configured_project(repo=None) -> dict | None:
+    """`[project]` do adaptador quando existir; None fora de um checkout configurado."""
+    try:
+        config = sk_config.try_load(repo)
+    except sk_config.ConfigError:
+        return None
+    return dict(config["project"]) if config else None
+
+
+def default_worktrees_base(canonical: str, run_id: str) -> Path:
+    """Base de worktrees do run: irmã do checkout principal, por run-id.
+
+    Convenção dos runs existentes (ex.: ~/Dev.local/<repo>-worktrees/<run-id>);
+    também é o fallback de leitura para runs antigos com `worktrees_base: null`.
+    """
+    canonical_path = Path(canonical).expanduser()
+    return canonical_path.parent / f"{canonical_path.name}-worktrees" / run_id
+
+
+def now_local() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def now_epoch() -> int:
+    return int(time.time())
+
+
+def die(msg: str, code: int = 2):
+    print(f"sk_state: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def slugify(text: str) -> str:
+    norm = unicodedata.normalize("NFKD", text)
+    ascii_text = norm.encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", ascii_text).strip("-").lower()
+    return slug[:48] or "run"
+
+
+def resolve_run_dir(args) -> Path:
+    if getattr(args, "run", None):
+        return Path(args.run).expanduser().resolve()
+    if getattr(args, "root", None):
+        root = Path(args.root).expanduser()
+    else:
+        try:
+            root = default_root(repo=getattr(args, "repo", None))
+        except sk_config.ConfigError as exc:
+            die(str(exc))
+    if not getattr(args, "run_id", None):
+        die("informe --run ou --run-id")
+    return (root / args.run_id).resolve()
+
+
+@contextmanager
+def file_lock(run_dir: Path):
+    run_dir.mkdir(parents=True, exist_ok=True)
+    fh = open(run_dir / ".state.lock", "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        fh.close()
+
+
+@contextmanager
+def delivery_lock(run_dir: Path):
+    """Serializa comandos de entrega e set/push; o lock de estado permanece curto."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with (run_dir / ".delivery.lock").open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def load_state(run_dir: Path) -> dict:
+    state_path = run_dir / "state.json"
+    if not state_path.exists():
+        die(f"state.json não encontrado em {run_dir}")
+    with open(state_path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def save_state(run_dir: Path, state: dict):
+    validate_step_closure(state)
+    sk_delivery.validate_projection(state)
+    state["updated_at"] = now_local()
+    fd, tmp_name = tempfile.mkstemp(prefix=".state.", dir=run_dir, text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp_name, run_dir / "state.json")
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def get_path(obj, dotpath: str):
+    cur = obj
+    for part in dotpath.split("."):
+        if isinstance(cur, dict):
+            if part not in cur:
+                return None
+            cur = cur[part]
+        elif isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+    return cur
+
+
+def set_path(obj, dotpath: str, value):
+    parts = dotpath.split(".")
+    cur = obj
+    for part in parts[:-1]:
+        if isinstance(cur, dict):
+            if not isinstance(cur.get(part), (dict, list)):
+                cur[part] = {}
+            cur = cur[part]
+        elif isinstance(cur, list):
+            cur = cur[int(part)]
+        else:
+            raise TypeError(f"não é possível navegar em {dotpath!r}")
+    last = parts[-1]
+    if isinstance(cur, dict):
+        cur[last] = value
+    elif isinstance(cur, list):
+        cur[int(last)] = value
+    else:
+        raise TypeError(f"não é possível escrever em {dotpath!r}")
+
+
+def parse_value(raw: str):
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+
+def log_line(run_dir: Path, tag: str, text: str):
+    log_path = run_dir / "RUN_LOG.md"
+    if not log_path.exists():
+        log_path.write_text(
+            f"# skipper — {run_dir.name}\n\n## Log\n", encoding="utf-8"
+        )
+    stamp = datetime.now().strftime("%H:%M:%S")
+    tag_part = f"[{tag}] " if tag else ""
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(f"- [{stamp}] {tag_part}{text}\n")
+
+
+def queue_from_resolved(data) -> list:
+    us_list = data.get("us", data) if isinstance(data, dict) else data
+    queue = []
+    for item in us_list:
+        total = int(item.get("total", 0) or 0)
+        open_count = int(item.get("open", 0) or 0)
+        if item.get("done"):
+            status, notes = "merged", "já entregue na main antes do run"
+        elif 0 < open_count < total:
+            status, notes = "partial", "parte dos critérios já entregue na main"
+        else:
+            status, notes = "pending", ""
+        try:
+            platform = sk_queue_stories.normalize_platform(item.get("platform", ""), item["id"])
+        except sk_queue_stories.PlatformError as exc:
+            die(str(exc))
+        opus = bool(item.get("opus", False))
+        foundation = bool(item.get("foundation", False))
+        opus_marker = bool(item.get("opus_marker", False))
+        # Fundação ([fundação]) ou [Opus] de fase Android roda no perfil de risco alto (D-029).
+        # iOS continua como antes: o pré-voo eleva `risk` quando a §16 manda.
+        high_risk = opus or foundation or opus_marker
+        risk = "alto" if platform == "android" and high_risk else "normal"
+        queue.append(
+            {
+                "id": item["id"],
+                "title": item.get("title", ""),
+                "phase": item.get("phase", ""),
+                "platform": platform,
+                "foundation": foundation,
+                "opus_marker": opus_marker,
+                "risk": risk,
+                "status": status,
+                "open_criteria": open_count,
+                "opus": opus,
+                "pr": None,
+                "worktree": None,
+                "branch": None,
+                "base_main": None,
+                "brief_path": None,
+                "report_path": None,
+                "review_path": None,
+                "agents": [],
+                "rounds": {"review": 0, "fix": 0},
+                "user_test": None,
+                "design_review": None,
+                "notes": notes,
+            }
+        )
+    return queue
+
+
+def validate_step_closure(state):
+    for unit in state.get("queue", []):
+        plan = unit.get("execution_plan")
+        if not plan or all(step["status"] == "completed" for step in plan["steps"]):
+            continue
+        if (state.get("status") == "completed"
+                or unit.get("status") in {"merged", "skipped", "qa_queued", "awaiting_user_qa"}
+                or unit.get("pr")):
+            die("etapas pendentes: não encerrar run/bug nem publicar PR/QA")
+
+
+def step_unit(state, unit_id):
+    if not unit_id.startswith("BUG-"):
+        die("etapas opcionais disponíveis somente para bugs (fila de bugs ou bugs da fase)")
+    unit = next((u for u in state.get("queue", []) if u["id"] == unit_id), None)
+    if unit is None:
+        die("bug não pertence à fila")
+    return unit
+
+
+def cmd_steps_plan(args):
+    try:
+        definitions = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        die(f"plano ilegível ou JSON inválido: {exc}")
+    if not isinstance(definitions, list) or not definitions:
+        die("plano deve ser uma lista não vazia de etapas")
+    ids = set()
+    for step in definitions:
+        if (not isinstance(step, dict)
+                or not isinstance(step.get("id"), str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", step["id"])
+                or any(not isinstance(step.get(k), str) or not step[k].strip()
+                       for k in ("title", "briefing"))
+                or set(step) != {"id", "title", "briefing"}
+                or step["id"] in ids):
+            die("etapa exige id único, title e briefing; sem campos de runtime")
+        ids.add(step["id"])
+    run_dir = resolve_run_dir(args)
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        unit = step_unit(state, args.unit)
+        previous = unit.get("execution_plan")
+        if previous:
+            old = [{k: x[k] for k in ("id", "title", "briefing")} for x in previous["steps"]]
+            if old != definitions:
+                die("plano já registrado; não substituir etapas nem apagar checkpoints")
+            print(json.dumps(previous, ensure_ascii=False))
+            return 0
+        if unit.get("status") not in {"pending", "partial"}:
+            die("registrar plano antes de iniciar o bug")
+        unit["execution_plan"] = {"current_step": None, "steps": [
+            dict(step, status="pending", entry_sha=None, exit_sha=None,
+                 agents=[], findings=[], rounds={"review": 0, "fix": 0},
+                 evidence=None, handoff=None) for step in definitions]}
+        save_state(run_dir, state)
+    return 0
+
+
+def cmd_step(args):
+    run_dir = resolve_run_dir(args)
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        unit = step_unit(state, args.unit)
+        plan = unit.get("execution_plan")
+        if not plan:
+            die("bug sem plano: usar fluxo tradicional ou registrar steps-plan")
+        step = next((x for x in plan["steps"] if x["status"] != "completed"), None)
+        if args.action == "current":
+            print(json.dumps(step, ensure_ascii=False))
+            return 0
+        if state.get("status") != "running":
+            die("run não está running; preservar waiting_user/pausa")
+        if state.get("current_us") not in {None, args.unit}:
+            die("outro bug está em execução")
+        if step is None or args.step != step["id"]:
+            die("etapa fora de ordem ou já concluída; consulte step --action current")
+        phase = step["status"]
+        target = {"start": "implementing", "review": "review", "fix": "fixing",
+                  "verify": "verifying", "complete": "completed"}[args.action]
+        if phase == target:
+            print(json.dumps(step, ensure_ascii=False))
+            return 0
+        allowed = {"start": {"pending"}, "review": {"implementing", "fixing"},
+                   "fix": {"review", "verifying"}, "verify": {"review"}, "complete": {"verifying"}}
+        if phase not in allowed[args.action]:
+            die("transição inválida; concluir implementação, revisão e verificação em ordem")
+        if args.action in {"start", "complete"}:
+            if not args.commit or not re.fullmatch(r"[a-fA-F0-9]{40}", args.commit):
+                die("start/complete exige --commit com SHA completo conferido na worktree")
+        if args.action in {"fix", "review"} and step["rounds"]["review"] >= 2:
+            approval = (args.author_approved or "").strip()
+            if not approval:
+                die("duas revisões já realizadas; a 3ª exige --author-approved com a aprovação do autor")
+            if step["rounds"]["review"] >= 3:
+                die("três revisões já realizadas; correção local trivial ou waiting_user")
+            step["author_approval"] = approval
+        if args.action == "complete":
+            if not args.evidence or not args.evidence.strip() or not args.handoff or not args.handoff.strip():
+                die("complete exige --evidence e --handoff duráveis")
+            step.update(exit_sha=args.commit, evidence=args.evidence, handoff=args.handoff)
+        if args.action == "start":
+            step["entry_sha"] = args.commit
+        if args.action in {"review", "fix"}:
+            step["rounds"][args.action] += 1
+        step["status"] = target
+        plan["current_step"] = None if target == "completed" else step["id"]
+        state["current_us"] = args.unit
+        unit["status"] = {"implementing": "in_progress", "completed": "verifying"}.get(target, target)
+        save_state(run_dir, state)
+        print(json.dumps(step, ensure_ascii=False))
+    return 0
+
+
+# Modelos da OpenAI (GPT-6 Luna, GPT-6.1 Sol…) rodam pelo Codex, nunca pelo OpenCode (autor, 2026-11-13).
+OPENAI_MODEL = re.compile(r"(?:[A-Za-z0-9_.-]+/)?gpt-[A-Za-z0-9_.:-]+")
+# Modelos Claude no harness OpenCode rodam pelo runner Claude (`claude -p`), nunca pelo provider do
+# OpenCode (decisão do autor em 2026-11-23).
+CLAUDE_MODEL = re.compile(r"(?:[A-Za-z0-9_.-]+/)?claude-[A-Za-z0-9_.:-]+")
+# No runner Claude o modelo vai sem provider: é o ID canônico que o `claude -p` aceita.
+CLAUDE_NATIVE = re.compile(r"claude-[A-Za-z0-9_.:-]+")
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+ARBITER_ROLES = ("arbiter", "arbiter_risk")
+# Papéis que o Codex pode assumir num run do Claude Code: todos, menos o orquestrador.
+CLAUDE_CODEX_ROLES = ("implementer", "implementer_risk", "implementer_fallback",
+                      "reviewer", "reviewer_risk", "arbiter")
+# Papéis que o OpenCode pode assumir num run do Claude Code (somente leitura, exceto o implementador).
+CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
+
+
+def validate_profile(profile: dict):
+    """Runner OpenCode: implementador, revisores e árbitro no Claude Code; papéis externos do Codex.
+    Runner Codex: qualquer papel do Claude Code menos o orquestrador, ou o árbitro no OpenCode.
+    Runner Claude: árbitro do OpenCode."""
+    roles = profile.get("roles")
+    if not isinstance(roles, dict):
+        raise ValueError("perfil sem roles")
+    # Orquestrador único do run (harness-e-modelos.md § Orquestrador único do run): a fila pedia mais
+    # de um orquestrador e o autor confirmou o mais forte para o run inteiro, sem troca por unidade.
+    if "orchestrator_scope" in profile:
+        if profile["orchestrator_scope"] != "run":
+            raise ValueError("orchestrator_scope só aceita 'run'")
+        if not isinstance(roles.get("orchestrator"), dict):
+            raise ValueError("orchestrator_scope: run exige o papel orchestrator")
+        if "orchestrator_risk" in roles and roles["orchestrator_risk"] != roles["orchestrator"]:
+            raise ValueError("orchestrator_scope: run exige orchestrator_risk igual a orchestrator")
+    if profile.get("harness") == "codex":
+        for role in ("orchestrator", "implementer", "reviewer"):
+            if not isinstance(roles.get(role), dict):
+                raise ValueError(f"perfil Codex sem o papel {role}")
+        for role, spec in roles.items():
+            if not isinstance(spec, dict) or not all(
+                isinstance(spec.get(k), str) and spec[k].strip() for k in ("model", "effort")
+            ):
+                raise ValueError(f"perfil Codex sem modelo/esforço em {role}")
+        if "orchestrator_risk" in roles:
+            required = {"implementer_risk", "reviewer_risk"}
+            if "arbiter" in roles:
+                required.add("arbiter_risk")
+            missing = required - roles.keys()
+            if missing:
+                raise ValueError(f"perfil Codex por risco sem: {', '.join(sorted(missing))}")
+            if "arbiter_risk" in roles and "arbiter" not in roles:
+                raise ValueError("arbiter_risk exige arbiter no perfil Codex")
+    for role, spec in roles.items():
+        harness = profile.get("harness")
+        model = str((spec or {}).get("model"))
+        if (harness == "opencode" and "runner" not in (spec or {})
+                and OPENAI_MODEL.fullmatch(model)):
+            raise ValueError(
+                f"{role}: modelo da OpenAI roda pelo Codex, não pelo OpenCode"
+            )
+        if harness == "opencode" and CLAUDE_MODEL.fullmatch(model) and (
+                (spec or {}).get("runner") != "claude"):
+            raise ValueError(
+                f"{role}: modelo Claude no OpenCode roda pelo runner Claude (runner: claude), "
+                "não pelo provider"
+            )
+        if role == "arbiter" and "runner" in (spec or {}) and not (
+            (spec["runner"] in ("codex", "claude") and harness == "opencode")
+            or (spec["runner"] in ("codex", "opencode") and harness == "claude")
+        ):
+            raise ValueError(
+                "arbiter: nativo (Claude Code, Codex), runner: codex (Claude Code, OpenCode), "
+                "runner: opencode (Claude Code) ou runner: claude (OpenCode)"
+            )
+        if "runner" not in (spec or {}):
+            continue
+        if spec["runner"] == "claude":
+            if role not in (ARBITER_ROLES) or harness != "opencode" or not CLAUDE_NATIVE.fullmatch(model):
+                raise ValueError(
+                    "runner: claude só no arbiter/arbiter_risk do OpenCode, com modelo Claude sem "
+                    "provider (ex.: claude-sonnet-5-5)"
+                )
+            if spec.get("effort") not in CLAUDE_EFFORTS:
+                raise ValueError(
+                    f"runner: claude exige esforço em {', '.join(CLAUDE_EFFORTS)}"
+                )
+            continue
+        if spec["runner"] == "muse":
+            # Runner Muse opcional: só papéis externos do harness Codex, espelhando os
+            # papéis que o OpenCode pode assumir nesse harness; modelo/esforço são os do comando
+            # headless validado, sem provider. Nenhum default muda: só vale com spec explícita.
+            muse_allowed = harness == "codex" and (
+                role in ("implementer", "reviewer_risk")
+                or (
+                    "orchestrator_risk" in roles
+                    and role in ("implementer_risk", "reviewer")
+                )
+            )
+            if (
+                not muse_allowed
+                or spec.get("model") != "muse-ember-1.1"
+                or spec.get("effort") != "high"
+            ):
+                raise ValueError(
+                    "runner: muse só em papéis externos do Codex (implementer, "
+                    "implementer_risk/reviewer no perfil por risco, reviewer_risk), "
+                    "com model muse-ember-1.1 e effort high"
+                )
+            continue
+        if spec["runner"] == "codex":
+            codex_ok = (harness == "claude" and role in CLAUDE_CODEX_ROLES) or (
+                role == "arbiter" and harness == "opencode"
+            )
+            if (not codex_ok or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(spec.get("model")))
+                    or CLAUDE_MODEL.fullmatch(model)):
+                raise ValueError(
+                    "runner: codex em qualquer papel do Claude Code menos o orquestrador, ou no "
+                    "arbiter do OpenCode, com modelo do Codex sem provider"
+                )
+            continue
+        if OPENAI_MODEL.fullmatch(str(spec.get("model"))):
+            raise ValueError(
+                f"{role}: modelo da OpenAI roda pelo Codex, não pelo OpenCode (use runner: codex)"
+            )
+        allowed = role == "implementer" and profile.get("harness") in ("claude", "codex")
+        # Claude Code: revisores e árbitro também pelo OpenCode, por escolha do autor (2026-12-06).
+        allowed |= profile.get("harness") == "claude" and role in CLAUDE_OPENCODE_ROLES
+        allowed |= profile.get("harness") == "codex" and (
+            role == "reviewer_risk" or (
+                "orchestrator_risk" in roles and role in ("implementer_risk", "reviewer")
+            )
+        )
+        if not allowed or spec["runner"] != "opencode" or not re.fullmatch(
+            r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+", str(spec.get("model"))
+        ):
+            raise ValueError(
+                "runner: opencode exige provider/model e papel externo suportado pelo harness"
+            )
+
+
+# Seções fixas do CONTEXTO.md (references/state-e-retomada.md § CONTEXTO.md).
+CONTEXT_TEMPLATE = """# Contexto acumulado — {run_id}
+
+## Toolchain e orquestração
+
+## Padrões reaproveitáveis
+
+## Achados rejeitados (o próximo revisor não reporta)
+
+## Fora do escopo e flakes (vão ao relatório final)
+
+## Por unidade
+"""
+
+
+def cmd_init(args) -> int:
+    if args.root:
+        root = Path(args.root).expanduser()
+    else:
+        try:
+            root = default_root(repo=args.canonical)
+        except sk_config.ConfigError as exc:
+            die(str(exc))
+    project = configured_project(args.canonical)
+    if project is None:
+        canonical_name = Path(args.canonical).expanduser().resolve().name
+        project = {
+            "id": slugify(canonical_name),
+            "name": canonical_name,
+            "main_branch": "main",
+        }
+    scope = args.scope.strip()
+    base_id = args.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{slugify(scope)}"
+    run_id = base_id
+    run_dir = (root / run_id).resolve()
+    if (run_dir / "state.json").exists():
+        if args.run_id:
+            die(f"run já existe: {run_dir}", 3)
+        for suffix in range(2, 11):
+            run_id = f"{base_id}-{suffix}"
+            run_dir = (root / run_id).resolve()
+            if not (run_dir / "state.json").exists():
+                break
+        else:
+            die(f"não consegui um run-id livre a partir de {base_id}", 3)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    profile = None
+    if args.profile_file:
+        profile = json.loads(Path(args.profile_file).read_text(encoding="utf-8"))
+        if profile.get("harness") != args.harness or not isinstance(
+            profile.get("roles"), dict
+        ):
+            die("perfil inválido: harness diferente de --harness ou sem roles")
+        try:
+            validate_profile(profile)
+        except ValueError as exc:
+            die(f"perfil inválido: {exc}")
+    if args.harness == "codex" and (
+        profile is None or args.model not in {
+            spec["model"] for role, spec in profile["roles"].items()
+            if role in ("orchestrator", "orchestrator_risk")
+        }
+    ):
+        die("Codex exige perfil confirmado e --model igual ao orquestrador do perfil")
+
+    queue = []
+    if args.queue_file:
+        raw = (
+            sys.stdin.read()
+            if args.queue_file == "-"
+            else Path(args.queue_file).read_text(encoding="utf-8")
+        )
+        queue = queue_from_resolved(json.loads(raw))
+
+    if args.worktrees_base:
+        worktrees_base = Path(args.worktrees_base).expanduser() / run_id
+        base_origin = "informada"
+    else:
+        worktrees_base = default_worktrees_base(args.canonical, run_id)
+        base_origin = "padrão"
+
+    state = {
+        "schema": 1,
+        "run_id": run_id,
+        "created_at": now_local(),
+        "updated_at": now_local(),
+        "last_heartbeat": now_local(),
+        "last_heartbeat_epoch": now_epoch(),
+        "status": "running",
+        "waiting": None,
+        "project": project,
+        "scope": {
+            "input": scope,
+            "kind": args.kind,
+            "us_ids": [item["id"] for item in queue],
+        },
+        "constraints": [],
+        "decisions": [],
+        "repo": {
+            "canonical_dir": args.canonical,
+            "worktrees_base": str(worktrees_base),
+            "origin_main_at_start": args.origin_main or None,
+        },
+        "orchestrator": {
+            "harness": args.harness,
+            "session_id": args.orchestrator_session,
+            "model": args.model,
+            "cwd": os.getcwd(),
+        },
+        "profile": profile,
+        "queue": queue,
+        "current_us": None,
+        "last_error": None,
+        "watchdog": {"last_resume_at": None, "resumes": 0},
+        "recovery": None,
+        "quota": sk_quota.initial_state(),
+    }
+    save_state(run_dir, state)
+    (run_dir / "RUN_LOG.md").write_text(
+        f"# skipper — {run_id}\n\n"
+        f"- Criado em {state['created_at']} · escopo: {scope!r} · kind: {args.kind}\n"
+        f"- Checkout principal: {args.canonical}\n"
+        f"- Base de worktrees: {worktrees_base} ({base_origin})\n"
+        f"- Harness: {args.harness} · sessão do orquestrador: {args.orchestrator_session} · modelo: {args.model}\n\n"
+        f"## Log\n- [{datetime.now().strftime('%H:%M:%S')}] [init] run criado; fila com {len(queue)} US\n",
+        encoding="utf-8",
+    )
+    (run_dir / "CONTEXTO.md").write_text(
+        CONTEXT_TEMPLATE.format(run_id=run_id), encoding="utf-8"
+    )
+    print(str(run_dir))
+    return 0
+
+
+def cmd_find(args) -> int:
+    if args.root:
+        root = Path(args.root).expanduser()
+    else:
+        try:
+            root = default_root(repo=getattr(args, "repo", None))
+        except sk_config.ConfigError as exc:
+            die(str(exc))
+    runs = []
+    if root.exists():
+        for child in sorted(root.iterdir()):
+            state_path = child / "state.json"
+            if not state_path.is_file():
+                continue
+            try:
+                with open(state_path, encoding="utf-8") as fh:
+                    st = json.load(fh)
+            except (OSError, json.JSONDecodeError):
+                continue
+            runs.append(
+                {
+                    "run_dir": str(child.resolve()),
+                    "run_id": st.get("run_id", child.name),
+                    "status": st.get("status"),
+                    "scope": (st.get("scope") or {}).get("input"),
+                    "updated_at": st.get("updated_at"),
+                }
+            )
+    runs.sort(key=lambda r: r["updated_at"] or "", reverse=True)
+    actives = [r for r in runs if r["status"] in ACTIVE_STATUSES]
+    active = actives[0] if actives else None
+    latest = runs[0] if runs else None
+    print(
+        json.dumps(
+            {"active": active, "all_active": actives, "latest": latest},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_get(args) -> int:
+    run_dir = resolve_run_dir(args)
+    state = load_state(run_dir)
+    if not args.path:
+        print(json.dumps(state, ensure_ascii=False, indent=2))
+        return 0
+    value = get_path(state, args.path)
+    if value is None:
+        return 1
+    if isinstance(value, (dict, list)):
+        print(json.dumps(value, ensure_ascii=False))
+    else:
+        print(value)
+    return 0
+
+
+def cmd_set(args) -> int:
+    run_dir = resolve_run_dir(args)
+    value = parse_value(args.value)
+    with delivery_lock(run_dir), file_lock(run_dir):
+        state = load_state(run_dir)
+        before = copy.deepcopy(state)
+        set_path(state, args.path, value)
+        try:
+            sk_delivery.guard_manual_update(before, state)
+            sk_delivery.validate_projection(state)
+        except sk_delivery.DeliveryError as exc:
+            die(exc.detail)
+        save_state(run_dir, state)
+    return 0
+
+
+def cmd_push(args) -> int:
+    run_dir = resolve_run_dir(args)
+    value = parse_value(args.value)
+    with delivery_lock(run_dir), file_lock(run_dir):
+        state = load_state(run_dir)
+        before = copy.deepcopy(state)
+        arr = get_path(state, args.path)
+        if arr is None:
+            arr = []
+            set_path(state, args.path, arr)
+        if not isinstance(arr, list):
+            die(f"{args.path} não é uma lista")
+        arr.append(value)
+        try:
+            sk_delivery.guard_manual_update(before, state)
+            sk_delivery.validate_projection(state)
+        except sk_delivery.DeliveryError as exc:
+            die(exc.detail)
+        save_state(run_dir, state)
+    return 0
+
+
+def cmd_beat(args) -> int:
+    run_dir = resolve_run_dir(args)
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        state["last_heartbeat"] = now_local()
+        state["last_heartbeat_epoch"] = now_epoch()
+        save_state(run_dir, state)
+    return 0
+
+
+def cmd_log(args) -> int:
+    run_dir = resolve_run_dir(args)
+    log_line(run_dir, args.tag or "", args.text)
+    return 0
+
+
+def pr_number(pr) -> int | None:
+    """Número do PR aceitando o dicionário atual e o inteiro de estados antigos."""
+    if isinstance(pr, dict):
+        value = pr.get("number")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if isinstance(pr, int) and not isinstance(pr, bool):
+        return pr
+    return None
+
+
+def cmd_status(args) -> int:
+    run_dir = resolve_run_dir(args)
+    state = load_state(run_dir)
+    queue = state.get("queue") or []
+    done = sum(1 for item in queue if sk_delivery.delivered(item))
+    lines = [
+        f"Run {state.get('run_id')} — {state.get('status')} — escopo {(state.get('scope') or {}).get('input')}",
+        f"Progresso: {done}/{len(queue)} US concluídas",
+    ]
+    current = state.get("current_us")
+    quota = state.get("quota") or {}
+    if quota.get("paused"):
+        wake_at = (quota.get("wait") or quota.get("heartbeat_schedule") or {}).get("wake_at")
+        wake_part = ""
+        if isinstance(wake_at, (int, float)) and not isinstance(wake_at, bool):
+            wake_part = (
+                "; despertar previsto às "
+                + datetime.fromtimestamp(wake_at).astimezone().strftime("%d/%m %H:%M")
+            )
+        lines.append(
+            f"Pausa automática: cota acima do limite; aguardando renovação{wake_part}"
+        )
+    for warning in quota.get("warnings", []):
+        lines.append(f"AVISO de cota: {warning}")
+    if current:
+        lines.append(f"Atual: {current}")
+    for item in queue:
+        plan = item.get("execution_plan")
+        if plan:
+            completed = sum(x["status"] == "completed" for x in plan["steps"])
+            active = next((x for x in plan["steps"] if x["status"] != "completed"), None)
+            lines.append(f"  {item['id']}: etapas {completed}/{len(plan['steps'])}; "
+                         + (f"{active['id']} — {active['status']}" if active else "integração final pendente de fechamento"))
+        number = pr_number(item.get("pr"))
+        pr_part = f" (PR #{number})" if number else ""
+        platform = item.get("platform") or "ios"
+        platform_part = f" [{platform}]" if platform != "ios" else ""
+        lines.append(
+            f"- {item.get('id')} — {item.get('status')}{pr_part} — {item.get('title')}{platform_part}"
+        )
+        delivery = item.get("delivery") if platform == "android" else None
+        if delivery:
+            if delivery.get("phase") == "merged_pending_validation":
+                integration = delivery.get("integration") or {}
+                lines.append(f"  merge realizado, integração pendente: {integration.get('merge_commit')}; "
+                             f"worktree {integration.get('worktree')}")
+                delivery = integration.get("validation") or {}
+            candidate = delivery.get("candidate") or {}
+            identity = candidate.get("identity") or {}
+            lines.append(f"  entrega {delivery.get('phase')}; candidato {candidate.get('id')}; "
+                         f"head {identity.get('head_sha')}; base {identity.get('base_sha')}; "
+                         f"review {delivery.get('active_review_id')}")
+            for kind in ("design", "qa"):
+                requests = delivery.get(f"{kind}_requests") or []
+                if requests:
+                    request = requests[-1]
+                    lines.append(f"  pedido {kind} {request['id']}; candidato {request['candidate_id']}; "
+                                 f"review {request['review_id']}")
+        design = item.get("design_review") or {}
+        if design and not design.get("approved"):
+            lines.append(f"  {item['id']}: revisão de desenho pendente — {design.get('question')}")
+    waiting = state.get("waiting")
+    if waiting:
+        lines.append(f"Pendências ({waiting.get('reason')}):")
+        for q in waiting.get("questions") or []:
+            lines.append(f"- pergunta: {q}")
+        for c in waiting.get("checklist") or []:
+            item = c.get("item") if isinstance(c, dict) else c
+            lines.append(f"- testar: {item}")
+    print("\n".join(lines))
+    return 0
+
+
+def notify(run_dir: Path, tag: str, message: str):
+    script = Path(__file__).resolve().parent / "notify.sh"
+    if not script.exists():
+        return
+    try:
+        subprocess.run(
+            [
+                "bash",
+                str(script),
+                "--run",
+                str(run_dir),
+                "--tag",
+                tag,
+                "--message",
+                message,
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def cmd_arm(args) -> int:
+    """Registra um cron Claude ou heartbeat Codex já criado pelo harness."""
+    run_dir = resolve_run_dir(args)
+    runtime = run_dir / "runtime"
+    runtime.mkdir(exist_ok=True)
+    here = Path(__file__).resolve().parent
+    for name in RUNTIME_FILES:
+        if (here / name).exists() and (here / name).resolve() != (
+            runtime / name
+        ).resolve():
+            shutil.copy2(here / name, runtime / name)
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        if state.get("status") != "running":
+            die("só um run running pode armar a retomada")
+        harness = (state.get("orchestrator") or {}).get("harness")
+        automation_id = getattr(args, "automation_id", None)
+        cron_id = getattr(args, "cron_id", None)
+        if not (
+            (harness == "claude" and cron_id and not automation_id)
+            or (harness == "codex" and automation_id and not cron_id)
+        ):
+            die("arm exige --cron-id no Claude ou --automation-id no Codex; OpenCode usa watchdog")
+        if harness == "codex" and args.session != state["orchestrator"]["session_id"]:
+            die("heartbeat Codex deve pertencer à sessão do orquestrador do run")
+        state["orchestrator"]["session_id"] = args.session
+        state["recovery"] = {
+            "mode": "heartbeat" if automation_id else "cron",
+            "automation_id" if automation_id else "cron_id": automation_id or cron_id,
+            "session": args.session,
+            "armed_at": now_local(),
+            "attempts": 0,
+            "last_attempt_epoch": None,
+            "heartbeat_seen": state.get("last_heartbeat_epoch"),
+            **RECOVERY_DEFAULTS,
+        }
+        save_state(run_dir, state)
+    log_line(
+        run_dir,
+        "resume",
+        f"retomada armada: {state['recovery']['mode']} {automation_id or cron_id} na sessão {args.session}",
+    )
+    print(json.dumps({"action": "armed", "runtime": str(runtime)}, ensure_ascii=False))
+    return 0
+
+
+def claim(
+    run_dir: Path, cron_id: str, epoch: int, mode: str = "cron", quota_only: bool = False
+) -> dict:
+    # Não fazer consulta de rede nem modificar o run para um cron inválido/desarmado.
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        rec = state.get("recovery") or {}
+        if state.get("status") != "running":
+            return {"action": "stop", "reason": state.get("status")}
+        if rec.get("mode") != mode or mode not in ("cron", "heartbeat"):
+            return {"action": "stop", "reason": "recovery_disarmed"}
+        if rec.get("automation_id" if mode == "heartbeat" else "cron_id") != cron_id:
+            return {"action": "stop", "reason": "automation_mismatch" if mode == "heartbeat" else "cron_mismatch"}
+        if mode == "heartbeat" and rec.get("quota_hook"):
+            return {"action": "skip", "reason": "quota_hook"}
+    quota = sk_quota.check(run_dir, epoch=epoch)
+    if quota["action"] == "wait" and mode != "heartbeat":
+        return {"action": "skip", "reason": "quota", "quota": quota}
+    if quota["action"] == "stop":
+        return quota
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        rec = state.get("recovery") or {}
+        if state.get("status") != "running":
+            return {"action": "stop", "reason": state.get("status")}
+        if rec.get("mode") != mode:
+            return {"action": "stop", "reason": "recovery_disarmed"}
+        if rec.get("automation_id" if mode == "heartbeat" else "cron_id") != cron_id:
+            return {"action": "stop", "reason": "automation_mismatch" if mode == "heartbeat" else "cron_mismatch"}
+        if mode == "heartbeat" and rec.get("quota_hook"):
+            return {"action": "skip", "reason": "quota_hook"}
+        if quota["action"] == "wait":
+            return {"action": "skip", "reason": "quota", "quota": quota}
+        if quota_only:
+            return {"action": "continue", "quota": quota}
+        quota_resumed_at = (state.get("quota") or {}).get("resumed_at") or 0
+        if quota_resumed_at > rec.get("quota_resume_seen", 0):
+            # A espera por renovação da cota não é uma tentativa sem progresso.
+            rec.update(
+                attempts=0, last_attempt_epoch=None, quota_resume_seen=quota_resumed_at
+            )
+        beat = int(state.get("last_heartbeat_epoch") or 0)
+        if beat != rec.get("heartbeat_seen"):
+            rec.update(attempts=0, heartbeat_seen=beat)
+        if epoch - beat < rec["stall_seconds"]:
+            save_state(run_dir, state)
+            return {"action": "skip", "reason": "recent_progress"}
+        last = rec.get("last_attempt_epoch")
+        if last and epoch - last < rec["cooldown_seconds"]:
+            save_state(run_dir, state)
+            return {"action": "skip", "reason": "cooldown"}
+        if rec["attempts"] >= rec["max_attempts"]:
+            question = (
+                f"{rec['attempts']} retomadas por {mode} {cron_id} sem heartbeat novo; "
+                "confira a sessão e responda 'continuar'"
+            )
+            state["status"] = "waiting_user"
+            state["waiting"] = {
+                "reason": "watchdog_timeout",
+                "questions": [question],
+                "checklist": [],
+                "since": now_local(),
+            }
+            save_state(run_dir, state)
+            gave_up = question
+        else:
+            rec.update(attempts=rec["attempts"] + 1, last_attempt_epoch=epoch)
+            wd = state.setdefault("watchdog", {"last_resume_at": None, "resumes": 0})
+            wd["last_resume_at"] = now_local()
+            wd["resumes"] = int(wd.get("resumes") or 0) + 1
+            save_state(run_dir, state)
+            gave_up = None
+    if gave_up:
+        log_line(run_dir, "wait", f"watchdog_timeout: {gave_up}")
+        notify(run_dir, "watchdog", f"{run_dir.name}: {gave_up}")
+        return {"action": "stop", "reason": "resume_limit"}
+    log_line(
+        run_dir,
+        "resume",
+        f"retomada por {mode} {cron_id} (tentativa {rec['attempts']}/{rec['max_attempts']})",
+    )
+    return {"action": "continue", "attempt": rec["attempts"], "quota": quota}
+
+
+def cmd_claim(args) -> int:
+    """Decide, no disparo do cron/heartbeat, se a sessão deve retomar o run."""
+    run_dir = resolve_run_dir(args)
+    with open(run_dir / ".recovery.lock", "a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            result = {"action": "skip", "reason": "claim_in_progress"}
+        else:
+            automation_id = getattr(args, "automation_id", None)
+            result = claim(
+                run_dir, automation_id or args.cron_id, now_epoch(),
+                mode="heartbeat" if automation_id else "cron",
+                quota_only=args.quota_only,
+            )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_disarm(args) -> int:
+    run_dir = resolve_run_dir(args)
+    if not args.reason.strip():
+        die("informe o motivo do desarmamento")
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        if state.get("recovery"):
+            state["recovery"].update(mode="manual", disarmed_reason=args.reason)
+            save_state(run_dir, state)
+    log_line(run_dir, "resume", f"retomada desarmada: {args.reason}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sk_state.py", description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="cria um novo run")
+    p_init.add_argument("--root")
+    p_init.add_argument("--run-id")
+    p_init.add_argument("--scope", required=True)
+    p_init.add_argument(
+        "--kind", choices=["phase", "range", "single", "bugs"], required=True
+    )
+    p_init.add_argument(
+        "--queue-file", help="JSON da sk_queue_stories.py resolve (ou - para stdin)"
+    )
+    p_init.add_argument("--canonical", required=True)
+    p_init.add_argument("--worktrees-base")
+    p_init.add_argument("--orchestrator-session", required=True)
+    p_init.add_argument("--harness", choices=HARNESSES, default="opencode")
+    p_init.add_argument("--model", default="opencode-go/deepseek-v4.1-flash#max")
+    p_init.add_argument(
+        "--profile-file", help="JSON do perfil por papel confirmado pelo autor"
+    )
+    p_init.add_argument("--origin-main")
+    p_init.set_defaults(func=cmd_init)
+
+    p_find = sub.add_parser("find", help="encontra o run ativo/último")
+    p_find.add_argument("--root")
+    p_find.add_argument("--repo", help="checkout canônico para localizar .skipper.toml")
+    p_find.set_defaults(func=cmd_find)
+
+    p_get = sub.add_parser("get", help="lê o estado (dot path opcional)")
+    p_get.add_argument("--run", required=True)
+    p_get.add_argument("path", nargs="?")
+    p_get.set_defaults(func=cmd_get)
+
+    p_set = sub.add_parser("set", help="grava no estado")
+    p_set.add_argument("--run", required=True)
+    p_set.add_argument("path")
+    p_set.add_argument("value")
+    p_set.set_defaults(func=cmd_set)
+
+    p_push = sub.add_parser("push", help="anexa a uma lista do estado")
+    p_push.add_argument("--run", required=True)
+    p_push.add_argument("path")
+    p_push.add_argument("value")
+    p_push.set_defaults(func=cmd_push)
+
+    p_beat = sub.add_parser("beat", help="atualiza o heartbeat")
+    p_beat.add_argument("--run", required=True)
+    p_beat.set_defaults(func=cmd_beat)
+
+    p_log = sub.add_parser("log", help="anexa ao RUN_LOG.md")
+    p_log.add_argument("--run", required=True)
+    p_log.add_argument("--tag")
+    p_log.add_argument("text")
+    p_log.set_defaults(func=cmd_log)
+
+    p_status = sub.add_parser("status", help="resumo humano do estado")
+    p_status.add_argument("--run", required=True)
+    p_status.set_defaults(func=cmd_status)
+
+    p_arm = sub.add_parser("arm", help="registra cron Claude ou heartbeat Codex já criado")
+    p_arm.add_argument("--run", required=True)
+    arm_id = p_arm.add_mutually_exclusive_group(required=True)
+    arm_id.add_argument("--cron-id")
+    arm_id.add_argument("--automation-id")
+    p_arm.add_argument("--session", required=True)
+    p_arm.set_defaults(func=cmd_arm)
+
+    p_claim = sub.add_parser(
+        "claim", help="decide a retomada no disparo do cron/heartbeat"
+    )
+    p_claim.add_argument("--run", required=True)
+    claim_id = p_claim.add_mutually_exclusive_group(required=True)
+    claim_id.add_argument("--cron-id")
+    claim_id.add_argument("--automation-id")
+    p_claim.add_argument(
+        "--quota-only", action="store_true", help="consulta cota sem reservar tentativa"
+    )
+    p_claim.set_defaults(func=cmd_claim)
+
+    p_disarm = sub.add_parser("disarm", help="desarma a retomada por pedido explícito")
+    p_disarm.add_argument("--run", required=True)
+    p_disarm.add_argument("--reason", required=True)
+    p_disarm.set_defaults(func=cmd_disarm)
+
+    p_plan = sub.add_parser("steps-plan", help="registra plano opcional de etapas de um bug")
+    p_plan.add_argument("--run", required=True)
+    p_plan.add_argument("--unit", required=True)
+    p_plan.add_argument("--file", required=True)
+    p_plan.set_defaults(func=cmd_steps_plan)
+    p_step = sub.add_parser("step", help="checkpoint sequencial ou leitura da próxima etapa")
+    p_step.add_argument("--run", required=True)
+    p_step.add_argument("--unit", required=True)
+    p_step.add_argument("--step")
+    p_step.add_argument("--action", required=True,
+                        choices=["current", "start", "review", "fix", "verify", "complete"])
+    p_step.add_argument("--commit")
+    p_step.add_argument("--evidence")
+    p_step.add_argument("--handoff")
+    p_step.add_argument("--author-approved",
+                        help="Aprovação literal do autor; libera fix/review além do limite padrão de 2 revisões")
+    p_step.set_defaults(func=cmd_step)
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Trava de merge compartilhada por worktrees/runs do mesmo git-common-dir.
+
+Fora de um run: sk_merge_lock.py --repo <checkout> -- gh pr merge <n> --merge --match-head-commit <sha>
+Não coordena clones em outras máquinas nem o site do GitHub.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import re
+import sys
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+
+
+@contextmanager
+def repository_lock(checkout):
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=checkout, text=True, capture_output=True, check=True).stdout.strip()
+    path = Path(common).resolve() / "achei-merge.lock"
+    with path.open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield path
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if (command[:3] != ["gh", "pr", "merge"] or "--merge" not in command
+            or "--match-head-commit" not in command
+            or any(flag in command for flag in ("--admin", "--auto", "--squash", "--rebase"))):
+        parser.error("use gh pr merge --merge --match-head-commit <SHA>, sem bypass ou auto-merge")
+    def git(*parts):
+        return subprocess.run(["git", *parts], cwd=args.repo, text=True, capture_output=True, check=True).stdout.strip()
+    if any(flag in command for flag in ("--repo", "-R")):
+        parser.error("o destino é sempre o origin do checkout informado em --repo")
+    try:
+        expected_head = command[command.index("--match-head-commit") + 1]
+        if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", expected_head) or not command[3].isdigit():
+            parser.error("informe número explícito do PR e SHA completo")
+        with repository_lock(args.repo):
+            origin = git("remote", "get-url", "origin")
+            before = json.loads(subprocess.run(["gh", "pr", "view", command[3], "--repo", origin,
+                                "--json", "state,baseRefName,headRefOid"], cwd=args.repo, text=True,
+                                capture_output=True, check=True).stdout)
+            if before.get("state") != "OPEN" or before.get("baseRefName") != "main" or before.get("headRefOid") != expected_head:
+                print("PR não está aberto em main no head esperado; reconcilie sua identidade antes de mesclar", file=sys.stderr)
+                return 1
+            git("fetch", "origin", "main")
+            base = git("rev-parse", "origin/main")
+            if subprocess.run(["git", "merge-base", "--is-ancestor", base, expected_head], cwd=args.repo).returncode:
+                print("main avançou: sincronize/valide/revise antes de mesclar", file=sys.stderr)
+                return 1
+            result = subprocess.run([*command, "--repo", origin], cwd=args.repo)
+            if result.returncode:
+                return result.returncode
+            info = json.loads(subprocess.run(["gh", "pr", "view", command[3], "--repo", origin,
+                              "--json", "state,baseRefName,mergeCommit,headRefOid"], cwd=args.repo, text=True,
+                              capture_output=True, check=True).stdout)
+            git("fetch", "origin", "main")
+            merge = (info.get("mergeCommit") or {}).get("oid")
+            parents = git("show", "-s", "--format=%P", merge) if merge else ""
+            present = bool(merge) and subprocess.run(["git", "merge-base", "--is-ancestor", merge, "origin/main"],
+                                                        cwd=args.repo).returncode == 0
+            if (info.get("state") != "MERGED" or info.get("baseRefName") != "main"
+                    or info.get("headRefOid") != expected_head or not present
+                    or parents.split() != [base, expected_head]):
+                print("merge realizado, integração pendente de validação: confira o recibo e valide o commit "
+                      "efetivo; não repita o merge nem conclua a entrega", file=sys.stderr)
+                return 3
+            return 0
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+        print(f"falha ao executar/reconciliar merge: {exc}; confira o PR antes de repetir", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
