@@ -19,8 +19,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tomllib
+import unicodedata
 from pathlib import Path
 
 CONFIG_FILENAME = ".skipper.toml"
@@ -45,14 +47,17 @@ def _example_config() -> str:
     )
 
 
-def _expand_path(raw, home: Path | None = None) -> str:
+def _expand_path(raw, home: Path | None = None, base_dir: Path | None = None) -> str:
     text = os.path.expandvars(str(raw))
     base_home = Path(home).expanduser() if home is not None else Path.home()
     if text == "~":
         return str(base_home)
     if text.startswith("~/"):
         return str(base_home / text[2:])
-    return str(Path(text).expanduser())
+    path = Path(text).expanduser()
+    if not path.is_absolute() and base_dir is not None:
+        path = (Path(base_dir) / path).resolve()
+    return str(path)
 
 
 def find_config(repo=None) -> Path:
@@ -81,6 +86,25 @@ def _string(value, dotted: str, path: Path, *, required: bool = True) -> str:
     return value.strip()
 
 
+def _clean_name(value, dotted: str, path: Path) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{dotted} deve ser texto em {path}")
+    return " ".join(unicodedata.normalize("NFC", value).split())
+
+
+def _validate_project_id(project_id: str, path: Path) -> str:
+    if (
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", project_id)
+        or ".." in project_id
+    ):
+        raise ConfigError(
+            f"project.id deve ser um slug sem / nem .. em {path}: {project_id!r}"
+        )
+    return project_id
+
+
 def load_config(repo=None, home=None) -> dict:
     """Lê o adaptador e devolve um dict com os defaults desta fase."""
     path = find_config(repo)
@@ -97,8 +121,10 @@ def load_config(repo=None, home=None) -> dict:
     raw_project = raw.get("project", {})
     if not isinstance(raw_project, dict):
         raise ConfigError(f"[project] deve ser uma tabela em {path}")
-    project_id = _string(raw_project.get("id"), "project.id", path)
-    project_name = _string(raw_project.get("name"), "project.name", path, required=False)
+    project_id = _validate_project_id(
+        _string(raw_project.get("id"), "project.id", path), path
+    )
+    project_name = _clean_name(raw_project.get("name"), "project.name", path)
     if not project_name:
         project_name = project_id
     main_branch = _string(
@@ -119,7 +145,7 @@ def load_config(repo=None, home=None) -> dict:
     ):
         state_root = str(default_state_root)
     elif isinstance(state_root_raw, str):
-        state_root = _expand_path(state_root_raw, home=base_home)
+        state_root = _expand_path(state_root_raw, home=base_home, base_dir=path.parent)
     else:
         raise ConfigError(f"paths.state_root deve ser texto em {path}")
     worktree_raw = raw_paths.get("worktree_root", DEFAULT_WORKTREE_ROOT)
@@ -145,7 +171,7 @@ def load_config(repo=None, home=None) -> dict:
 
 
 def try_load(repo=None, home=None) -> dict | None:
-    """Como `load_config`, mas devolve None quando o adaptador ainda não existe."""
+    """Como `load_config`, mas devolve None só quando o adaptador não existe; inválido propaga."""
     try:
         find_config(repo)
     except ConfigError:

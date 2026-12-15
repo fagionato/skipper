@@ -90,14 +90,19 @@ def default_root(repo=None, home=None) -> Path:
     return Path(config["paths"]["state_root"]).expanduser()
 
 
+def normalize_project_name(value) -> str:
+    """Nome de projeto em NFC, com whitespace (inclusive quebras) colapsado em um espaço."""
+    return " ".join(unicodedata.normalize("NFC", str(value or "")).split())
+
+
 def project_info(state) -> dict:
     """Projeto gravado no estado pelo `init` (`project.id` / `project.name`)."""
     project = state.get("project") if isinstance(state, dict) else None
     if isinstance(project, dict):
         name = project.get("name") or project.get("id") or ""
-        return {"id": str(project.get("id") or ""), "name": str(name)}
+        return {"id": str(project.get("id") or ""), "name": normalize_project_name(name)}
     if isinstance(project, str):
-        return {"id": "", "name": project}
+        return {"id": "", "name": normalize_project_name(project)}
     return {"id": "", "name": ""}
 
 
@@ -106,11 +111,8 @@ def project_name(state, default: str = "Skipper") -> str:
 
 
 def configured_project(repo=None) -> dict | None:
-    """`[project]` do adaptador quando existir; None fora de um checkout configurado."""
-    try:
-        config = sk_config.try_load(repo)
-    except sk_config.ConfigError:
-        return None
+    """`[project]` do adaptador quando existir; None só quando o adaptador está ausente."""
+    config = sk_config.try_load(repo)
     return dict(config["project"]) if config else None
 
 
@@ -593,14 +595,23 @@ def cmd_init(args) -> int:
             root = default_root(repo=args.canonical)
         except sk_config.ConfigError as exc:
             die(str(exc))
-    project = configured_project(args.canonical)
+    canonical_name = Path(args.canonical).expanduser().resolve().name
+    try:
+        project = configured_project(args.canonical)
+    except sk_config.ConfigError as exc:
+        die(str(exc))
     if project is None:
-        canonical_name = Path(args.canonical).expanduser().resolve().name
         project = {
             "id": slugify(canonical_name),
             "name": canonical_name,
             "main_branch": "main",
         }
+    project = dict(project)
+    project["name"] = normalize_project_name(
+        project.get("name") or project.get("id") or canonical_name
+    ) or normalize_project_name(canonical_name)
+    if not project.get("id"):
+        project["id"] = slugify(project["name"])
     scope = args.scope.strip()
     base_id = args.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{slugify(scope)}"
     run_id = base_id

@@ -169,6 +169,111 @@ class ConfigTests(unittest.TestCase):
             )
             self.assertEqual(state["project"]["name"], "sem-adaptador")
 
+    def test_invalid_adapter_is_not_ignored_with_explicit_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            home.mkdir()
+            repo = write_repo(root, '[project]\nname = "Sem Id"\n')
+            missing = root / "sem-config"
+            missing.mkdir()
+            self.assertIsNone(sk_config.try_load(missing))
+            with self.assertRaises(sk_config.ConfigError):
+                sk_config.try_load(repo)
+            out_root = root / "runs"
+            proc = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS / "sk_state.py"), "init",
+                    "--root", str(out_root), "--run-id", "r3",
+                    "--scope", "teste", "--kind", "single",
+                    "--canonical", str(repo), "--orchestrator-session", "ses",
+                ],
+                cwd=tmp,
+                env=clean_env(HOME=str(home)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("project.id", proc.stderr)
+            self.assertFalse((out_root / "r3" / "state.json").exists())
+
+    def test_project_id_rejects_traversal_and_relative_state_root_is_anchored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            for index, bad_id in enumerate(("a/b", "../evil", "a..b", "a\\b")):
+                with self.subTest(id=bad_id):
+                    repo = write_repo(
+                        tmp,
+                        f'[project]\nid = "{bad_id}"\nname = "Demo"\n',
+                        name=f"bad-{index}",
+                    )
+                    with self.assertRaises(sk_config.ConfigError):
+                        sk_config.load_config(repo, home=home)
+            repo = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo"\n\n'
+                '[paths]\nstate_root = "runs-rel"\n',
+                name="rel",
+            )
+            config = sk_config.load_config(repo, home=home)
+            self.assertEqual(
+                config["paths"]["state_root"],
+                str((repo / "runs-rel").resolve()),
+            )
+            cli = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "sk_config.py"), "--repo", str(repo)],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                json.loads(cli.stdout)["paths"]["state_root"],
+                str((repo / "runs-rel").resolve()),
+            )
+
+    def test_project_name_collapses_line_breaks_and_uses_nfc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            home.mkdir()
+            repo = write_repo(
+                root,
+                '[project]\nid = "demo"\nname = "Projeto\\nQuebrado"\n',
+                name="quebra",
+            )
+            config = sk_config.load_config(repo, home=home)
+            self.assertEqual(config["project"]["name"], "Projeto Quebrado")
+            repo_nfd = write_repo(
+                root,
+                '[project]\nid = "demo"\nname = "A\u0301cao"\n',
+                name="nfd",
+            )
+            self.assertEqual(
+                sk_config.load_config(repo_nfd, home=home)["project"]["name"],
+                "\u00c1cao",
+            )
+            out_root = root / "runs"
+            proc = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS / "sk_state.py"), "init",
+                    "--root", str(out_root), "--run-id", "r4",
+                    "--scope", "teste", "--kind", "single",
+                    "--canonical", str(repo), "--orchestrator-session", "ses",
+                ],
+                cwd=tmp,
+                env=clean_env(HOME=str(home)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            state = json.loads(
+                (out_root / "r4" / "state.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(state["project"]["name"], "Projeto Quebrado")
+            self.assertNotIn("\n", state["project"]["name"])
+
     def test_find_and_summary_without_root_report_missing_config_clearly(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = clean_env()
