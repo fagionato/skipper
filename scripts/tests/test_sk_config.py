@@ -99,6 +99,17 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(android["build"], "make android-build")
             self.assertEqual(android["brief_max_tokens"], 25000)
 
+    def test_android_build_is_optional_at_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = write_repo(
+                tmp,
+                '[project]\nid = "demo"\n'
+                '[delivery.android]\ncandidate = ["make candidate"]\n',
+            )
+            config = sk_config.load_config(repo)
+            self.assertEqual(config["delivery"]["android"]["candidate"], ["make candidate"])
+            self.assertEqual(config["delivery"]["android"]["build"], "")
+
     def test_invalid_adapter_sections_cite_the_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             cases = (
@@ -115,7 +126,6 @@ class ConfigTests(unittest.TestCase):
                 ("[project]\nid = \"demo\"\n[sandbox]\nenv = [\"bad-name\"]\n", "sandbox.env"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\ncandidate = [\"\"]\n", "delivery.android.candidate"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\nbuild = 1\n", "delivery.android.build"),
-                ("[project]\nid = \"demo\"\n[delivery.android]\ncandidate = [\"x\"]\n", "delivery.android.build"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\nbrief_max_tokens = true\n", "delivery.android.brief_max_tokens"),
             )
             for index, (toml, key) in enumerate(cases):

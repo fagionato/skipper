@@ -499,12 +499,6 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             DEFAULT_ANDROID_BRIEF_MAX_TOKENS,
         ),
     )
-    if any(android[key] for key in ("each_sha", "candidate", "integration", "device")):
-        if not android["build"].strip():
-            raise ConfigError(
-                "delivery.android.build é obrigatório quando o perfil "
-                f"android_candidate está configurado em {path}"
-            )
     delivery = dict(delivery_raw)
     delivery["android"] = android
 

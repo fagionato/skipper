@@ -339,6 +339,20 @@ class HandoffRenderTests(unittest.TestCase):
             sk_handoff.render_handoff(android, "implementer")
         self.assertIn("delivery.android.build", str(caught.exception))
 
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_build = Path(tmp) / "sem-build.skipper.toml"
+            missing_build.write_text(
+                ANDROID_CONFIG.read_text(encoding="utf-8").replace(
+                    'build = "make android-compile"\n', ""
+                ),
+                encoding="utf-8",
+            )
+            loaded = sk_config.load_config(config=missing_build)
+            self.assertEqual(loaded["delivery"]["android"]["build"], "")
+            with self.assertRaises(sk_handoff.HandoffError) as caught:
+                sk_handoff.render_handoff(loaded, "implementer_bug")
+            self.assertIn("delivery.android.build", str(caught.exception))
+
     def test_bug_prohibited_is_conditional_like_implementer(self):
         standard = load_fixture(STANDARD_CONFIG)
         bug = sk_handoff.render_handoff(standard, "implementer_bug")
