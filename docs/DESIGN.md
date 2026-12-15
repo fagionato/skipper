@@ -213,6 +213,25 @@ Parsers: `stories_md` (Achei: `STORIES.md` + `BUG_REPORTS.md` + marcas `[Opus]`/
 SPEC §16, fase com prefixo `12.3`, bugs da fase), `backlog_dir` (`ef`: um arquivo por unidade com
 frontmatter, épico por refs no corpo, lista mista), `cc_plan` (`cc`: frontmatter JSON estrito, DAG
 validada, `plan-order-v1`, marco/workstream, `--include-deps` explícito, nunca cria/renumera).
+`queue.options` só aceita as chaves declaradas por cada parser: chave desconhecida é erro citando
+a chave. `selector.include_deps` só é verdadeiro no parser com DAG (`cc_plan`); `stories_md` e
+`backlog_dir` não expandem dependências e gravam `false` no envelope (com aviso em stderr quando
+pedido `true`).
+
+Garantias de digest e compatibilidade:
+
+- `definition_digest` é o SHA-256 do texto canônico da unidade no formato de origem do parser. O
+  texto não integra o envelope, então `validate_envelope` confere apenas o formato hexadecimal; a
+  garantia de conteúdo é do parser, coberta pelos testes que comparam o digest ao SHA-256 do texto
+  de origem.
+- `ordering.digest` usa uma fórmula única entre os três parsers: SHA-256 (hex) de
+  `json.dumps(facts, ensure_ascii=False, sort_keys=True)` em UTF-8, onde `facts` é a lista, na ordem
+  de `ordering.priority_ids`, de `{"id": id, "depends_on": sorted(depends_on), "decision_gates":
+  sorted(decision_gates)}`. `validate_envelope` recalcula o digest e rejeita divergência. A chave
+  `decisions` do `cc_queue.py` original virou `decision_gates` nessa fórmula única; por isso o
+  digest do `cc_plan` difere do original para o mesmo escopo. Estados e envelopes do `cc` original
+  não são reaproveitados — o Skipper usa `state_root` próprio (coexistência §10), então não há
+  migração.
 
 ### 4.2 Schema
 
