@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Parser `backlog_dir`: épico, faixa, lista mista e estados do frontmatter no envelope único."""
 
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ from queue_helpers import (
     commit_all,
     copy_fixture,
     git,
+    run_script,
     write_file,
 )
 
@@ -233,12 +235,34 @@ class QueueTests(BacklogDirTestBase):
             first = self.resolve(repo, {"kind": "units", "units": "US-002"})
             digest = first["units"][0]["definition_digest"]
             path = repo / "docs/product/backlog/stories/US-002-segunda.md"
-            path.write_text(path.read_text(encoding="utf-8") + "\nnota\n", encoding="utf-8")
+            original_text = path.read_text(encoding="utf-8")
+            self.assertEqual(
+                digest, hashlib.sha256(original_text.encode("utf-8")).hexdigest()
+            )
+            path.write_text(original_text + "\nnota\n", encoding="utf-8")
             second = self.resolve(repo, {"kind": "units", "units": "US-002"})
             self.assertNotEqual(digest, second["units"][0]["definition_digest"])
             self.assertEqual(first["units"][0]["definition_digest"], digest)
             with self.assertRaises(ValueError):
                 backlog_dir.show(str(repo), "", {}, "US-999")
+            # O original recusa EP no show ("id inválido"), exit 2.
+            with self.assertRaises(ValueError):
+                backlog_dir.show(str(repo), "", {}, "EP-001")
+            proc = run_script(
+                "sk_queue.py", "show", "--repo", repo, "--ref", "", "--unit", "EP-001"
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("id inválido", proc.stderr)
+
+    def test_selector_include_deps_reflects_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.fixture_repo(tmp)
+            data = self.resolve(
+                repo,
+                {"kind": "units", "units": "US-002", "include_deps": True},
+            )
+            self.assertTrue(data["selector"]["include_deps"])
+            self.assertEqual(data["units"][0]["depends_on"], [])
 
 
 if __name__ == "__main__":

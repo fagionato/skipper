@@ -286,12 +286,16 @@ def _queue_item_from_envelope(unit: dict) -> dict:
     facets = unit.get("facets") or {}
     risk_obj = unit.get("risk") or {}
     extra = unit.get("extra") or {}
-    try:
-        platform = sk_queue_stories.normalize_platform(
-            str(facets.get("platform", "") or ""), unit["id"]
-        )
-    except sk_queue_stories.PlatformError as exc:
-        die(str(exc))
+    raw_platform = str(facets.get("platform", "") or "").strip()
+    if raw_platform:
+        try:
+            platform = sk_queue_stories.normalize_platform(raw_platform, unit["id"])
+        except sk_queue_stories.PlatformError as exc:
+            die(str(exc))
+    else:
+        # Parser sem conceito de plataforma preserva vazio; o roteador já trata ausência
+        # como iOS onde for necessário.
+        platform = ""
     # `risk.level` do contrato (normal|complexo) vira o valor histórico do estado (normal|alto)
     # enquanto os perfis de dois níveis da S4 não substituem o roteamento atual.
     risk = "alto" if risk_obj.get("level") == "complexo" else "normal"
@@ -719,6 +723,7 @@ def cmd_init(args) -> int:
         die("Codex exige perfil confirmado e --model igual ao orquestrador do perfil")
 
     queue = []
+    queue_source = None
     if args.queue_file:
         raw = (
             sys.stdin.read()
@@ -726,9 +731,20 @@ def cmd_init(args) -> int:
             else Path(args.queue_file).read_text(encoding="utf-8")
         )
         try:
-            queue = queue_from_resolved(json.loads(raw))
+            resolved_data = json.loads(raw)
+            queue = queue_from_resolved(resolved_data)
         except (ValueError, json.JSONDecodeError) as exc:
             die(str(exc))
+        if (
+            isinstance(resolved_data, dict)
+            and resolved_data.get("schema") == 1
+            and "units" in resolved_data
+        ):
+            queue_source = {
+                "parser": resolved_data["parser"],
+                "source_sha": resolved_data["source_sha"],
+                "ordering": copy.deepcopy(resolved_data["ordering"]),
+            }
 
     if args.worktrees_base:
         worktrees_base = Path(args.worktrees_base).expanduser() / run_id
@@ -766,6 +782,7 @@ def cmd_init(args) -> int:
             "cwd": os.getcwd(),
         },
         "profile": profile,
+        "queue_source": queue_source,
         "queue": queue,
         "current_us": None,
         "last_error": None,

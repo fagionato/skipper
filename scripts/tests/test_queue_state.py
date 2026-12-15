@@ -60,7 +60,7 @@ class EnvelopeToStateTests(unittest.TestCase):
         self.assertEqual(by_id["TASK-001"]["kind"], "task")
         self.assertEqual(by_id["US-005"]["risk"], "normal")
         self.assertEqual(by_id["US-005"]["risk_source"], "pre_voo")
-        self.assertEqual(by_id["US-005"]["platform"], "ios")
+        self.assertEqual(by_id["US-005"]["platform"], "")
         self.assertEqual(by_id["US-002"]["phase"], "EP-001")
         self.assertEqual(by_id["US-002"]["path"], "docs/product/backlog/stories/US-002-segunda.md")
         self.assertFalse(by_id["TASK-002"]["runnable"])
@@ -79,7 +79,9 @@ class EnvelopeToStateTests(unittest.TestCase):
             [item["id"] for item in cc],
             ["CC-US-003", "CC-US-001", "CC-US-002", "CC-US-004"],
         )
-        self.assertEqual(cc_by_id["CC-US-001"]["status"], "merged")
+        # Declarado delivered sem prova vira implemented e o init não grava merged.
+        self.assertEqual(cc_by_id["CC-US-001"]["status"], "pending")
+        self.assertEqual(cc_by_id["CC-US-003"]["platform"], "")
         self.assertEqual(cc_by_id["CC-US-002"]["decision_gates"], ["DEC-001"])
         self.assertEqual(cc_by_id["CC-US-002"]["depends_on"], ["CC-US-001"])
         self.assertEqual(cc_by_id["CC-US-003"]["kind"], "story")
@@ -138,6 +140,15 @@ class EnvelopeToStateTests(unittest.TestCase):
             )
             self.assertEqual(item["depends_on"], [])
             self.assertEqual(item["definition_digest"], envelope["units"][0]["definition_digest"])
+            self.assertEqual(
+                state["queue_source"],
+                {
+                    "parser": envelope["parser"],
+                    "source_sha": envelope["source_sha"],
+                    "ordering": envelope["ordering"],
+                },
+            )
+            self.assertEqual(item["platform"], "")
 
             broken = dict(envelope)
             broken["units"] = []
@@ -168,6 +179,39 @@ class EnvelopeToStateTests(unittest.TestCase):
                 bad_args.func(bad_args)
             self.assertIn("envelope", err.getvalue())
             self.assertFalse((root / "run-broken" / "state.json").exists())
+
+    def test_state_only_translates_envelope_risk_and_preserves_empty_platform(self):
+        envelope = resolve_cli(FIXTURES / "stories_md", "--phase", "10", ref="")
+        normal = json.loads(json.dumps(envelope))
+        for unit in normal["units"]:
+            if unit["id"] == "US-002":
+                unit["facets"]["foundation"] = True
+                unit["facets"]["opus_marker"] = True
+                unit["facets"]["opus"] = False
+                unit["facets"]["platform"] = "android"
+                unit["risk"] = {"level": "normal", "source": "pre_voo", "reasons": []}
+        queue = sk_state.queue_from_resolved(normal)
+        by_id = {item["id"]: item for item in queue}
+        self.assertEqual(by_id["US-002"]["risk"], "normal")
+        complexo = json.loads(json.dumps(envelope))
+        for unit in complexo["units"]:
+            if unit["id"] == "US-001":
+                unit["risk"] = {"level": "complexo", "source": "parser", "reasons": ["[Opus]"]}
+        queue = sk_state.queue_from_resolved(complexo)
+        by_id = {item["id"]: item for item in queue}
+        self.assertEqual(by_id["US-001"]["risk"], "alto")
+        self.assertEqual(by_id["US-001"]["risk_reasons"], ["[Opus]"])
+        empty = resolve_cli(FIXTURES / "cc_plan", "--phase", "M1", ref="")
+        platform_item = sk_state.queue_from_resolved(empty)[0]
+        self.assertEqual(platform_item["platform"], "")
+
+    def test_cc_declared_delivered_never_becomes_merged_at_init(self):
+        envelope = resolve_cli(FIXTURES / "cc_plan", "--phase", "M1", ref="")
+        queue = sk_state.queue_from_resolved(envelope)
+        by_id = {item["id"]: item for item in queue}
+        self.assertEqual(by_id["CC-US-001"]["status"], "pending")
+        self.assertEqual(by_id["CC-US-001"]["notes"], "")
+        self.assertTrue(by_id["CC-US-001"]["ready"] is False)
 
     def test_runtime_copy_includes_queue_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:

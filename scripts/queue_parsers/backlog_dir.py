@@ -19,9 +19,9 @@ if __package__ in (None, ""):
     from pathlib import Path as _Path
 
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-    from queue_parsers.common import RepoSource, ordering_digest, sha256_text
+    from queue_parsers.common import RepoSource, ordering_digest_for, sha256_text
 else:
-    from .common import RepoSource, ordering_digest, sha256_text
+    from .common import RepoSource, ordering_digest_for, sha256_text
 
 BACKLOG = "docs/product/backlog"
 KINDS = {
@@ -52,7 +52,9 @@ def parser_options(options=None) -> dict:
     if options:
         if not isinstance(options, dict):
             raise ValueError("queue.options deve ser uma tabela")
-        merged.update(options)
+        for key, value in options.items():
+            if key in merged:
+                merged[key] = value
     root = merged.get("root")
     if not isinstance(root, str) or not root.strip():
         raise ValueError("queue.options.root deve ser texto não vazio")
@@ -338,14 +340,9 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
     units = [_unit_to_contract(unit, opts) for unit in chosen]
     ids = [unit["id"] for unit in units]
     input_raw = "" if raw_selector is None else str(raw_selector)
-    facts = [
-        {
-            "id": unit["id"],
-            "depends_on": unit["depends_on"],
-            "decision_gates": unit["decision_gates"],
-        }
-        for unit in units
-    ]
+    include_deps = selector.get("include_deps", False)
+    if type(include_deps) is not bool:
+        raise ValueError("inclusão de pré-requisitos deve ser booleana e autorizada")
     return {
         "schema": 1,
         "repo": str(src.repo),
@@ -355,7 +352,7 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
         "selector": {
             "kind": scope["kind"],
             "raw": input_raw,
-            "include_deps": False,
+            "include_deps": include_deps,
         },
         "scope": {
             "input": input_raw,
@@ -364,7 +361,7 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
         },
         "ordering": {
             "policy": "backlog-order-v1",
-            "digest": ordering_digest(facts),
+            "digest": ordering_digest_for(ids, units),
             "priority_ids": list(ids),
         },
         "units": units,
@@ -374,7 +371,7 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
 def show(repo, ref: str = "origin/main", options=None, unit_id: str = "") -> str:
     opts = parser_options(options)
     src = Source(repo, ref, opts["root"])
-    uid = canonical_id(str(unit_id or ""), ("US", "TASK", "BUG", "EP"))
+    uid = canonical_id(str(unit_id or ""))
     units = load_units(src, uid.split("-")[0], opts)
     if uid not in units:
         raise ValueError(f"{uid} não encontrado no backlog")
@@ -398,11 +395,16 @@ def _build_cli():
     p.add_argument("--ref", default="origin/main")
     p.add_argument("--config")
     p.add_argument("--unit", required=True)
+    p_slug = sub.add_parser("slug", help="gera um slug kebab-case")
+    p_slug.add_argument("--text", required=True)
     return parser
 
 
 def main(argv=None) -> int:
     args = _build_cli().parse_args(argv)
+    if args.cmd == "slug":
+        print(slugify(args.text))
+        return 0
     try:
         import sk_config
 
