@@ -1,0 +1,467 @@
+# Skipper — desenho da skill global de execução de fases
+
+Status: **rascunho para aprovação do autor** (2026-12-15). Nada é implementado antes da aprovação.
+
+O Skipper é a skill global que substitui as quatro famílias de "executar-fase": `ac-` (Achei),
+`ef-` (TemplateApp e DiarioApp, scripts idênticos; só a doc de perfis divergiu), `cc-`
+(ConciliaCartão) e `rs-` (ReelStudio, fora do escopo). Ele é composto por um **motor** comum,
+versionado neste repo, e por um **adaptador** por repositório (`.skipper.toml`). A base é a
+`ac-executar-fase` do Achei; recursos que só existem em `ef-` ou `cc-` entram no motor (§3.7).
+
+Levantamento que embasa este desenho (somente leitura, `arquivo:linha` em cada afirmação), em
+`~/Library/Developer/executar-global-pesquisa/` (fora do repo):
+`r1.md` (fatiamento do `ac_unit.py`, ganchos, paralelização, testes — DeepSeek V4.1 Flash `max`),
+`r2.md` (handoffs — Muse Ember 1.1 `max`), `r3.md` (famílias `ef`/`cc`, contrato de fila, TOMLs —
+DeepSeek), `r4.md` (cota, retomada, métricas, Telegram, perfis — Ember).
+
+## 1. Premissas do autor (contrato)
+
+| # | Premissa | Onde |
+|---|---|---|
+| P1 | Projetos iniciais: Achei, DiarioApp, ConciliaCartão, TemplateApp | §4, §11 |
+| P2 | Skills atuais ficam **intactas** até o Skipper ser validado em cada repo | §10 |
+| P3 | Orquestrador pode ser Codex, Claude Code, OpenCode, Muse ou DeepSeek Harness (DSH) | §6 |
+| P4 | A guarda de retomada não gasta tokens à toa | §7.1 |
+| P5 | Mesmo canal Telegram, com o projeto identificado em cada mensagem | §8.3 |
+| P6 | `doctor` para configurar repos novos | §9 |
+| P7 | Toda a paralelização atual é mantida | §3.4 |
+| P8 | Testes chamados de forma inteligente, sem suíte completa sem necessidade | §5 |
+| P9 | Fim de subagente acorda o orquestrador na hora, sem esperar o loop | §7.2 |
+| P10 | Handoffs (implementador, revisor, árbitro) do Achei vão para o global sem perder qualidade | §3.3 |
+| P11 | Métricas e logs como no Achei, em todos os harnesses | §8 |
+| P12 | Tabela de agentes por orquestrador, só 2 níveis (normal e complexo), default global + override por repo | §6.2 |
+| P13 | Pausa por cota de todos os providers migrada como está | §7.3 |
+| P14 | Pipeline Android do Achei entra no núcleo | §3.5 |
+| P15 | Repo público `fagionato/skipper`; só o autor e os agentes dele mesclam na `main` | §12 |
+
+## 2. Visão geral
+
+```
+skipper/                          (este repo; symlink em cada harness — §9.2)
+  SKILL.md                        contrato do orquestrador (genérico)
+  references/                     runbook, handoffs, estado, harness-*, runner-*, cota, entrega…
+  profiles/agents.toml            tabela global: harness orquestrador × nível × papel
+  agents/                         definições genéricas dos subagentes (Claude Code e OpenCode)
+  scripts/skipper/                pacote Python, só stdlib (tomllib do 3.11+)
+    config.py        carrega/valida .skipper.toml + defaults
+    state.py unit.py wait.py sentinel.py quota.py codex_quota.py metrics.py merge_lock.py
+    queue/           contrato + parsers stories_md, backlog_dir, cc_plan
+    delivery/        perfis de entrega standard, android_candidate (+ estratégias on_done)
+    runners/         opencode, codex, claude, muse (+ preâmbulo comum)
+    prompts.py       montagem dos handoffs: templates + TOML
+    tests_select.py  seleção inteligente de testes
+    review.py        orçamento e provas de revisão
+    notify_events.py notificações por transição de estado (ledger)
+    doctor.py        diagnóstico e scaffold de adaptador
+  scripts/notify.sh  scripts/watchdog.sh  install.sh
+  tests/
+  docs/DESIGN.md (este)  docs/MIGRATION.md
+```
+
+No repo do projeto fica só o `.skipper.toml`. As regras de negócio continuam nos docs canônicos do
+próprio repo (`AGENTS.md`, SPEC, guardrails…), que o adaptador **aponta**; ele não as copia.
+
+## 3. Motor
+
+### 3.1 O que vem do Achei sem mudança de comportamento
+
+Estado e retomada (`state.json`, `RUN_LOG.md`, `CONTEXTO.md`, `claim`/`arm`/`beat`), sentinela,
+`wait`, trava de merge, cota, métricas, runners, `notify.sh`, `watchdog.sh`, pré-voo de decisões,
+briefing de 9 campos, triagem (blocker/major aceitos por padrão, nit rejeitado), árbitro, bugs em
+etapas, `waiting_user`, autorização permanente do run, QA não bloqueante, troca de sessão em fila
+longa, relatório final com candidatos a bug.
+
+Mudam só nomes e parâmetros: `ACHEI_*` vira `SKIPPER_*` (lendo `ACHEI_*` como fallback durante a
+convivência), `ac-` sai dos nomes, valores fixos viram campos do adaptador (§3.2).
+
+### 3.2 O que vira parâmetro do adaptador
+
+Tudo o que o R1 §2 achou fixo no Achei: raízes de estado e worktrees, `make gen` no `open`, comandos
+de build/teste, arquivos gerados ignorados na higiene (`.xcodeproj`), travas de recurso
+(`Achei-sim.lock`, `Scripts/run_android.py`), checagens pré-PR (`Scripts/check_spec_s0.py`), docs
+canônicos e de aprendizado, guardrails do produto, exceções de sandbox (Xcode/CoreSimulator,
+Android/Gradle), idioma e trailer de commit, padrões de branch, timeouts calibrados (600 s de comando
+longo, 10.800 s do `test-all`), teto do brief Android. Schema em §4.
+
+### 3.3 Handoffs (implementador, revisor, corretor, árbitro)
+
+O prompt que o subagente recebe tem 3 camadas (R2): moldura dos templates + definição do agente no
+harness + texto injetado pelo runner. O desenho:
+
+1. **Literal no núcleo:** `handoff-templates.md` §0 inteiro (prompt autossuficiente para sessão
+   fria; os 9 campos do briefing com hipótese marcada e reuso com `arquivo:símbolo`; campo 9 só ao
+   revisor; "aponte a seção, não despeje o doc"; colar o bloco da unidade; dizer o porquê; tetos de
+   ~40 linhas de briefing e ~8/6/6 KB para implementador/revisor/árbitro, cortando acessório e nunca
+   os campos 2–6; reler como quem não viu o pré-voo), o formato do revisor (veredito, severidades,
+   `arquivo:linha` obrigatório, evidência não tautológica), rodadas estreitas, a regra do árbitro "na
+   dúvida, aceitar blocker/major", a definição de prova tautológica e o contrato `## Relatório final`
+   (heading único compartilhado entre template e checagem dos runners).
+2. **Placeholder do TOML:** nome do projeto, docs e seções a ler, protocolo de leitura da spec,
+   bloco da unidade, marcadores de critério aberto/entregue, comandos de verificação, guardrails do
+   produto e checagens do revisor, regra de reuso (`QUALITY.md` item 7 no Achei), docs de
+   aprendizado, trailer, branch principal.
+3. **Falha fechado:** placeholder obrigatório vazio (guardrails do revisor, docs canônicos,
+   comandos) é erro de montagem, nunca prompt silenciosamente pobre.
+4. **Preâmbulo comum** injetado pelo núcleo em todo runner sem camada própria (hoje Muse e
+   revisor/árbitro do Codex recebem prompt cru).
+5. **Uma fonte só:** as definições de agente (Claude e OpenCode) e o preâmbulo do Codex perdem os
+   `make build`/`TEST_ONLY`/trailer DeepSeek literais; tudo vem do TOML e da tabela de perfis.
+6. **Divergências resolvidas:** o revisor do OpenCode hoje manda ler `AGENTS.md`/`QUALITY.md`
+   inteiros, contra a regra §0.2 (fica a §0.2). "Revisor pode rodar build/teste focado" vira
+   capacidade explícita por harness (hoje é sim no Claude nativo e não no OpenCode e no template).
+7. **Estratégia por sandbox:** tabela harness × forma de entregar contexto (colar, anexar material
+   git pré-gerado como faz o runner Claude, ou caminho) no núcleo; o perfil só declara o conteúdo.
+8. **Golden tests:** o prompt gerado para uma unidade do Achei tem que ser igual ao atual, exceto
+   nomes de skill/script. É o critério de "sem perda de qualidade".
+
+### 3.4 Paralelização (mantida integralmente — R1 §5)
+
+- **QA não trava a fila:** unidade com critério do autor vai a QA no checkout principal; se ele já
+  está ocupado por QA de outra unidade do run, a corrente vira `qa_queued` e o run segue com a
+  próxima unidade independente; o "verde" mescla e promove a primeira `qa_queued`.
+- **Android, três em paralelo no mesmo SHA:** rodada 1 ‖ revisão final identificada ‖ `test-gate`
+  em segundo plano; triagem conjunta só depois do `test-gate` daquele SHA; correção única e novo
+  ciclo paralelo no SHA novo.
+- **Subagentes em segundo plano** com espera por evento; revisor novo por rodada; vários revisores
+  no mesmo SHA permitidos (só modo duplicado ou agente de escrita são recusados).
+- **Serializações que ficam:** suíte iOS por trava, device Android por `run_android.py`, `--finish`
+  da revisão final antes de commit de correção, D-029/QA/merge depois das revisões, nunca duas
+  sessões na mesma worktree, processo ativo nunca duplicado.
+- **Guarda de cota do Claude Code:** janela de 5 h acima de 60% lança subagentes nativos um por vez.
+- **Novo:** "uma execução por vez" passa a ser **por projeto** (§3.6), então projetos diferentes
+  rodam em paralelo.
+
+### 3.5 Perfis de entrega e ganchos (R1 §3)
+
+O `ac_unit.py` (2.309 linhas) é fatiado em núcleo (CLI, `Ctx`, travas, `run/git/gh`, seleção da
+próxima unidade, pré-existência de branch/PR, fetch/worktree/push com refspec explícito,
+`sync-main` sem rebase, higiene de trailer, PR, merge via `gh`, trava de repositório, triagem,
+limites de rodada, espera por evento, JSON/exit codes) mais **ganchos** que o perfil de entrega
+implementa. O TOML guarda dados; o módulo do perfil guarda comportamento.
+
+Ganchos (entradas e saídas no R1 §3): `pre_open`, `prepare_worktree`, `hygiene_extra`,
+`pr_extra_checks`, `pr_identity`, `pr_event`, `publish_after`, `on_base_advanced`,
+`validate_artifact`, `evidence_collect`, `observe`, `design_review_required`, `final_review`,
+`candidate_gate` (+ `candidate_gate_required`), `integration_checks`, `qa_prepare`, `qa_green`,
+`merge`, `post_merge_cleanup`, `project_status`, `integration_capability`. Contrato de retorno
+`{done, warnings, data}` ou `Fail`/`Usage`, como hoje; o gancho recebe a fachada `ctx` e nunca abre
+trava própria.
+
+Perfis na v1:
+
+- **`standard`** — fluxo iOS atual do Achei e das famílias `ef`/`cc`: PR → CI → merge automático
+  ou QA do autor. Variações por configuração: merge direto por `gh pr merge --merge
+  --match-head-commit` sob trava (Achei, `ef`) ou por label `verde` + workflow do repo (`cc`); espera
+  de CI com `--watch` ou por reconciliação na retomada (`cc`, sem turno parado).
+- **`android_candidate`** — `ac_delivery.py` inteiro: candidato/PR/SHA, revisão final identificada,
+  `test-gate` com prova vinculada ao SHA, D-029 (fundação), `merged_pending_validation`,
+  `integration-*`, worktree preservada. Os comandos e docs dele (`make android-test`, `make parity`,
+  `make test-all`, `make android-device-test` via `Scripts/run_android.py`, `PARITY.md`, brief ≤25k
+  tokens) saem do código para o adaptador do Achei.
+
+A unidade escolhe o perfil por `facets.platform` (parser) + `[delivery.by_platform]` (adaptador).
+`foundation` continua booleano separado do nível: é política de gate (D-029), não de modelo.
+
+Estratégias de marcar entrega (`queue.on_done`): `markdown_before_pr` (Achei: checkboxes,
+`SPEC §16`, `BUG_REPORTS.md`), `frontmatter_before_pr` (`ef`: `state: done` + seções por tipo),
+`post_merge_docs_branch` (`cc`: branch leva `implemented`; após merge confirmado, branch
+documental própria leva `delivered`, com `sync-gate`).
+
+### 3.6 Estado, convivência e travas
+
+- Backend `external` (default): `~/Library/Developer/skipper/runs/<projeto>/<run-id>/`. Backend
+  `git-common-dir` (opção do `cc`): `<git-common-dir>/skipper/<run-id>/`, com `location.json`. O motor
+  valida que a raiz não muda entre runs.
+- "Uma execução por vez" é **por projeto**.
+- Antes do `init`, o Skipper procura run ativo nas raízes legadas declaradas no adaptador
+  (`Achei-execucao`, `executar-fase/<repo>`, `<common>/cc-execucao`) e recusa se achar: skill antiga e
+  Skipper nunca rodam juntos no mesmo repo.
+- Trava de merge: o Skipper adquire também as travas legadas declaradas (`achei-merge.lock`…).
+
+### 3.7 O que vem de `ef` e `cc` (R3 §1)
+
+Entra no motor para todos os repos:
+
+| Origem | Recurso | Como entra |
+|---|---|---|
+| `cc` C11 | Estado `error` (falha operacional/gate) distinto de `waiting_user`; `resume` exige resposta/evidência | estado do motor |
+| `cc` C5 | Orçamento persistente de revisão: reserva de rodada, revisor novo obrigatório, relatório com SHA-256 imutável, diagnóstico estruturado para reabrir | `review.py`; limite por repo (Achei 2 + 3ª com o autor; `cc` 3) |
+| `cc` C10 | Notificações disparadas pela transição de estado, com ledger e deduplicação (aviso nunca é resposta humana) | `notify_events.py`; substitui os ganchos manuais do Achei |
+| `cc` C6 | Classificação determinística do diff em `docs` × `code` | alimenta a seleção de testes (§5) e a revisão |
+| `cc` C3/C4 | `depends_on`, `decision_gates`, elegibilidade ligada à `main` atual, `selection_token` | campos do contrato de fila; o motor respeita dependências e gates de qualquer parser |
+| `cc` C12 | Contrato de recuperação do OpenCode v2 (claim com cooldown/stall, erro condicionado ao estado observado) | funde com o `watchdog.sh` do Achei |
+| `cc` C1 | Política "resposta humana válida libera o merge sem novo comando" | `delivery.qa.release_on_valid_answer` |
+| `ef` E1/E2 | Tipos `story/task/bug/epic`, máquina de estados no frontmatter, unidade não pronta vira pergunta no pré-voo | parser `backlog_dir` + campo `runnable` |
+| `ef` E5 | Fechamento de épico por critério de sucesso medido (`MET-###`) | relatório final, quando o parser expõe épico |
+| `ef` E4 | Validadores de docs como gate; comando de "novo doc" para aprendizados | `verify` + `docs.new_doc_cmd` |
+
+Fica como opção, não default: snapshot/restore de estado em branch para o Claude Code na nuvem
+(`cc` C9) — decisão D3.
+
+## 4. Adaptador `.skipper.toml`
+
+### 4.1 Contrato de fila (R3 §3.2)
+
+Todos os parsers devolvem o mesmo envelope (`schema: 1`, `source_sha`, `selector`, `scope`,
+`ordering.digest`) e a mesma unidade canônica: `id`, `kind` (`story|task|bug|spike|epic`),
+`title`, `source_path`, `source_status`, `status` (`todo|ready|in_progress|implemented|delivered|
+dropped|retired`), `runnable`, `checks {total, open}`, `depends_on[]`, `decision_gates[]`,
+`risk {level: normal|complexo, source: parser|pre_voo|override, reasons[]}`, `facets {platform,
+epic, milestone, workstream, priority, severity, foundation, …}`, `definition_digest`, `extra`.
+
+Parsers: `stories_md` (Achei: `STORIES.md` + `BUG_REPORTS.md` + marcas `[Opus]`/`[fundação]` da
+SPEC §16, fase com prefixo `12.3`, bugs da fase), `backlog_dir` (`ef`: um arquivo por unidade com
+frontmatter, épico por refs no corpo, lista mista), `cc_plan` (`cc`: frontmatter JSON estrito, DAG
+validada, `plan-order-v1`, marco/workstream, `--include-deps` explícito, nunca cria/renumera).
+
+### 4.2 Schema
+
+```toml
+schema = 1
+
+[project]          # id, name (vai no Telegram), main_branch, lang ("pt-BR")
+[paths]            # state_backend, state_root, worktree_root ("{repo_parent}/{repo}-worktrees/{run_id}"),
+                   # legacy_state_roots = [...]
+[branches]         # story/bug/task/spike/docs = "feat/us-{num}-{slug}"…
+[queue]            # parser, ref = "origin/main", on_done, [queue.options] do parser
+[risk]             # complexo_when = ["marker:[Opus]", "android_foundation", "pre_voo"]
+[docs]             # agent_rules, spec, spec_read_protocol, canonical[], learnings{tipo = doc},
+                   # quality_reuse_rule, new_doc_cmd
+[guardrails]       # source (doc/seção), reviewer_checks[] — obrigatório
+[verify]           # bootstrap, build, focused ("make test TEST_ONLY={tests}"), full, full_when[],
+                   # docs_checks[], map{glob = [alvos]}, long_cmd_timeout_s, locks[]
+[[gate.checks]]    # name, commands, prepare, when_platform / when_paths / when_class, stage
+[delivery]         # profile por plataforma, auto_merge, merge (gh|label), ci, review_budget,
+                   # [delivery.qa], [delivery.android], [delivery.post_merge]
+[agents]           # override da tabela global (§6.2); vazio na v1
+[sandbox]          # extra_ro[], extra_rw[], env[]
+[locks]            # merge_lock_legacy[]
+[notify]           # project_label, telegram_thread_id (opcional)
+[commit]           # lang, trailer_template ("Co-Authored-By: {model} <noreply@…>")
+```
+
+### 4.3 Os 4 adaptadores
+
+Rascunhos completos no `r3.md` §5 (Achei, DiarioApp, TemplateApp, ConciliaCartão), a converter para
+este schema na fase S2. Resumo:
+
+| | Achei | DiarioApp | TemplateApp | ConciliaCartão |
+|---|---|---|---|---|
+| Parser | `stories_md` | `backlog_dir` | `backlog_dir` | `cc_plan` |
+| `on_done` | `markdown_before_pr` | `frontmatter_before_pr` | `frontmatter_before_pr` | `post_merge_docs_branch` |
+| Risco | marcas `[Opus]`/`[fundação]` + pré-voo | pré-voo | pré-voo | pré-voo (sem risco de unidade hoje) |
+| Verificação | `make gen`/`build`/`test TEST_ONLY`/`test-shards`; Android `android-test`/`parity`/`test-all` | `check-docs.mjs` + `xcodegen`/`xcodebuild` quando toca `ios/` | só `check-docs.mjs` | `check_docs.py`; Maven/npm/fronteiras quando `code`; `verify-bootstrap.sh` |
+| Entrega | `standard` (iOS) + `android_candidate` | `standard`, CI `docs.yml` | `standard`, CI `docs.yml` | `standard` com merge por label `verde`, CI por reconciliação |
+| Estado | `external` | `external` | `external` | `git-common-dir` |
+
+## 5. Testes inteligentes
+
+O Achei já faz isso por texto (R1 §6): implementador roda build + teste focado e nunca a suíte;
+suíte completa só pelo orquestrador; Android roda `test-all` uma vez por SHA candidato; 2ª rodada
+dispensada quando só minor/nit aceitos e o diff de correção é estreito; `sync-main` no-op não gera
+commit; prova ligada ao SHA impede rodar a suíte duas vezes. O Skipper transforma isso em regra de
+motor:
+
+| Momento | Quem | O que roda |
+|---|---|---|
+| Implementação e correção | implementador | `verify.build` + `verify.focused` dos testes selecionados |
+| Revisão | revisor | nada, ou focado, pela capacidade do harness (§3.3) |
+| Cada SHA intermediário | orquestrador | `verify.focused` do diff (+ `gate.checks` de `stage = each_sha`) |
+| SHA candidato (uma vez) | orquestrador | `verify.full` / `gate.checks` de candidato, **só** se o diff tocar `full_when` |
+| Diff classificado `docs` | orquestrador | só `verify.docs_checks`; nenhum teste de código |
+
+Seleção (`tests_select.py`): `verify.map` associa globs a alvos de teste; a sintaxe vem de
+`verify.focused` (`{tests}`). Arquivo tocado sem mapa cai no default conservador declarado (teste do
+módulo; ou a suíte, se o repo não tiver focado), nunca em "nenhum teste". Toda prova de suíte é
+vinculada ao SHA e ao digest do log.
+
+## 6. Harnesses e perfis de agentes
+
+### 6.1 Níveis: normal e complexo
+
+`complexo = risco alto ∪ [Opus] ∪ fundação Android`, por unidade. Sinais: parser (marcas do repo),
+pré-voo (orquestrador propõe, autor confirma) ou override do autor; `alto` (`ef`) e `opus` (Achei)
+são lidos como alias de `complexo`. Complexo usa o implementador, revisor e árbitro do nível
+complexo; o fallback do implementador só existe no normal; o árbitro verifica critérios só no
+complexo. Havendo unidade complexa na fila, o **orquestrador** do run inteiro é o do nível complexo.
+
+A família `ef` já opera assim (alto sobe implementador **e** revisor); a assimetria do Achei iOS
+("alto sem [Opus] sobe só o revisor") deixa de existir — decisão D1.
+
+### 6.2 Tabela global (`profiles/agents.toml`)
+
+Fusão: onde "alto" e "[Opus]" já coincidiam, nada muda; onde divergiam (quase sempre o
+implementador), o complexo herda a coluna `[Opus]`. Revisor e árbitro nunca são da família do
+implementador da unidade.
+
+| Orquestrador | Papel | Normal | Complexo |
+|---|---|---|---|
+| **Claude Code** | Orquestrador | Opus 5.5 `medium` | Opus 5.5 `medium` |
+| | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | Opus 5.5 `xhigh` |
+| | Revisor | Sonnet 5.5 `high` | GPT-6.1 Sol `xhigh` (Codex) |
+| | Árbitro | Opus 5.5 `high` | Opus 5.5 `high` |
+| | Fallback do implementador | Sonnet 5.5 `high` (pré-autorizado) | — |
+| **Codex** | Orquestrador | GPT-6 Luna `high` | GPT-6.2 Sol `medium` |
+| | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GLM-5.3 `high` (OpenCode) |
+| | Revisor | GLM-5.3 Flash `max` (OpenCode) | GPT-6.2 Sol `high` |
+| | Árbitro | GPT-6.2 Sol `medium` | GPT-6.2 Sol `high` |
+| **OpenCode** | Orquestrador | DeepSeek V4.1 Flash `high` | DeepSeek V4.1 Flash `max` |
+| | Implementador | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
+| | Revisor | GLM-5.3 Flash `max` | DeepSeek V4.1 Flash `high` |
+| | Árbitro | Sonnet 5.5 `high` (runner Claude) | Opus 5.5 `high` (runner Claude) |
+| | Fallback do implementador | GLM-5.3 Flash `max` (provider `opencode`) | — (`waiting_user`) |
+| **DSH** | Orquestrador | DeepSeek V4.1 Flash `max` | DeepSeek V4.1 Flash `max` |
+| | Implementador | Muse Ember 1.1 `max` | GPT-6.2 Sol `medium` (Codex) |
+| | Revisor | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
+| | Árbitro | GPT-6.2 Sol `high` (Codex) | GLM-5.3 `high` |
+| **Muse** (novo) | Orquestrador | Muse Ember 1.1 `high` | Muse Ember 1.1 `max` |
+| | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
+| | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |
+| | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
+
+Override por repo: `[agents.<harness>.<nível>.<papel>] model/effort/runner` no `.skipper.toml`,
+validado no `init`; modelo indisponível nunca é trocado em silêncio. Na v1 nenhum repo sobrescreve.
+Runs antigos continuam lendo o perfil gravado no próprio estado.
+
+### 6.3 Muse como orquestrador (novo)
+
+Hoje o Muse é só runner. A CLI não tem cron/heartbeat/hook; a **sessão** tem `cron_create`,
+`monitor` e bash em segundo plano que acorda a sessão (R4 §2), análogos ao Claude Code. Faltam no
+código: `harness: muse` no estado, `arm`/`claim` com o cron da sessão, leitor de cota
+`muse usage --json`, ramo de métricas do orquestrador e conferência do perfil efetivo. Tudo nasce
+**atrás de probes** (cota logada, continuação por `exec --session-id`, wake por `session-message`,
+hook de fim de turno). Probe que falhar vira degradação documentada (sentinela + aviso), nunca
+suposição. O catálogo de modelos do Muse também precisa de probe antes de fixar a linha da tabela.
+
+## 7. Retomada, espera e cota
+
+### 7.1 Retomada sem gastar tokens
+
+Por harness, como hoje: cron na sessão a cada 30 min fora de `:00/:30`, só com sessão ociosa
+(Claude Code); heartbeat da conversa + hook `Stop` síncrono (Codex); watchdog externo sem modelo
+(OpenCode, com o contrato de claim do `cc_recover`); heartbeat do Paseo (DSH); cron da sessão (Muse).
+O `claim` decide sob trava (`stop`/`skip`/`continue`, cooldown de 5 min, heartbeat recente < 2 min) e
+3 tentativas sem heartbeat viram `waiting_user`. A sentinela externa só observa e notifica.
+
+### 7.2 Fim de subagente acorda na hora
+
+Espera por evento em todo harness: subagente nativo notifica sozinho; processo externo é aguardado
+por `wait.py` (segundo plano no Claude Code e no Muse; primeiro plano no Codex/OpenCode/DSH) ou pelo
+`notifyOnFinish` do Paseo, o que chegar primeiro. O periódico de 30 min é só rede de segurança.
+
+### 7.3 Pausa por cota (todos os providers)
+
+Contrato intacto: pausa acima de 90%, retomada abaixo; leitura ausente = continuar com aviso (nunca
+0%, nunca neutraliza outra fonte bloqueada); amostra vale 300 s; saídas `0/10/20`; pausa não consome
+tentativas. Leitores: Claude (`get_usage` / status line), Codex (`app-server
+account/rateLimits/read`), OpenCode Go (`/api/experimental/usage/limits`, que deu 404 no OpenCode
+2.0.19 e segue com aviso), Paseo (`paseo usage`). Dormir sem turnos: `quota sleep` em segundo plano
+(Claude Code), hook `Stop` (Codex), watchdog (OpenCode).
+
+Lacunas que o R4 achou e a v1 corrige:
+
+1. **DSH** não pausa o periódico: cada heartbeat durante a cota é um turno. Correção: pausar o
+   heartbeat do Paseo, `quota sleep` em segundo plano e acordar a conversa ao liberar.
+2. A fonte `muse` não é inferida para o implementador do DSH (o perfil usa `provider`/`runtime`, não
+   `runner`) e `muse` não está em `PROVIDERS`. Correção: inferir pelas duas chaves e ligar o leitor
+   `muse usage --json` (atrás de probe).
+3. **Codex:** cadência da pausa descrita como 5 min na referência e 15/30/60 min no guard. Fica a do
+   guard, que é a que roda.
+4. O hook `Stop` do Codex casa a frase literal "Aguardando a renovação da cota do Achei.": vira
+   "Aguardando a renovação da cota do Skipper (<projeto>)." com o mesmo casamento exato.
+
+## 8. Métricas, logs e notificações
+
+### 8.1 Métricas
+
+Iguais às do Achei: tokens `input/output/cache_read/cache_write` (+ `reasoning`), turnos, janela,
+rodadas, achados por severidade, PR, avisos; por unidade e por papel; ausência = `null`, nunca zero
+nem estimativa. Fontes: Claude (transcrições), OpenCode (`step_finish`), Codex (`token_count` do
+rollout), Muse (`session.jsonl`), DSH (`session.v4.jsonl.zstd`). Acrescenta o ramo de orquestrador
+Muse, corrige a classificação de UUID (hoje todo UUID é tratado como Codex) e troca o regex fixo de
+`BUG-` pelos padrões de ID do parser.
+
+### 8.2 Logs
+
+`RUN_LOG.md`, `CONTEXTO.md`, `sentinel.log`, `watchdog.log`, `notify.log`, `quota-samples/` —
+mesmos formatos, mais o ledger de notificações (§3.7).
+
+### 8.3 Telegram multi-projeto
+
+Mesmo bot e mesmo chat. Prefixo `[<Projeto> · skipper] <tag>`, com o projeto vindo de `--project`
+ou do `state.json` do run (sem mudar os chamadores). Config compartilhada em
+`~/.config/secretaria/skipper-notify.json`, com fallback para a do Achei; `message_thread_id`
+opcional por projeto (tópicos do Telegram), sem obrigar. Watchdog, sentinela e hook de cota usam o
+mesmo prefixo; `--dry-run` mostra projeto/prefixo/tópico resolvidos. Corrige o
+`ACHEI_TELEGRAM_TOKEN_FILE`, hoje documentado e não lido. Reminders continuam onde o harness tiver o
+MCP.
+
+## 9. Doctor
+
+`skipper doctor` roda num repo (`--repo <abs>`) e faz três coisas:
+
+1. **Scaffold** (`--init`): detecta stack (Makefile, `package.json`, `pyproject`, XcodeGen, Gradle,
+   Maven), formato de fila (`STORIES.md`, `docs/product/backlog/`, `docs/execution/`), docs canônicos,
+   CI e travas; grava um `.skipper.toml` proposto com `# CONFIRMAR` onde não teve certeza.
+2. **Validação do adaptador:** schema, caminhos, o parser resolve a fila de `origin/main`, comandos
+   existem, guardrails não vazios, `verify.map` cobre os diretórios de código, golden test do prompt.
+3. **Ambiente:** symlinks da skill em cada harness, CLIs (`gh` autenticado, `opencode`, `codex`,
+   `muse`, `paseo`), hook `Stop` do Codex habilitado, Telegram (`notify.sh test`), leitores de cota por
+   provider, probes de sandbox e de modelo.
+
+Saída: checklist com o comando de correção de cada item, sempre com caminho absoluto.
+
+### 9.2 Instalação
+
+`install.sh` cria os symlinks (`~/.agents/skills/skipper`, `~/.claude/skills/skipper`,
+`~/.codex/skills/skipper`, OpenCode, Muse e DSH — os dois últimos confirmados por probe) e as
+definições globais de agente (`~/.claude/agents/skipper-*.md`, agentes do OpenCode).
+
+## 10. Convivência com as skills atuais
+
+- Nenhum arquivo das skills atuais é alterado. Nomes novos (`skipper`, `skipper-implementador`…)
+  não colidem com `ac-*`, `executar-fase`, `cc-*`.
+- Estado separado, recusa de run simultâneo com a skill legada e travas legadas compartilhadas (§3.6).
+- O único arquivo novo em cada repo é o `.skipper.toml`, entregue num PR do próprio repo, seguindo o
+  fluxo de git dele.
+- A remoção das skills antigas é a fase S10, por repo, só depois da validação e com ordem do autor.
+
+## 11. Fases de implementação
+
+| Fase | Entrega | Verificação |
+|---|---|---|
+| S0 | Repo, este desenho, `MIGRATION.md` | aprovação do autor |
+| S1 | Motor portado do Achei (renomeação, `config.py`, estado `error`); testes do Achei portados | suíte verde |
+| S2 | Contrato de fila + `stories_md`, `backlog_dir`, `cc_plan`; 4 adaptadores | fixtures reais dos 4 repos em `origin/main` |
+| S3 | Handoffs parametrizados, agentes globais, preâmbulo comum | golden tests do Achei |
+| S4 | Perfis de 2 níveis, tabela global, override | testes de seleção por harness |
+| S5 | Perfis de entrega `standard` (+ label/reconciliação) e `android_candidate`; estratégias `on_done`; orçamento de revisão | testes do `ac_delivery` portados |
+| S6 | Harnesses Claude, Codex, OpenCode, DSH; lacunas de cota; Telegram multi-projeto; notificações por estado | probes + testes |
+| S7 | Muse como orquestrador | probes da §6.3 |
+| S8 | Doctor + `install.sh` | doctor verde nos 4 repos |
+| S9 | Validação real: TemplateApp → DiarioApp → ConciliaCartão → Achei iOS → Achei Android | um run real por repo |
+| S10 | Remoção das skills antigas, por repo | ordem do autor |
+
+Execução: esta sessão orquestra; cada fase tem briefing de 9 campos, implementação delegada a
+DeepSeek V4.1 Flash `max` (OpenCode) ou Muse Ember 1.1 `max` em worktree deste repo, revisão por
+modelo de família diferente da do implementador, triagem e merge por PR.
+
+## 12. Repositório
+
+Público em `github.com/fagionato/skipper`, conta gratuita (sem depender de recurso pago). Merge
+sempre por PR com merge commit (nunca squash/rebase) e `--match-head-commit`. Só o autor tem escrita;
+os agentes usam a conta dele. Nada de segredo no repo: tokens e configs ficam em
+`~/.config/secretaria/`. Como o repo é público, nenhum nome de cliente, caminho de dado real ou
+conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, no formato real.
+
+## 13. Decisões pendentes do autor
+
+- **D1** — Nível complexo sobe implementador **e** revisor (como `ef` já faz). Custo: unidades "alto
+  sem [Opus]" passam a usar o implementador forte (Claude Code: Opus `xhigh` em vez de DeepSeek; Codex
+  e OpenCode: GLM-5.3 em vez de DeepSeek).
+- **D2** — Perfil leve do Claude Code (orquestrador Sonnet para filas de bugs): some, ou fica como
+  opção de orquestrador ortogonal aos dois níveis?
+- **D3** — Claude Code na nuvem (snapshot/restore do estado em branch, hoje só no `cc`): entra na
+  v1 como opção ou fica para depois?
+- **D4** — Notificações: adotar a versão do `cc` (disparadas pela transição de estado, com ledger)
+  para todos os repos, substituindo os ganchos manuais do Achei?
