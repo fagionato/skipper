@@ -11,12 +11,23 @@ claro quando o arquivo não existe.
 Chaves desta fase:
   [project] id, name, main_branch="main"
   [paths]   state_root, worktree_root, legacy_state_roots=[]
-O default de `state_root` é `~/Library/Developer/skipper/runs/<project.id>`.
+  [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600,
+            bootstrap_timeout_s=900, qa_build_timeout_s=3600
+  [hygiene] ignore_generated=[]
+  [gate]    pr_checks=[]
+  [locks]   merge="skipper-merge.lock", merge_legacy=[], resources={}
+  [sandbox] extra_ro=[], extra_rw=[], env=[]
+  [delivery.android] each_sha=[], candidate=[], candidate_timeout_s=10800,
+                     integration=[], device="", device_lock_script="",
+                     brief_max_tokens=25000
+O default de `state_root` é `~/Library/Developer/skipper/runs/<project.id>`. Seções ausentes
+ganham defaults neutros (recurso desligado); os comandos de produto vêm do adaptador.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -29,6 +40,48 @@ CONFIG_FILENAME = ".skipper.toml"
 DEFAULT_STATE_ROOT_PARTS = ("Library", "Developer", "skipper", "runs")
 DEFAULT_WORKTREE_ROOT = "{repo_parent}/{repo}-worktrees/{run_id}"
 DEFAULT_LEGACY_STATE_ROOTS: list[str] = []
+DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S = 600
+DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S = 900
+DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S = 3600
+DEFAULT_LOCKS_MERGE = "skipper-merge.lock"
+DEFAULT_ANDROID_CANDIDATE_TIMEOUT_S = 10800
+DEFAULT_ANDROID_BRIEF_MAX_TOKENS = 25000
+
+_DEFAULT_SECTIONS = {
+    "verify": {
+        "bootstrap": [],
+        "build": "",
+        "focused": "",
+        "full": "",
+        "long_cmd_timeout_s": DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S,
+        "bootstrap_timeout_s": DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S,
+        "qa_build_timeout_s": DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S,
+    },
+    "hygiene": {"ignore_generated": []},
+    "gate": {"pr_checks": []},
+    "locks": {
+        "merge": DEFAULT_LOCKS_MERGE,
+        "merge_legacy": [],
+        "resources": {},
+    },
+    "sandbox": {"extra_ro": [], "extra_rw": [], "env": []},
+    "delivery": {
+        "android": {
+            "each_sha": [],
+            "candidate": [],
+            "candidate_timeout_s": DEFAULT_ANDROID_CANDIDATE_TIMEOUT_S,
+            "integration": [],
+            "device": "",
+            "device_lock_script": "",
+            "brief_max_tokens": DEFAULT_ANDROID_BRIEF_MAX_TOKENS,
+        }
+    },
+}
+
+
+def default_sections() -> dict:
+    """Seções operacionais com defaults neutros (sem adaptador ou para testes isolados)."""
+    return copy.deepcopy(_DEFAULT_SECTIONS)
 
 
 class ConfigError(Exception):
@@ -105,6 +158,196 @@ def _validate_project_id(project_id: str, path: Path) -> str:
     return project_id
 
 
+def _table(raw, name: str, path: Path) -> dict:
+    value = raw.get(name, {})
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"[{name}] deve ser uma tabela em {path}")
+    return value
+
+
+def _string_list(value, dotted: str, path: Path) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(f"{dotted} deve ser uma lista de textos em {path}")
+    cleaned = []
+    for item in value:
+        text = item.strip()
+        if not text:
+            raise ConfigError(f"{dotted} não pode conter texto vazio em {path}")
+        cleaned.append(text)
+    return cleaned
+
+
+def _optional_string(value, dotted: str, path: Path) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{dotted} deve ser texto em {path}")
+    return value.strip()
+
+
+def _positive_int(value, dotted: str, path: Path, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigError(f"{dotted} deve ser inteiro positivo em {path}")
+    return value
+
+
+def _simple_lock_name(value, dotted: str, path: Path) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{dotted} deve ser texto em {path}")
+    text = value.strip()
+    if not text:
+        raise ConfigError(f"{dotted} não pode ser vazio em {path}")
+    if (
+        text in (".", "..")
+        or ".." in text
+        or "/" in text
+        or "\\" in text
+        or Path(text).is_absolute()
+    ):
+        raise ConfigError(
+            f"{dotted} deve ser nome simples de trava, sem caminho, .. ou separador em {path}: {text!r}"
+        )
+    return text
+
+
+def _string_map(value, dotted: str, path: Path) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{dotted} deve ser uma tabela em {path}")
+    result = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ConfigError(f"{dotted} tem chave inválida em {path}")
+        _simple_lock_name(key, f"{dotted} (chave)", path)
+        if not isinstance(item, str):
+            raise ConfigError(f"{dotted}.{key} deve ser texto em {path}")
+        result[key] = _simple_lock_name(item, f"{dotted}.{key}", path)
+    return result
+
+
+def _normalize_sections(raw: dict, path: Path) -> dict:
+    verify_raw = _table(raw, "verify", path)
+    verify = dict(verify_raw)
+    verify.update(
+        bootstrap=_string_list(verify_raw.get("bootstrap"), "verify.bootstrap", path),
+        build=_optional_string(verify_raw.get("build"), "verify.build", path),
+        focused=_optional_string(verify_raw.get("focused"), "verify.focused", path),
+        full=_optional_string(verify_raw.get("full"), "verify.full", path),
+        long_cmd_timeout_s=_positive_int(
+            verify_raw.get("long_cmd_timeout_s"),
+            "verify.long_cmd_timeout_s",
+            path,
+            DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S,
+        ),
+        bootstrap_timeout_s=_positive_int(
+            verify_raw.get("bootstrap_timeout_s"),
+            "verify.bootstrap_timeout_s",
+            path,
+            DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S,
+        ),
+        qa_build_timeout_s=_positive_int(
+            verify_raw.get("qa_build_timeout_s"),
+            "verify.qa_build_timeout_s",
+            path,
+            DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S,
+        ),
+    )
+
+    hygiene_raw = _table(raw, "hygiene", path)
+    hygiene = dict(hygiene_raw)
+    hygiene["ignore_generated"] = _string_list(
+        hygiene_raw.get("ignore_generated"), "hygiene.ignore_generated", path
+    )
+
+    gate_raw = _table(raw, "gate", path)
+    gate = dict(gate_raw)
+    gate["pr_checks"] = _string_list(gate_raw.get("pr_checks"), "gate.pr_checks", path)
+
+    locks_raw = _table(raw, "locks", path)
+    locks = dict(locks_raw)
+    merge = locks_raw.get("merge", DEFAULT_LOCKS_MERGE)
+    if merge is None:
+        raise ConfigError(f"locks.merge não pode ser vazio em {path}")
+    locks["merge"] = _simple_lock_name(merge, "locks.merge", path)
+    locks["merge_legacy"] = [
+        _simple_lock_name(item, "locks.merge_legacy", path)
+        for item in _string_list(
+            locks_raw.get("merge_legacy"), "locks.merge_legacy", path
+        )
+    ]
+    locks["resources"] = _string_map(
+        locks_raw.get("resources"), "locks.resources", path
+    )
+
+    sandbox_raw = _table(raw, "sandbox", path)
+    sandbox = dict(sandbox_raw)
+    sandbox.update(
+        extra_ro=_string_list(sandbox_raw.get("extra_ro"), "sandbox.extra_ro", path),
+        extra_rw=_string_list(sandbox_raw.get("extra_rw"), "sandbox.extra_rw", path),
+        env=_string_list(sandbox_raw.get("env"), "sandbox.env", path),
+    )
+    for name in sandbox["env"]:
+        if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", name):
+            raise ConfigError(f"sandbox.env tem nome inválido: {name!r} em {path}")
+
+    delivery_raw = _table(raw, "delivery", path)
+    android_raw = delivery_raw.get("android", {})
+    if android_raw is None:
+        android_raw = {}
+    if not isinstance(android_raw, dict):
+        raise ConfigError(f"[delivery.android] deve ser uma tabela em {path}")
+    android = dict(android_raw)
+    android.update(
+        each_sha=_string_list(
+            android_raw.get("each_sha"), "delivery.android.each_sha", path
+        ),
+        candidate=_string_list(
+            android_raw.get("candidate"), "delivery.android.candidate", path
+        ),
+        candidate_timeout_s=_positive_int(
+            android_raw.get("candidate_timeout_s"),
+            "delivery.android.candidate_timeout_s",
+            path,
+            DEFAULT_ANDROID_CANDIDATE_TIMEOUT_S,
+        ),
+        integration=_string_list(
+            android_raw.get("integration"), "delivery.android.integration", path
+        ),
+        device=_optional_string(
+            android_raw.get("device"), "delivery.android.device", path
+        ),
+        device_lock_script=_optional_string(
+            android_raw.get("device_lock_script"),
+            "delivery.android.device_lock_script",
+            path,
+        ),
+        brief_max_tokens=_positive_int(
+            android_raw.get("brief_max_tokens"),
+            "delivery.android.brief_max_tokens",
+            path,
+            DEFAULT_ANDROID_BRIEF_MAX_TOKENS,
+        ),
+    )
+    delivery = dict(delivery_raw)
+    delivery["android"] = android
+
+    return {
+        "verify": verify,
+        "hygiene": hygiene,
+        "gate": gate,
+        "locks": locks,
+        "sandbox": sandbox,
+        "delivery": delivery,
+    }
+
+
 def load_config(repo=None, home=None) -> dict:
     """Lê o adaptador e devolve um dict com os defaults desta fase."""
     path = find_config(repo)
@@ -167,6 +410,7 @@ def load_config(repo=None, home=None) -> dict:
     result = dict(raw)
     result["project"] = project
     result["paths"] = paths
+    result.update(_normalize_sections(raw, path))
     return result
 
 

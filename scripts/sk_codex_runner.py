@@ -74,7 +74,7 @@ Limites:
 - Não publique, não abra PR nem faça merge: nada de `git push`, `pull`, `fetch`, `rebase`, `switch`,
   `worktree`, `stash`, `clean`, `reset --hard`, `gh`, `curl` ou `wget`. Não reescreva histórico. Não
   marque critérios em `STORIES.md`, não edite `SPEC.md` nem toque no checkout principal.
-- Rode `make build` e `make test TEST_ONLY=...` em primeiro plano; não rode a suíte completa.
+- {verify_instruction}
 - Não faça perguntas: se faltar algo indispensável, preserve o que é seguro, pare e reporte.
 - Commits em PT-BR, curtos, com o trailer `Co-Authored-By: Codex {model} <noreply@openai.com>`.
 
@@ -152,13 +152,20 @@ class Context:
         self.scratch = self.profile = None
         if not write and (rw or ro or extra_env):
             raise Usage("--allow-rw, --allow-ro e --env são só do implementador")
-        for name in extra_env:
+        self.config = oc.adapter_config(self.worktree)
+        combined_env = list(dict.fromkeys(
+            [*extra_env, *self.config["sandbox"].get("env", [])]
+        ))
+        for name in combined_env:
             if not oc.ENV_NAME.fullmatch(name) or oc.SECRET_NAME.search(name):
                 raise Usage(f"variável de ambiente recusada: {name}")
-        self.env = {key: os.environ[key] for key in (*SAFE_ENV, *extra_env) if key in os.environ}
+        self.env = {key: os.environ[key] for key in (*SAFE_ENV, *combined_env) if key in os.environ}
         self.env["PWD"] = str(self.worktree)
         if write:
-            self.confine(rw, ro, extra_env)
+            active_env = [
+                name for name in combined_env if name in extra_env or name in os.environ
+            ]
+            self.confine(rw, ro, active_env)
 
     def confine(self, rw, ro, extra_env):
         if sys.platform != "darwin" or not shutil.which("sandbox-exec"):
@@ -171,7 +178,7 @@ class Context:
                    if p.exists()]
         profile = oc.sandbox_profile(
             self.worktree, common, rw, [*ro, *project], agent_dirs=[codex_home],
-            state_root=self.state_root,
+            state_root=self.state_root, config=self.config,
         )
         protected = [f"(literal {oc.sbpl(codex_home / name)})" for name in PROTECTED_FILES]
         protected += [f"(subpath {oc.sbpl(codex_home / name)})" for name in PROTECTED_DIRS]
@@ -490,6 +497,18 @@ def make_context(args):
                    args.env, state_root=state_root)
 
 
+def verify_instruction(config):
+    verify = config["verify"]
+    parts = []
+    if verify.get("build"):
+        parts.append(f"`{verify['build']}`")
+    if verify.get("focused"):
+        parts.append(f"`{verify['focused'].replace('{tests}', '...')}`")
+    if not parts:
+        return "Não há comandos de build/teste declarados em `[verify]` do `.skipper.toml`; não invente comandos e reporte o que precisar."
+    return "Rode " + " e ".join(parts) + " em primeiro plano; não rode a suíte completa."
+
+
 def project_label(run, worktree=None):
     """Nome do projeto do run (state.project) ou do adaptador; fallback neutro."""
     if run:
@@ -590,7 +609,11 @@ def cmd_run(args):
         ticket = oc.final_review_ticket(args)
         prompt = oc.final_prompt(ticket, prompt)
         if implementer:
-            prompt = PREAMBLE.format(model=model, project=project_label(args.run, ctx.worktree)) + prompt
+            prompt = PREAMBLE.format(
+                model=model,
+                project=project_label(args.run, ctx.worktree),
+                verify_instruction=verify_instruction(ctx.config),
+            ) + prompt
         result = execute(
             ctx, model, effort, prompt, oc.out_dir_for(args), label,
             args.run, args.unit, int(args.timeout_minutes * 60), int(args.idle_minutes * 60),

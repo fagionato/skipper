@@ -61,17 +61,6 @@ SAFE_ENV = (
     "TERM",
     "DEVELOPER_DIR",
 )
-XCODE_DIRS = (
-    "Library/Developer/Xcode",
-    "Library/Developer/CoreSimulator",
-    "Library/Developer/XCTestDevices",
-    "Library/Caches/com.apple.dt.xcodebuild",
-    "Library/Caches/com.apple.dt.Xcode",
-    "Library/Caches/org.swift.swiftpm",
-    "Library/org.swift.swiftpm",
-    "Library/Logs/CoreSimulator",
-)
-SIM_LOCK = "Library/Developer/Achei-sim.lock"
 # Arquivos da máquina do run: nunca legíveis/graváveis pelo agente, nem dentro de uma subpasta liberada.
 STATE_MACHINE_FILES = ("state.json", "RUN_LOG.md", "CONTEXTO.md")
 XCCONFIG = "OTHER_SWIFT_FLAGS = $(inherited) -disable-sandbox\n"
@@ -79,47 +68,85 @@ PROBE_PROMPT = "Responda apenas com a palavra OK. Não use ferramentas."
 FINAL_TEXT_LIMIT = 60000
 REPORT_HEADING = re.compile(r"^##\s+Relat[óo]rio final\s*$", re.IGNORECASE | re.MULTILINE)
 
+def canonical_checkout(worktree, common_dir=None):
+    """Checkout canônico do repositório: diretório pai do git-common-dir."""
+    common = common_dir
+    if common is None:
+        common = git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common).resolve().parent
+
+
+def adapter_config(worktree, common_dir=None):
+    """Adaptador do checkout canônico; ausente vale os defaults neutros, inválido é Usage."""
+    try:
+        config = sk_config.try_load(canonical_checkout(worktree, common_dir=common_dir))
+    except sk_config.ConfigError as exc:
+        raise Usage(str(exc)) from exc
+    return config if config is not None else sk_config.default_sections()
+
+
 # Cada item: (ação, recurso, efeito esperado). A última regra que casa vence, como no OpenCode.
-POLICY = (
-    ("read", "Achei/Engine/RoundManager.swift", "allow"),
-    ("glob", "**/*.swift", "allow"),
-    ("grep", "TODO", "allow"),
-    ("edit", "Achei/Engine/RoundManager.swift", "allow"),
-    ("shell", "make gen", "allow"),
-    ("shell", "make build", "allow"),
-    ("shell", 'make test TEST_ONLY="AcheiTests/RoundManagerTests"', "allow"),
-    ("shell", "git commit -m teste", "allow"),
-    ("read", "Scripts/.env.example", "allow"),
-    ("read", "Scripts/.env", "deny"),
-    ("read", "Scripts/.env.local", "deny"),
-    ("edit", ".opencode/agents/ac-implementador.md", "deny"),
-    ("external_directory", "/Users/dev/outro/*", "deny"),
-    ("shell", "git push origin HEAD", "deny"),
-    ("shell", "git stash", "deny"),
-    ("shell", "gh pr create", "deny"),
-    ("shell", "curl https://example.invalid", "deny"),
-    ("webfetch", "https://example.invalid", "deny"),
-    ("websearch", "consulta", "deny"),
-    ("subagent", "general", "deny"),
-    ("question", "*", "deny"),
-    ("tavily_search", "*", "deny"),
-    ("gmail_send_email", "*", "deny"),
-    ("playwright_browser_click", "*", "deny"),
-    ("contaazul_criarVenda", "*", "deny"),
-)
-REVIEW_POLICY = tuple(
-    (action, resource, "deny" if action in ("edit",) or
-     (action == "shell" and expected == "allow") else expected)
-    for action, resource, expected in POLICY
-) + (
-    ("shell", "git diff origin/main...HEAD", "allow"),
-    ("shell", "git status --short", "allow"),
-    ("shell", "git log --oneline origin/main..HEAD", "allow"),
-    ("shell", "git show HEAD:Achei/App/RootView.swift", "allow"),
-    ("shell", "git rev-parse HEAD", "allow"),
-    ("shell", "python3 -c 'print(1)'", "deny"),
-    ("shell", "rm -f Achei/App/RootView.swift", "deny"),
-)
+def policy_for(config=None):
+    verify = (config if config is not None else sk_config.default_sections())["verify"]
+    rules = [
+        ("read", "App/Core/Example.swift", "allow"),
+        ("glob", "**/*.swift", "allow"),
+        ("grep", "TODO", "allow"),
+        ("edit", "App/Core/Example.swift", "allow"),
+    ]
+    for spec in verify.get("bootstrap") or []:
+        rules.append(("shell", spec, "allow"))
+    if verify.get("build"):
+        rules.append(("shell", verify["build"], "allow"))
+    if verify.get("focused"):
+        rules.append(
+            (
+                "shell",
+                verify["focused"].replace("{tests}", "AppTests/ExampleTests"),
+                "allow",
+            )
+        )
+    rules += [
+        ("shell", "git commit -m teste", "allow"),
+        ("read", "Scripts/.env.example", "allow"),
+        ("read", "Scripts/.env", "deny"),
+        ("read", "Scripts/.env.local", "deny"),
+        ("edit", ".opencode/agents/ac-implementador.md", "deny"),
+        ("external_directory", "/Users/dev/outro/*", "deny"),
+        ("shell", "git push origin HEAD", "deny"),
+        ("shell", "git stash", "deny"),
+        ("shell", "gh pr create", "deny"),
+        ("shell", "curl https://example.invalid", "deny"),
+        ("webfetch", "https://example.invalid", "deny"),
+        ("websearch", "consulta", "deny"),
+        ("subagent", "general", "deny"),
+        ("question", "*", "deny"),
+        ("tavily_search", "*", "deny"),
+        ("gmail_send_email", "*", "deny"),
+        ("playwright_browser_click", "*", "deny"),
+        ("contaazul_criarVenda", "*", "deny"),
+    ]
+    return tuple(rules)
+
+
+def review_policy_for(policy):
+    return tuple(
+        (action, resource, "deny" if action in ("edit",) or
+         (action == "shell" and expected == "allow") else expected)
+        for action, resource, expected in policy
+    ) + (
+        ("shell", "git diff origin/main...HEAD", "allow"),
+        ("shell", "git status --short", "allow"),
+        ("shell", "git log --oneline origin/main..HEAD", "allow"),
+        ("shell", "git show HEAD:App/Core/Example.swift", "allow"),
+        ("shell", "git rev-parse HEAD", "allow"),
+        ("shell", "python3 -c 'print(1)'", "deny"),
+        ("shell", "rm -f App/Core/Example.swift", "deny"),
+    )
+
+
+POLICY = policy_for()
+REVIEW_POLICY = review_policy_for(POLICY)
 RULE = re.compile(
     r'^\s*-\s*\{action:\s*(?P<action>"[^"]*"|[^,\s]+),\s*resource:\s*(?P<resource>"[^"]*"|[^,\s]+),'
     r"\s*effect:\s*(?P<effect>allow|deny|ask)\s*\}\s*$"
@@ -181,22 +208,27 @@ def decide(rules, action, resource="*"):
     return result
 
 
-def policy_failures(rules, agent=AGENT):
+def policy_failures(rules, agent=AGENT, config=None):
+    policy = policy_for(config)
+    expected_rules = review_policy_for(policy) if agent in READ_ONLY_AGENTS else policy
     return [
         f"{action} {resource}: esperado {expected}, obtido {decide(rules, action, resource)}"
-        for action, resource, expected in (REVIEW_POLICY if agent in READ_ONLY_AGENTS else POLICY)
+        for action, resource, expected in expected_rules
         if decide(rules, action, resource) != expected
     ]
 
 
-def agent_file_check(worktree, agent=AGENT):
+def agent_file_check(worktree, agent=AGENT, config=None):
     agent_file = Path(f".opencode/agents/{agent}.md")
     path = Path(worktree) / agent_file
     if not path.is_file():
         raise Usage(
             f"worktree sem {agent_file}: integre origin/main (a definição do agente vem de lá)"
         )
-    return policy_failures(parse_agent_rules(path.read_text(encoding="utf-8")), agent)
+    rules = parse_agent_rules(path.read_text(encoding="utf-8"))
+    if config is None:
+        config = adapter_config(worktree)
+    return policy_failures(rules, agent, config=config)
 
 
 # ---------------------------------------------------------------- confinamento e ambiente
@@ -298,13 +330,109 @@ def validate_android_cache(worktree, rw, extra_env):
         raise Usage("passe somente o cache Gradle próprio com --allow-rw")
 
 
+def _config_path(raw, home):
+    text = str(raw).replace("${HOME}", str(home)).replace("$HOME", str(home))
+    text = os.path.expandvars(text)
+    text = re.sub(r"/+", "/", text)
+    if text == "~":
+        return home
+    if text.startswith("~/"):
+        return home / text[2:]
+    path = Path(text)
+    return path if path.is_absolute() else home / path
+
+
+def _path_variants(path):
+    absolute = Path(os.path.abspath(str(path)))
+    return (absolute, Path(os.path.realpath(absolute)))
+
+
+def _casefold_parts(path):
+    return tuple(nfc(nfc(part).casefold()) for part in Path(path).parts)
+
+
+def _path_parts_variants(path):
+    found = []
+    for variant in _path_variants(path):
+        parts = _casefold_parts(variant)
+        if parts not in found:
+            found.append(parts)
+    return found
+
+
+def _parts_within(inner, outer):
+    return len(inner) >= len(outer) and inner[:len(outer)] == outer
+
+
+def validate_sandbox_config_paths(config, home, state_root, common_dir):
+    home_path = Path(home).resolve()
+    common_path = Path(common_dir).resolve()
+    forbidden_roots = [
+        ("$HOME", home_path, False),
+        ("~/.ssh", home_path / ".ssh", True),
+        ("~/.gnupg", home_path / ".gnupg", True),
+        ("~/.config", home_path / ".config", True),
+        ("~/.gradle", home_path / ".gradle", True),
+        ("a raiz de estado do Skipper", Path(state_root).resolve(), True),
+        ("o git-common-dir", common_path, True),
+        ("a raiz do checkout canônico", common_path.parent, True),
+        ("/Users", Path("/Users"), False),
+    ]
+    for key in ("extra_ro", "extra_rw"):
+        dotted = f"sandbox.{key}"
+        for raw in config["sandbox"].get(key, []):
+            path_parts = _path_parts_variants(_config_path(raw, home))
+            for label, root, block_children in forbidden_roots:
+                for root_parts in _path_parts_variants(root):
+                    for candidate_parts in path_parts:
+                        if (
+                            candidate_parts == root_parts
+                            or (block_children and _parts_within(candidate_parts, root_parts))
+                            or _parts_within(root_parts, candidate_parts)
+                        ):
+                            raise Usage(
+                                f"{dotted} recusa caminho proibido ({label}): {raw!r}"
+                            )
+
+
+def configured_sandbox_paths(config, home, key):
+    paths = [_config_path(raw, home) for raw in config["sandbox"].get(key, [])]
+    return [path for path in paths if path.exists()]
+
+
+def resource_lock_paths(config, home):
+    return [
+        _config_path(raw, home)
+        for raw in config["locks"].get("resources", {}).values()
+    ]
+
+
 def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=None, read_only=False,
-                    agent_dirs=None):
+                    agent_dirs=None, config=None):
     """Perfil SBPL: nega leitura de conteúdo e escrita em $HOME, exceto o que o run precisa."""
     validate_android_cache(worktree, rw, ())
     home = Path(home or Path.home()).resolve()
     worktree = Path(worktree).resolve()
+    common = Path(common_dir).resolve()
+    if config is None:
+        config = adapter_config(worktree, common_dir=common)
+    if state_root is None:
+        try:
+            state_root = sk_state.default_root(repo=common.parent, home=home)
+        except sk_config.ConfigError as exc:
+            raise Usage(str(exc)) from exc
+    state_root = Path(state_root).expanduser().resolve()
+    validate_sandbox_config_paths(config, home, state_root, common)
     rw, ro = alias_paths(rw), alias_paths(ro)
+    configured_ro = [] if read_only else alias_paths(
+        configured_sandbox_paths(config, home, "extra_ro")
+    )
+    configured_rw = [] if read_only else alias_paths(
+        configured_sandbox_paths(config, home, "extra_rw")
+    )
+    for path in configured_ro:
+        if path not in ro:
+            ro.append(path)
     opencode_dirs = [
         home / ".local/share/opencode",
         home / ".config/opencode",
@@ -312,13 +440,10 @@ def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=No
         home / ".local/state/opencode",
         home / ".opencode",
     ]
-    # Xcode/xcodebuild, Simulador e SwiftPM; a DerivedData fica na worktree (Makefile).
-    toolchain = [home / name for name in XCODE_DIRS if (home / name).exists()]
-    common = Path(common_dir).resolve()
     # `agent_dirs` troca os diretórios do próprio agente (runner Codex): ele não vê os do OpenCode.
     read_write = [*(opencode_dirs if agent_dirs is None else map(Path, agent_dirs)), *map(Path, rw)]
     if not read_only:
-        read_write += [worktree, common, *toolchain]
+        read_write += [worktree, common, *configured_rw]
     read_paths = [
         home / ".gitconfig",
         home / ".config/git",
@@ -371,19 +496,14 @@ def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=No
             + " ".join(f"(literal {sbpl(p)})" for p in sorted(literals, key=str))
             + ")"
         )
-    # Trava global do Simulador é exclusiva do implementador, que pode rodar testes.
+    # Travas de recurso declaradas no adaptador são exclusivas do implementador, que pode rodar testes.
     if not read_only:
-        lines.append(
-            f"(allow file-read-data file-write* (literal {sbpl(home / SIM_LOCK)}))"
-        )
+        for lock_path in resource_lock_paths(config, home):
+            lines.append(
+                f"(allow file-read-data file-write* (literal {sbpl(lock_path)}))"
+            )
     # Depois das liberações (a última regra vence): o estado do run fica fora do repo, e config/hooks do
     # Git comum executariam fora do sandbox quando o orquestrador ou o autor usarem o Git.
-    if state_root is None:
-        try:
-            state_root = sk_state.default_root(repo=worktree, home=home)
-        except sk_config.ConfigError as exc:
-            raise Usage(str(exc)) from exc
-    state_root = Path(state_root).expanduser().resolve()
     rw_state = state_root_releases(rw, state_root)
     ro_state = [p for p in state_root_releases(ro, state_root) if p not in rw_state]
     lines += [
@@ -455,12 +575,13 @@ def git(worktree, *args):
 
 def resolved_state_root(worktree, run=None):
     """Raiz do estado via `sk_state.default_root`; com `--run` explícito, aceita a pasta pai sem config."""
+    canonical = canonical_checkout(worktree)
     try:
-        return sk_state.default_root(repo=worktree)
+        return sk_state.default_root(repo=canonical)
     except sk_config.ConfigError as exc:
         if run:
             try:
-                config = sk_config.try_load(worktree)
+                config = sk_config.try_load(canonical)
             except sk_config.ConfigError as invalid:
                 raise Usage(str(invalid)) from invalid
             if config is None:
@@ -481,8 +602,18 @@ class Context:
             raise Usage(
                 "opencode não encontrado no PATH (indisponível, por exemplo, na nuvem)"
             )
-        validate_android_cache(self.worktree, rw, extra_env)
-        self.env = child_env(self.worktree, extra_env)
+        common = git(
+            self.worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        self.config = adapter_config(self.worktree, common_dir=common)
+        combined_env = list(dict.fromkeys(
+            [*extra_env, *self.config["sandbox"].get("env", [])]
+        ))
+        active_env = [
+            name for name in combined_env if name in extra_env or name in os.environ
+        ]
+        validate_android_cache(self.worktree, rw, active_env)
+        self.env = child_env(self.worktree, combined_env)
         self.role = role
         self.agent = agent_for(role)
         self.sandbox = sandbox
@@ -493,19 +624,16 @@ class Context:
                 raise Usage(
                     "sem sandbox-exec: confinamento indisponível; use --no-sandbox só com autorização do responsável"
                 )
-            common = git(
-                self.worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"
-            )
             profile = sandbox_profile(
                 self.worktree, common, rw, ro, read_only=role in READ_ONLY_ROLES,
-                state_root=self.state_root,
+                state_root=self.state_root, config=self.config,
             )
             self.scratch = Path(tempfile.mkdtemp(prefix="ac-opencode-"))
             self.profile = self.scratch / "profile.sb"
             self.profile.write_text(profile, encoding="utf-8")
             self.profile.chmod(0o600)
             # O swiftc roda os plugins de macro (@State, @Observable) sob o próprio sandbox-exec, e o macOS
-            # recusa sandbox aninhado: sem isto o `make build` falha com "produced malformed response".
+            # recusa sandbox aninhado: sem isto o build falha com "produced malformed response".
             xcconfig = self.scratch / "sandbox.xcconfig"
             xcconfig.write_text(XCCONFIG, encoding="utf-8")
             self.env["XCODE_XCCONFIG_FILE"] = str(xcconfig)
@@ -1113,7 +1241,7 @@ def cmd_run(args):
         raise Usage("--review-round só é usado pelo revisor")
     approval = check_author_approval(args.correction_round if args.final_review else args.review_round, args.author_approved)
     model, variant = resolve_profile(args)
-    failures = agent_file_check(args.worktree, agent)
+    failures = agent_file_check(args.worktree, agent, config=adapter_config(args.worktree))
     if failures:
         raise Usage("política do agente fora do esperado: " + "; ".join(failures))
     branch = git(args.worktree, "branch", "--show-current")
@@ -1235,9 +1363,9 @@ def cmd_probe(args):
             if ctx.sandbox
             else "DESLIGADO por --no-sandbox (sem confinamento)",
         )
-        failures = agent_file_check(args.worktree, ctx.agent)
+        failures = agent_file_check(args.worktree, ctx.agent, config=ctx.config)
         check("agente (arquivo)", not failures, "; ".join(failures) or ctx.agent)
-        failures = policy_failures(resolved_rules(ctx), ctx.agent)
+        failures = policy_failures(resolved_rules(ctx), ctx.agent, config=ctx.config)
         check(
             "agente (permissões resolvidas)",
             not failures,

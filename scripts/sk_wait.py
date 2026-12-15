@@ -2,7 +2,7 @@
 """Espera por evento do orquestrador do Skipper (referência state-e-retomada.md § Espera por evento).
 
 Bloqueia até o primeiro dos alvos terminar — processo local (`--pid`, ex.: runner em segundo plano ou
-`make test-all`) ou agente do Paseo (`--paseo-agent`) — e devolve qual terminou. Substitui esperar o
+comando longo do adaptador) ou agente do Paseo (`--paseo-agent`) — e devolve qual terminou. Substitui esperar o
 próximo heartbeat/cron/watchdog (até 30 min ociosos por etapa); esses mecanismos ficam só como rede
 de segurança para queda da sessão.
 

@@ -62,7 +62,7 @@ class RuntimeCopyTests(unittest.TestCase):
 class InitWorktreesBaseTests(unittest.TestCase):
     def init(self, tmp, *extra):
         root = Path(tmp) / "skipper-runs"
-        canonical = Path(tmp) / "Achei"
+        canonical = Path(tmp) / "demo"
         canonical.mkdir(exist_ok=True)
         proc = sk_state_script(
             "init", "--root", root, "--run-id", "run-1",
@@ -138,7 +138,7 @@ class PlatformQueueStateTests(unittest.TestCase):
     def test_init_persists_platform_and_resume_preserves_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "skipper-runs"
-            canonical = Path(tmp) / "Achei"
+            canonical = Path(tmp) / "demo"
             canonical.mkdir()
             queue_file = Path(tmp) / "queue.json"
             queue_file.write_text(json.dumps({"us": [
@@ -200,7 +200,7 @@ class PlatformQueueStateTests(unittest.TestCase):
 
 class OldStateTests(unittest.TestCase):
     def old_state(self, tmp):
-        canonical = Path(tmp) / "Achei"
+        canonical = Path(tmp) / "demo"
         canonical.mkdir()
         run_dir = Path(tmp) / "20260101-000000-run"
         run_dir.mkdir()

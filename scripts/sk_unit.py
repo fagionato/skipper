@@ -5,7 +5,7 @@ Uso: sk_unit.py <subcomando> --run <RUN_DIR> --unit <US-NNN|BUG-NNN> [opções]
 
 Subcomandos (um por etapa do runbook-execucao.md; cada um faz TODAS as checagens da etapa e para no
 primeiro problema com um diagnóstico em JSON):
-  open        §1 (pré-existência) + §2 (worktree, make gen)
+  open        §1 (pré-existência) + §2 (worktree, bootstrap do adaptador)
   hygiene     checagens mecânicas de review (somente leitura)
   publish     §7.2 portão de identidade e publicação (push com refspec explícito)
   sync-main   §7.1 merge de origin/main na branch (nunca rebase; conflito fica com o orquestrador)
@@ -23,7 +23,7 @@ Saída: UM JSON em stdout: {"ok", "step", "unit", "done": [...], "failed": {"che
 Código de saída: 0 ok · 1 checagem do procedimento falhou (o orquestrador decide) · 2 uso/ambiente.
 O script nunca força (sem --force, sem rebase), nunca adota o que não é da unidade e nunca troca a
 branch do checkout principal por conta própria fora do `qa-prepare`/`qa-green`.
-Todos os comandos git/gh/make passam por `run()` (lista de argumentos, sem shell).
+Todos os comandos git/gh/adaptador passam por `run()` (lista de argumentos, sem shell).
 Somente biblioteca padrão.
 """
 
@@ -31,10 +31,12 @@ from __future__ import annotations
 
 import argparse
 import copy
+import fnmatch
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -43,6 +45,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+import sk_config
 import sk_state
 import sk_delivery
 import sk_merge_lock
@@ -51,8 +54,6 @@ import sk_queue_stories
 
 UNIT_RE = re.compile(r"^(US|BUG)-(\d+)$")
 TEMP_FILE_RE = re.compile(r"(\.orig|\.rej)$")
-# Teto do brief de pacote Android (MULTI_AGENT.md §3/§7); o script aplica a regra de bolso chars/4.
-BRIEF_MAX_TOKENS = 25_000
 # Mínimo de espaço livre na base de worktrees para abrir unidade Android sem risco de ENOSPC (BUG-287).
 ANDROID_MIN_FREE_BYTES = 5 * 1024**3
 # BUG-290: o `./gradlew --stop` só pede a parada e retorna; o daemon Gradle (e o daemon do compilador
@@ -63,14 +64,28 @@ GRADLE_STOP_POLL_SECONDS = 0.5
 CACHE_REMOVE_ATTEMPTS = 3
 CACHE_REMOVE_PAUSE_SECONDS = 0.5
 
-ANDROID_QA_CHECKLIST = [
-    {"item": "PR/worktree da branch Android",
-     "how": "conferir o PR e testar o build/APK gerado da worktree, sem Xcode"},
-    {"item": "Gate Android na worktree",
-     "how": "make android-test + make parity (+ make test-all quando existir)"},
-    {"item": "Device/emulador somente se a US exigir",
-     "how": "make android-device-test via Scripts/run_android.py (US-413)"},
-]
+def android_qa_checklist(config):
+    android = config["delivery"]["android"]
+    gate = list(android["integration"]) or [*android["each_sha"], *android["candidate"]]
+    gate_how = " + ".join(gate) if gate else (
+        "configure delivery.android.integration/each_sha/candidate no .skipper.toml"
+    )
+    device = android.get("device") or ""
+    lock_script = android.get("device_lock_script") or ""
+    if device and lock_script:
+        device_how = f"{device} via {lock_script}"
+    elif device:
+        device_how = device
+    elif lock_script:
+        device_how = lock_script
+    else:
+        device_how = "configure delivery.android.device no .skipper.toml"
+    return [
+        {"item": "PR/worktree da branch Android",
+         "how": "conferir o PR e testar o build/APK gerado da worktree, sem simulador"},
+        {"item": "Gate Android na worktree", "how": gate_how},
+        {"item": "Device/emulador somente se a US exigir", "how": device_how},
+    ]
 ARTIFACT_FILES = {
     "brief_path": "brief-{unit}.md",
     "report_path": "report-{unit}.md",
@@ -108,6 +123,44 @@ def run(cmd, cwd=None, timeout=300, env=None):
         raise Usage(f"comando não encontrado: {cmd[0]} ({exc})")
     except subprocess.TimeoutExpired:
         raise Usage(f"tempo esgotado: {' '.join(map(str, cmd))}")
+
+
+def command_argv(spec, key: str) -> list[str]:
+    try:
+        argv = shlex.split(str(spec))
+    except ValueError as exc:
+        raise Usage(f"{key} inválido no .skipper.toml: {exc}") from exc
+    if not argv:
+        raise Usage(f"{key} está vazio no .skipper.toml")
+    return argv
+
+
+def done_tag(argv) -> str:
+    tag = "_".join(
+        re.sub(r"[^A-Za-z0-9_.-]+", "_", str(part)).strip("_")
+        for part in argv if str(part).strip()
+    ).strip("_")
+    return tag or "comando"
+
+
+def matches_ignored_generated(path: str, patterns) -> bool:
+    parts = Path(path).parts
+    candidates = ["/".join(parts[:index]) for index in range(1, len(parts) + 1)]
+    return any(
+        fnmatch.fnmatchcase(candidate, pattern)
+        for pattern in patterns for candidate in candidates
+    )
+
+
+def has_ignored_generated(wt, patterns) -> bool:
+    root = Path(wt)
+    for pattern in patterns:
+        try:
+            if any(root.glob(pattern)):
+                return True
+        except (NotImplementedError, ValueError, OSError):
+            continue
+    return False
 
 
 def git(cwd, *args):
@@ -174,6 +227,11 @@ class Ctx:
         self.base = repo.get("worktrees_base")
         if not self.canonical or not Path(self.canonical).is_dir():
             raise Usage("state.repo.canonical_dir ausente ou inexistente")
+        try:
+            loaded = sk_config.try_load(self.canonical)
+        except sk_config.ConfigError as exc:
+            raise Usage(str(exc)) from exc
+        self.config = loaded if loaded is not None else sk_config.default_sections()
         self.done: list[str] = []
         self.data: dict = {}
         self.warnings: list[str] = []
@@ -434,13 +492,23 @@ def warn_android_disk_space(ctx: Ctx):
     )
 
 
+def require_android_each_sha(ctx: Ctx):
+    if not ctx.config["delivery"]["android"]["each_sha"]:
+        raise Usage(
+            "delivery.android.each_sha ausente/vazio no .skipper.toml: unidade Android "
+            "exige os checks de cada SHA"
+        )
+
+
 def cmd_open(ctx: Ctx, args):
     if ctx.platform == "android":
+        require_android_each_sha(ctx)
         # Pré-voo: caches de unidades Android já mescladas que ficaram para trás saem antes de abrir
         # a próxima (a limpeza pós-merge pode ter falhado); depois o aviso de espaço usa o valor real.
         sweep_merged_android_caches(ctx)
         warn_android_disk_space(ctx)
         # O passo de brief precede a worktree (runbook §2.1): sem ele o pacote Android não começa.
+        brief_max_tokens = ctx.config["delivery"]["android"]["brief_max_tokens"]
         brief = ctx.unit.get("brief_path")
         if not brief:
             raise Fail(
@@ -455,11 +523,11 @@ def cmd_open(ctx: Ctx, args):
         except (OSError, UnicodeDecodeError) as exc:
             ctx.mutate(lambda _s, unit: unit.__setitem__("brief_path", None))
             raise Fail("brief_ilegivel", f"brief registrado ilegível: {exc}")
-        if tokens > BRIEF_MAX_TOKENS:
+        if tokens > brief_max_tokens:
             ctx.mutate(lambda _s, unit: unit.__setitem__("brief_path", None))
             raise Fail(
                 "brief_grande",
-                f"brief registrado com ~{tokens} tokens (teto {BRIEF_MAX_TOKENS}); "
+                f"brief registrado com ~{tokens} tokens (teto {brief_max_tokens}); "
                 "registre um brief novo com `artifacts --brief`",
             )
     fetch = git(ctx.canonical, "fetch", "--prune", "origin", "main")
@@ -513,13 +581,22 @@ def cmd_open(ctx: Ctx, args):
         raise Fail("dirty", "worktree nova não está limpa", files=dirty)
     ctx.done.append("clean")
     if ctx.platform == "android":
-        # O gate do Android é `make android-test`/`make parity` (runbook §5); o .xcodeproj não entra.
+        # O gate Android está configurado no adaptador; o bootstrap não roda na unidade Android.
         ctx.done.append("sem_gen_android")
-    elif not args.no_gen and not (reuse and list(Path(wt).glob("*.xcodeproj"))):
-        gen = run(["make", "gen"], wt, timeout=900)
-        if gen.returncode != 0:
-            raise Fail("gen", f"make gen falhou:\n{tail(gen)}")
-        ctx.done.append("gen")
+    elif not args.no_gen:
+        verify = ctx.config["verify"]
+        bootstrap = verify["bootstrap"]
+        if reuse and has_ignored_generated(wt, ctx.config["hygiene"]["ignore_generated"]):
+            pass
+        elif not bootstrap:
+            ctx.done.append("sem_bootstrap")
+        else:
+            for spec in bootstrap:
+                gen = run(command_argv(spec, "verify.bootstrap"), wt,
+                          timeout=verify["bootstrap_timeout_s"])
+                if gen.returncode != 0:
+                    raise Fail("gen", f"{spec} falhou:\n{tail(gen)}")
+            ctx.done.append("gen")
     ctx.out(
         worktree=wt, branch=branch, base_main=base_main, platform=ctx.platform, reused=reuse
     )
@@ -534,9 +611,11 @@ def cmd_hygiene(ctx: Ctx, args):
     wt = ctx.wt
     names = lines(git(wt, "diff", "--name-only", "origin/main...HEAD"))
     added = lines(git(wt, "diff", "--name-only", "--diff-filter=A", "origin/main...HEAD"))
+    generated = ctx.config["hygiene"]["ignore_generated"]
     for path in added:
         base = path.rsplit("/", 1)[-1]
-        if TEMP_FILE_RE.search(base) or base == ".DS_Store" or ".xcodeproj/" in path or path.endswith(".xcodeproj"):
+        if (TEMP_FILE_RE.search(base) or base == ".DS_Store"
+                or matches_ignored_generated(path, generated)):
             ctx.warnings.append(f"arquivo temporário/gerado adicionado no diff: {path}")
     ctx.done.append("temp_files")
     ctx.out(files_changed=len(names))
@@ -629,22 +708,28 @@ def cmd_sync_main(ctx: Ctx, args):
 # ---------------------------------------------------------------- 5. pr
 
 
-SPEC_S0_CHECKER = "Scripts/check_spec_s0.py"
+def pr_check_label(checker: str) -> str:
+    stem = Path(checker).stem
+    if stem.startswith("check_"):
+        stem = stem[len("check_"):]
+    return re.sub(r"[^A-Za-z0-9_]+", "_", stem).strip("_") or "pr_check"
 
 
-def check_spec_s0(ctx: Ctx, wt):
-    """Formato das linhas do §0 tocadas pela branch (AGENTS.md § Portão de completude antes do PR)."""
-    checker = Path(wt) / SPEC_S0_CHECKER
-    if not checker.is_file():
-        if git(wt, "cat-file", "-e", f"origin/main:{SPEC_S0_CHECKER}").returncode == 0:
-            raise Fail("spec_s0_ausente", f"{SPEC_S0_CHECKER} existe na origin/main e sumiu da branch")
-        return
-    check = run([sys.executable, str(checker)], wt)
-    if check.returncode == 1:
-        raise Fail("spec_s0", f"linhas do §0 fora do formato do preâmbulo:\n{tail(check)}")
-    if check.returncode != 0:
-        raise Fail("spec_s0_erro", f"{SPEC_S0_CHECKER} não conseguiu checar (git/uso):\n{tail(check)}")
-    ctx.done.append("spec_s0")
+def check_pr_checks(ctx: Ctx, wt):
+    """Checagens pré-PR declaradas em `[gate] pr_checks`; script ausente na branch e presente na main falha."""
+    for checker_rel in ctx.config["gate"]["pr_checks"]:
+        checker = Path(wt) / checker_rel
+        label = pr_check_label(checker_rel)
+        if not checker.is_file():
+            if git(wt, "cat-file", "-e", f"origin/main:{checker_rel}").returncode == 0:
+                raise Fail(f"{label}_ausente", f"{checker_rel} existe na origin/main e sumiu da branch")
+            continue
+        check = run([sys.executable, str(checker)], wt)
+        if check.returncode == 1:
+            raise Fail(label, f"{checker_rel} falhou no portão de PR:\n{tail(check)}")
+        if check.returncode != 0:
+            raise Fail(f"{label}_erro", f"{checker_rel} não conseguiu checar (git/uso):\n{tail(check)}")
+        ctx.done.append(label)
 
 
 def cmd_pr(ctx: Ctx, args):
@@ -666,7 +751,7 @@ def cmd_pr(ctx: Ctx, args):
         raise Fail("dirty", "árvore de trabalho suja", files=dirty)
     ctx.done.append("clean")
     need_published(ctx, wt)
-    check_spec_s0(ctx, wt)
+    check_pr_checks(ctx, wt)
     repository = text(git(wt, "remote", "get-url", "origin")) if ctx.platform == "android" else None
     prs = open_prs(wt, ctx.branch, repository)
     if ctx.platform == "android" and len(prs) > 1:
@@ -717,7 +802,7 @@ def cmd_pr(ctx: Ctx, args):
         pr = prs[0]
         ctx.done.append("pr_create")
         if ctx.platform == "android":
-            # D-065: o PR abre antes do test-all; o merge passa a exigir a prova do test-gate.
+            # D-065: o PR abre antes do gate do candidato; o merge passa a exigir a prova do test-gate.
             delivery_update(ctx, lambda state: state.__setitem__("test_gate_required", True))
     record = {"number": pr["number"], "url": pr.get("url"), "state": "OPEN"}
     ctx.mutate(lambda _s, unit: unit.__setitem__("pr", record))
@@ -735,10 +820,15 @@ def cmd_pr(ctx: Ctx, args):
 def cmd_evidence(ctx: Ctx, args):
     ctx.need_open()
     if ctx.platform == "android":
+        android = ctx.config["delivery"]["android"]
+        gate_commands = android["integration"] or [*android["each_sha"], *android["candidate"]]
+        gate_text = "`, `".join(gate_commands) if gate_commands else (
+            "comandos de delivery.android no .skipper.toml"
+        )
         raise Fail(
             "android_evidence",
-            "unidade android: a evidência do gate é a saída de `make android-test`/`make parity`/"
-            "`make test-all` no RUN_LOG.md; `evidence` copia só o run.json da suíte iOS",
+            f"unidade android: a evidência do gate é a saída de `{gate_text}` no RUN_LOG.md; "
+            "`evidence` copia só o run.json da suíte iOS",
         )
     runs = sorted(Path(ctx.wt).glob("build/validation/test-*/run.json"), key=lambda p: p.stat().st_mtime)
     if not runs:
@@ -798,13 +888,14 @@ def cmd_artifacts(ctx: Ctx, args):
                 tokens = brief_tokens(source)
             except (OSError, UnicodeDecodeError) as exc:
                 raise Usage(f"brief ilegível: {exc}")
-            if tokens > BRIEF_MAX_TOKENS:
+            brief_max_tokens = ctx.config["delivery"]["android"]["brief_max_tokens"]
+            if tokens > brief_max_tokens:
                 # Um brief anterior válido não pode sobreviver à tentativa recusada: sem a invalidação,
                 # `open` Android aceitaria a referência velha depois desta falha.
                 ctx.mutate(lambda _s, unit: unit.__setitem__("brief_path", None))
                 raise Fail(
                     "brief_grande",
-                    f"brief com ~{tokens} tokens (teto {BRIEF_MAX_TOKENS}); corte contexto "
+                    f"brief com ~{tokens} tokens (teto {brief_max_tokens}); corte contexto "
                     "acessório sem remover os campos 2–6 (handoff-templates.md §0.2)",
                 )
         sources[field] = source
@@ -1097,17 +1188,39 @@ def cmd_integration_checks(ctx, args):
     observe_integration(ctx)
     candidate = copy.deepcopy(evidence_state(ctx.unit)["candidate"])
     wt = evidence_worktree(ctx)
-    targets = ["android-test", "parity"]
-    makefile = Path(wt) / "Makefile"
-    if makefile.is_file() and re.search(r"(?m)^test-all\s*:", makefile.read_text(encoding="utf-8")):
-        targets.append("test-all")
+    require_android_each_sha(ctx)
+    android = ctx.config["delivery"]["android"]
+    specs = android["integration"]
+    if not specs:
+        raise Usage(
+            "delivery.android.integration vazio/ausente no .skipper.toml: declare os "
+            "comandos de validação da integração"
+        )
+    spec_argvs = [
+        command_argv(spec, "delivery.android.integration") for spec in specs
+    ]
+    required = []
+    for key in ("each_sha", "candidate"):
+        for spec in android[key]:
+            required.append((spec, command_argv(spec, f"delivery.android.{key}")))
+    missing = [spec for spec, argv in required if argv not in spec_argvs]
+    if missing:
+        raise Usage(
+            "delivery.android.integration deve conter todos os comandos de "
+            "delivery.android.each_sha e delivery.android.candidate; faltam: "
+            + ", ".join(missing)
+        )
     records = []
     attempt = sk_delivery.identifier()
     ctx.heartbeat()
-    for target in targets:
-        command = ["make", target]
-        result = run(command, wt, timeout=10800)
-        path = ctx.run_dir / "evidence" / f"integration-{candidate['id']}-{attempt}-{target}.log"
+    seen_suffixes = set()
+    for index, (spec, command) in enumerate(zip(specs, spec_argvs)):
+        result = run(command, wt, timeout=android["candidate_timeout_s"])
+        suffix = re.sub(r"[^A-Za-z0-9_.-]+", "_", command[-1]).strip("_") or f"check-{index}"
+        if suffix in seen_suffixes:
+            suffix = f"{index}-{suffix}"
+        seen_suffixes.add(suffix)
+        path = ctx.run_dir / "evidence" / f"integration-{candidate['id']}-{attempt}-{suffix}.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         content = (result.stdout or "") + (result.stderr or "")
         path.write_text(content, encoding="utf-8")
@@ -1120,7 +1233,7 @@ def cmd_integration_checks(ctx, args):
                 state.setdefault("verification_attempts", []).append(copy.deepcopy(state["verification"]))
                 sk_delivery.touch(state)
             delivery_update(ctx, failed)
-            raise Fail("integration_checks_failed", f"make {target} falhou; integração permanece pendente", log=str(path))
+            raise Fail("integration_checks_failed", f"{spec} falhou; integração permanece pendente", log=str(path))
     observe_integration(ctx)
     if evidence_state(ctx.unit)["candidate"] != candidate:
         raise Fail("candidate_stale", "candidato mudou durante os checks")
@@ -1145,11 +1258,19 @@ def checked_test_gate(ctx):
 
 
 def cmd_test_gate(ctx, args):
-    """D-065: `make test-all` no SHA do candidato, com prova vinculada ao candidato (runbook §5.3)."""
+    """D-065: gate do candidato no SHA atual, com prova vinculada ao candidato (runbook §5.3)."""
     if ctx.platform != "android":
         raise Fail("not_android", "test-gate é o portão do candidato Android; iOS conserva o gate atual")
     if integration_pending(ctx.unit):
         raise Fail("integration_pending", "PR já mesclado; use integration-checks")
+    require_android_each_sha(ctx)
+    android = ctx.config["delivery"]["android"]
+    specs = android["candidate"]
+    if not specs:
+        raise Usage(
+            "delivery.android.candidate vazio/ausente no .skipper.toml: declare o comando "
+            "do candidato Android"
+        )
     observe_delivery(ctx)
     candidate = copy.deepcopy(sk_delivery.require_candidate(evidence_state(ctx.unit)))
     wt = ctx.wt
@@ -1160,19 +1281,27 @@ def cmd_test_gate(ctx, args):
     path = ctx.run_dir / "evidence" / f"test-gate-{candidate['id']}-{attempt}.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     ctx.heartbeat()
-    result = run(["make", "test-all"], wt, timeout=10800)
-    path.write_text((result.stdout or "") + (result.stderr or ""), encoding="utf-8")
+    chunks, exit_code = [], 0
+    for spec in specs:
+        result = run(command_argv(spec, "delivery.android.candidate"), wt,
+                     timeout=android["candidate_timeout_s"])
+        chunks.append((result.stdout or "") + (result.stderr or ""))
+        if result.returncode:
+            exit_code = result.returncode
+            break
+    path.write_text("".join(chunks), encoding="utf-8")
+    candidate_text = " + ".join(specs)
     observe_delivery(ctx)
     if rev(wt, "HEAD") != head or evidence_state(ctx.unit)["candidate"] != candidate:
-        raise Fail("candidate_stale", "candidato mudou durante o test-all; rode de novo no novo SHA", log=str(path))
-    record = {"candidate_id": candidate["id"], "head_sha": head, "passed": result.returncode == 0,
-              "exit_code": result.returncode, "log": str(path),
+        raise Fail("candidate_stale", f"candidato mudou durante {candidate_text}; rode de novo no novo SHA", log=str(path))
+    record = {"candidate_id": candidate["id"], "head_sha": head, "passed": exit_code == 0,
+              "exit_code": exit_code, "log": str(path),
               "digest": hashlib.sha256(path.read_bytes()).hexdigest(), "verified_at": sk_state.now_local()}
     delivery_update(ctx, lambda state: sk_delivery.record_test_gate(state, record))
     ctx.log(f"test-gate {head[:12]}: {'verde' if record['passed'] else 'vermelho'} ({path})")
     ctx.out(test_gate=record)
     if not record["passed"]:
-        raise Fail("test_gate_failed", "make test-all falhou no SHA do candidato", log=str(path))
+        raise Fail("test_gate_failed", f"{candidate_text} falhou no SHA do candidato", log=str(path))
 
 
 def cmd_integration_complete(ctx, args):
@@ -2020,7 +2149,7 @@ def qa_awaiting(unit) -> bool:
 def cmd_qa_prepare_android(ctx: Ctx, args):
     observe_delivery(ctx)
     checked_final_review(ctx)
-    checklist = (ctx.unit.get("user_test") or {}).get("checklist") or ANDROID_QA_CHECKLIST
+    checklist = (ctx.unit.get("user_test") or {}).get("checklist") or android_qa_checklist(ctx.config)
     if args.checklist_file:
         try:
             checklist = json.loads(Path(args.checklist_file).read_text(encoding="utf-8"))
@@ -2098,11 +2227,16 @@ def cmd_qa_prepare(ctx: Ctx, args):
         raise Fail("dirty_canonical", "checkout principal sujo após o switch", files=dirty)
     ctx.done.append("head_conferido")
     if not args.no_build:
-        for target in ("gen", "build"):
-            proc = run(["make", target], can, timeout=3600)
+        verify = ctx.config["verify"]
+        commands = [("verify.bootstrap", spec) for spec in verify["bootstrap"]]
+        if verify["build"]:
+            commands.append(("verify.build", verify["build"]))
+        for key, spec in commands:
+            argv = command_argv(spec, key)
+            proc = run(argv, can, timeout=verify["qa_build_timeout_s"])
             if proc.returncode != 0:
-                raise Fail("build", f"make {target} falhou no principal:\n{tail(proc)}", target=target)
-            ctx.done.append(f"make_{target}")
+                raise Fail("build", f"{spec} falhou no principal:\n{tail(proc)}", target=spec)
+            ctx.done.append(done_tag(argv))
     ctx.mutate(lambda _s, unit: unit.__setitem__("status", "awaiting_user_qa"))
     ctx.done.append("estado")
     ctx.out(queued=False, head=head_can)
@@ -2202,7 +2336,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--unit", required=True, help="US-NNN ou BUG-NNN")
         return p
 
-    p = add("open", "branch + worktree + make gen (§1/§2)")
+    p = add("open", "branch + worktree + bootstrap do adaptador (§1/§2)")
     p.add_argument("--slug")
     p.add_argument("--kind", choices=("us", "bug"))
     p.add_argument("--no-gen", action="store_true")
@@ -2219,7 +2353,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="PR já aberto: substitui o corpo pelo --body-file (corpo final antes do merge)")
     add("evidence", "copia a evidência da suíte (§5.5)")
     p = add("artifacts", "registra brief/relatório/revisão da unidade (§2.1/§3)")
-    p.add_argument("--brief", help=f"brief do pacote Android (teto ~{BRIEF_MAX_TOKENS} tokens)")
+    p.add_argument("--brief", help="brief do pacote Android (teto de delivery.android.brief_max_tokens)")
     p.add_argument("--report", help="relatório do implementador")
     p.add_argument("--review", help="revisão adversarial (última rodada)")
     p = add("review-final", "tentativa final Android vinculada ao candidato/PR/SHA")
@@ -2249,7 +2383,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", required=True)
     add("integration-prepare", "prepara worktree do merge já realizado com base concorrente")
     add("integration-checks", "executa checks Android no commit efetivamente mesclado")
-    add("test-gate", "make test-all no SHA do candidato Android, com prova para o merge (D-065)")
+    add("test-gate", "gate do candidato Android no SHA atual, com prova para o merge (D-065)")
     add("integration-complete", "conclui após checks/review/D-029/QA da integração")
     p = add("qa-prepare", "prepara a QA no checkout principal (§7.5)")
     p.add_argument("--no-build", action="store_true")

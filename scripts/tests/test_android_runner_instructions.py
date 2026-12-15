@@ -47,7 +47,7 @@ def canonical_seed_block():
     candidates = [textwrap.dedent(body) for _, body in blocks if "_journal_ok=0" in body]
     if len(candidates) != 1:
         raise AssertionError(
-            f"esperava um único bloco bash de semeadura em {RUNBOOK.name}, achei {len(candidates)}"
+            f"esperava um único bloco bash de semeadura em {RUNBOOK.name}, encontrei {len(candidates)}"
         )
     return candidates[0]
 
@@ -170,11 +170,11 @@ class AndroidRunnerInstructionsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             home = root / "home"
-            worktree = home / "Dev.local/Achei-worktrees/run/worktree"
+            worktree = home / "Dev.local/Demo-worktrees/run/worktree"
             common, sdk = worktree / "common", home / "Library/Android/sdk"
             jdk_target, jdk_alias = root / "jdk-cellar", root / "jdk-anterior-opt"
             avd_target, avd_alias = root / "avd-real", root / "avd-alias"
-            isolated = home / "Dev.local/Achei-worktrees/run/.gradle-worktree"
+            isolated = home / "Dev.local/Demo-worktrees/run/.gradle-worktree"
             global_gradle = home / ".gradle"
             for path in (home, worktree, common, sdk, jdk_target, avd_target, isolated,
                          global_gradle):

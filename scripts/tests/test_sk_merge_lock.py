@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -75,6 +76,104 @@ class MergeWrapperTests(Base):
         result = self.wrapper(wt, sh(wt, "git", "rev-parse", "HEAD"))
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads((self.root / "gh.json").read_text())[0]["state"], "OPEN")
+
+    def test_legacy_contention_blocks_after_new_lock_is_acquired(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sh(root, "git", "init", "-q", root / "repo")
+            repo = root / "repo"
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "demo"\n\n'
+                '[locks]\nmerge = "new-merge.lock"\n'
+                'merge_legacy = ["legacy-a.lock", "legacy-b.lock"]\n',
+                encoding="utf-8",
+            )
+            scripts = str(Path(sk_merge_lock.__file__).parent)
+            trylock = (
+                "import fcntl, sys\n"
+                "handle = open(sys.argv[1], 'a+')\n"
+                "try:\n"
+                "    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                "except BlockingIOError:\n"
+                "    sys.exit(7)\n"
+                "handle.close()\n"
+            )
+            holder_script = (
+                "import fcntl, sys\n"
+                "handle = open(sys.argv[1], 'a+')\n"
+                "fcntl.flock(handle.fileno(), fcntl.LOCK_EX)\n"
+                "print('locked', flush=True)\n"
+                "sys.stdin.read()\n"
+            )
+            contender_script = (
+                "import sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "from sk_merge_lock import repository_lock\n"
+                "with repository_lock(sys.argv[2]) as path:\n"
+                "    print(path, flush=True)\n"
+            )
+            def trylock_code(path):
+                return subprocess.run(
+                    [sys.executable, "-B", "-c", trylock, str(path)],
+                    capture_output=True, text=True, timeout=10,
+                ).returncode
+
+            git_dir = repo.resolve() / ".git"
+            holder = subprocess.Popen(
+                [sys.executable, "-B", "-c", holder_script, str(git_dir / "legacy-a.lock")],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            )
+            contender = None
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), "locked")
+                contender = subprocess.Popen(
+                    [sys.executable, "-B", "-c", contender_script, scripts, str(repo)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if trylock_code(git_dir / "new-merge.lock") == 7:
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail("a trava nova não foi adquirida antes da legada")
+                self.assertIsNone(contender.poll())
+                self.assertEqual(trylock_code(git_dir / "legacy-a.lock"), 7)
+                self.assertEqual(trylock_code(git_dir / "legacy-b.lock"), 0)
+                holder.stdin.close()
+                holder.wait(timeout=5)
+                output, errors = contender.communicate(timeout=10)
+                self.assertEqual(contender.returncode, 0, errors)
+                self.assertEqual(Path(output.strip()), git_dir / "new-merge.lock")
+            finally:
+                if contender is not None and contender.poll() is None:
+                    contender.kill()
+                    contender.wait(timeout=5)
+                if holder.poll() is None:
+                    holder.kill()
+                    holder.wait(timeout=5)
+                if holder.stdin and not holder.stdin.closed:
+                    holder.stdin.close()
+            self.assertEqual(trylock_code(git_dir / "new-merge.lock"), 0)
+            self.assertEqual(trylock_code(git_dir / "legacy-a.lock"), 0)
+            self.assertEqual(trylock_code(git_dir / "legacy-b.lock"), 0)
+
+    def test_duplicate_lock_by_resolved_path_does_not_deadlock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sh(root, "git", "init", "-q", root / "repo")
+            repo = root / "repo"
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "demo"\n\n'
+                '[locks]\nmerge = "same.lock"\n'
+                'merge_legacy = ["alias.lock"]\n',
+                encoding="utf-8",
+            )
+            alias = repo / ".git" / "alias.lock"
+            alias.symlink_to("same.lock")
+            with sk_merge_lock.repository_lock(repo) as path:
+                self.assertEqual(path, repo.resolve() / ".git" / "same.lock")
+                self.assertTrue(path.is_file())
 
     def test_wrapper_refuses_wrong_pr_base_or_head_before_merge(self):
         wt = self.prready()
