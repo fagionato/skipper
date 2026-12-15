@@ -47,6 +47,12 @@ def parser_options(options=None) -> dict:
     if options is not None and not isinstance(options, dict):
         raise ValueError("queue.options deve ser uma tabela")
     raw = dict(options or {})
+    unknown = [key for key in raw if key not in DEFAULTS]
+    if unknown:
+        raise ValueError(
+            "queue.options tem chave(s) desconhecida(s): "
+            + ", ".join(str(key) for key in sorted(unknown))
+        )
     merged = dict(DEFAULTS)
     execution_dir = raw.get("execution_dir")
     if isinstance(execution_dir, str) and execution_dir.strip():
@@ -676,8 +682,31 @@ def _review_control(item):
     }
 
 
+def _item_stage(item):
+    """Estágio cc (estados antigos) ou status do estado do Skipper."""
+    if isinstance(item.get("stage"), str):
+        return item["stage"]
+    status = item.get("status")
+    if status == "merged":
+        return "delivered"
+    if status in {
+        "in_progress",
+        "review",
+        "fixing",
+        "verifying",
+        "implemented",
+        "awaiting_test",
+        "awaiting_green",
+        "qa_queued",
+        "awaiting_user_qa",
+        "merged_pending_validation",
+    }:
+        return "in_progress"
+    return "pending"
+
+
 def _review_blocked(item):
-    if item.get("stage") in {"delivered", "already_delivered"}:
+    if _item_stage(item) in {"delivered", "already_delivered"}:
         return False
     control = _review_control(item)
     attempts = (item.get("rounds") or {}).get("review", 0) - control["budget_start"]
@@ -691,9 +720,30 @@ def next_unit(state, repo, ref, assessment=None, options=None):
             "elegibilidade exige origin/main ou main local; não use a feature"
         )
     source = catalog(repo, ref, options)
-    if source["common"] != state["repo"]["common_dir"]:
+    state_repo = state.get("repo") or {}
+    expected_common = state_repo.get("common_dir")
+    if not expected_common and state_repo.get("canonical_dir"):
+        try:
+            expected_common = str(
+                Path(
+                    git(
+                        state_repo["canonical_dir"],
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-common-dir",
+                    )
+                ).resolve()
+            )
+        except (ValueError, OSError):
+            expected_common = None
+    if expected_common and source["common"] != expected_common:
         raise ValueError("repositório da elegibilidade diverge do run")
-    ids = state["scope"]["unit_ids"]
+    scope = state.get("scope") or {}
+    ids = scope.get("us_ids")
+    if not isinstance(ids, list) or not ids:
+        ids = scope.get("unit_ids")
+    if not isinstance(ids, list) or not ids:
+        raise ValueError("escopo do run sem scope.us_ids/scope.unit_ids")
     if any(
         ident not in source["units"]
         or source["units"][ident]["declared_status"] == "retired"
@@ -703,12 +753,15 @@ def next_unit(state, repo, ref, assessment=None, options=None):
             "unidade do run removida/retirada; preserve escopo e reconcilie"
         )
     current_order = ordering(source, ids, options)
+    state_ordering = (state.get("queue_source") or {}).get("ordering")
+    if not isinstance(state_ordering, dict):
+        state_ordering = state.get("ordering")
     result = {
         "source_ref": ref,
         "source_sha": source["sha"],
         "scope_ids": ids,
         "ordering": current_order,
-        "schedule_changed": (state.get("ordering") or {}).get("digest")
+        "schedule_changed": (state_ordering or {}).get("digest")
         != current_order["digest"],
         "requirements": {
             ident: {
@@ -739,7 +792,7 @@ def next_unit(state, repo, ref, assessment=None, options=None):
     working = [
         item
         for item in state["queue"]
-        if any(not agent.get("ended_at") for agent in item["agents"])
+        if any(not agent.get("ended_at") for agent in item.get("agents", []))
     ]
     if working:
         if len(working) > 1:
@@ -748,7 +801,9 @@ def next_unit(state, repo, ref, assessment=None, options=None):
             )
         item = working[0]
         return outcome(
-            "reconcile" if item["stage"] in {"pending", "blocked"} else "wait_agent",
+            "reconcile"
+            if _item_stage(item) in {"pending", "blocked"}
+            else "wait_agent",
             item["id"],
             "recorded_agents_active",
         )
@@ -791,14 +846,14 @@ def next_unit(state, repo, ref, assessment=None, options=None):
     completed = {
         ident
         for ident, item in items.items()
-        if item["stage"] in terminal
+        if _item_stage(item) in terminal
         and item.get("documentation_synced")
-        and delivery_proven(repo, source, ident, item["delivery_evidence"])
+        and delivery_proven(repo, source, ident, item.get("delivery_evidence"))
     }
     unconfirmed = [
         ident
         for ident in current_order["priority_ids"]
-        if items[ident]["stage"] in terminal and ident not in completed
+        if _item_stage(items[ident]) in terminal and ident not in completed
     ]
     if unconfirmed:
         return outcome(
@@ -807,7 +862,7 @@ def next_unit(state, repo, ref, assessment=None, options=None):
     active = [
         ident
         for ident, item in items.items()
-        if item["stage"] not in terminal | {"pending", "blocked"}
+        if _item_stage(item) not in terminal | {"pending", "blocked"}
     ]
     if len(active) > 1:
         raise ValueError(
@@ -817,12 +872,13 @@ def next_unit(state, repo, ref, assessment=None, options=None):
         item, unit = items[ident], source["units"][ident]
         if ident in completed:
             continue
-        if item["stage"] in {"pending", "blocked"} and any(
-            not agent.get("ended_at") for agent in item["agents"]
+        stage = _item_stage(item)
+        if stage in {"pending", "blocked"} and any(
+            not agent.get("ended_at") for agent in item.get("agents", [])
         ):
             return outcome("reconcile", ident, "agents_without_admission")
         reasons = []
-        if unit["declared_status"] == "delivered" and item["stage"] in {
+        if unit["declared_status"] == "delivered" and stage in {
             "pending",
             "blocked",
         }:

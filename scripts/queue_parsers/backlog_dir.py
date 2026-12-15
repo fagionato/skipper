@@ -52,9 +52,13 @@ def parser_options(options=None) -> dict:
     if options:
         if not isinstance(options, dict):
             raise ValueError("queue.options deve ser uma tabela")
-        for key, value in options.items():
-            if key in merged:
-                merged[key] = value
+        unknown = [key for key in options if key not in DEFAULTS]
+        if unknown:
+            raise ValueError(
+                "queue.options tem chave(s) desconhecida(s): "
+                + ", ".join(str(key) for key in sorted(unknown))
+            )
+        merged.update(options)
     root = merged.get("root")
     if not isinstance(root, str) or not root.strip():
         raise ValueError("queue.options.root deve ser texto não vazio")
@@ -340,9 +344,16 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
     units = [_unit_to_contract(unit, opts) for unit in chosen]
     ids = [unit["id"] for unit in units]
     input_raw = "" if raw_selector is None else str(raw_selector)
-    include_deps = selector.get("include_deps", False)
-    if type(include_deps) is not bool:
+    requested_include_deps = selector.get("include_deps", False)
+    if type(requested_include_deps) is not bool:
         raise ValueError("inclusão de pré-requisitos deve ser booleana e autorizada")
+    include_deps = False
+    if requested_include_deps:
+        print(
+            "backlog_dir: aviso: include_deps não expande dependências neste parser; "
+            "o envelope grava include_deps=false",
+            file=sys.stderr,
+        )
     return {
         "schema": 1,
         "repo": str(src.repo),

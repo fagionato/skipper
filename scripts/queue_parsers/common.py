@@ -33,7 +33,9 @@ def ordering_facts(priority_ids, units) -> list[dict]:
 
 
 def ordering_digest(facts) -> str:
-    return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(facts, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
 
 
 def ordering_digest_for(priority_ids, units) -> str:

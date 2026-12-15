@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Parser `stories_md`: regras do formato Markdown de histórias e bugs no envelope único."""
 
+import contextlib
 import hashlib
+import io
 import json
 import sys
 import tempfile
@@ -556,17 +558,20 @@ class PlatformAndMarkerTests(StoriesMdTestBase):
 
 
 class MiscStoriesTests(StoriesMdTestBase):
-    def test_selector_include_deps_reflects_request(self):
+    def test_selector_include_deps_is_false_with_warning(self):
         repo = self.temp_repo(
             {"STORIES.md": "## US-010 — Item\n\n**Fase 16.1**\n\n- [ ] c\n"}
         )
-        data = stories_md.resolve(
-            repo,
-            "",
-            {"spec_file": "NO_SPEC.md"},
-            {"kind": "single", "id": "US-010", "include_deps": True},
-        )
-        self.assertTrue(data["selector"]["include_deps"])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            data = stories_md.resolve(
+                repo,
+                "",
+                {"spec_file": "NO_SPEC.md"},
+                {"kind": "single", "id": "US-010", "include_deps": True},
+            )
+        self.assertFalse(data["selector"]["include_deps"])
+        self.assertIn("include_deps", err.getvalue())
         self.assertEqual(data["units"][0]["depends_on"], [])
 
     def test_show_and_slug_and_definition_digest(self):

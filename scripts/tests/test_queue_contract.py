@@ -240,6 +240,19 @@ class ExplicitConfigTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
             self.assertIn("parser", proc.stderr)
 
+    def test_unknown_queue_options_are_rejected_citing_the_key_for_all_parsers(self):
+        from queue_parsers import backlog_dir, cc_plan, stories_md
+
+        cases = (
+            (stories_md, FIXTURES / "stories_md", {"kind": "phase", "phase": "10"}),
+            (backlog_dir, FIXTURES / "backlog_dir", {"kind": "epic", "epic": "EP-001"}),
+            (cc_plan, FIXTURES / "cc_plan", {"kind": "milestone", "phase": "M-DESIGN"}),
+        )
+        for module, repo, selector in cases:
+            with self.subTest(parser=module.__name__), self.assertRaises(ValueError) as caught:
+                module.resolve(str(repo), "", {"opcao_desconhecida": True}, selector)
+            self.assertIn("opcao_desconhecida", str(caught.exception))
+
     def test_repository_config_default_ref_is_origin_main(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = git_repo_from_fixture("backlog_dir", tmp, default_ref="origin/main")

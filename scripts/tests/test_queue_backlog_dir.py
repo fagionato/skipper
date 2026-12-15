@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Parser `backlog_dir`: épico, faixa, lista mista e estados do frontmatter no envelope único."""
 
+import contextlib
 import hashlib
+import io
 import sys
 import tempfile
 import unittest
@@ -254,15 +256,21 @@ class QueueTests(BacklogDirTestBase):
             self.assertEqual(proc.returncode, 2)
             self.assertIn("id inválido", proc.stderr)
 
-    def test_selector_include_deps_reflects_request(self):
+    def test_selector_include_deps_is_false_with_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.fixture_repo(tmp)
-            data = self.resolve(
-                repo,
-                {"kind": "units", "units": "US-002", "include_deps": True},
-            )
-            self.assertTrue(data["selector"]["include_deps"])
-            self.assertEqual(data["units"][0]["depends_on"], [])
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                envelope = backlog_dir.resolve(
+                    str(repo),
+                    "",
+                    {},
+                    {"kind": "units", "units": "US-002", "include_deps": True},
+                )
+            sk_queue.validate_envelope(envelope)
+            self.assertFalse(envelope["selector"]["include_deps"])
+            self.assertIn("include_deps", err.getvalue())
+            self.assertEqual(envelope["units"][0]["depends_on"], [])
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ from queue_helpers import (
     copy_fixture,
     git,
     git_repo_from_fixture,
+    resolve_cli,
+    run_script,
     write_file,
 )
 
@@ -231,20 +233,18 @@ class ResolveAndOrderingTests(CcPlanTestBase):
             with self.assertRaises(ValueError):
                 self.resolve(repo, {"kind": "single", "unit": "CC-US-001"}, options)
 
-    def test_include_deps_ignores_adapter_default_and_only_selector_matters(self):
+    def test_include_deps_only_selector_matters(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.fixture_repo(tmp)
             without_flag = self.resolve(
                 repo,
                 {"kind": "milestone", "phase": "M-DESIGN"},
-                {"include_deps_default": True},
             )
             self.assertFalse(without_flag["selector"]["include_deps"])
             self.assertEqual(without_flag["scope"]["unit_ids"], ["CC-US-003", "CC-US-004"])
             with_flag = self.resolve(
                 repo,
                 {"kind": "milestone", "phase": "M-DESIGN", "include_deps": True},
-                {"include_deps_default": False},
             )
             self.assertTrue(with_flag["selector"]["include_deps"])
             self.assertEqual(len(with_flag["scope"]["unit_ids"]), 4)
@@ -419,6 +419,75 @@ class GitRefAndNextTests(CcPlanTestBase):
             self.assertNotEqual(
                 before["ordering"]["digest"], changed["ordering"]["digest"]
             )
+
+    def test_next_unit_reads_sk_state_state_and_envelope_ordering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo_from_fixture("cc_plan", tmp)
+            envelope = resolve_cli(repo, "--phase", "M-DESIGN", ref="main")
+            base = Path(tmp)
+            queue_file = base / "queue.json"
+            queue_file.write_text(json.dumps(envelope), encoding="utf-8")
+            root = base / "runs"
+            proc = run_script(
+                "sk_state.py",
+                "init",
+                "--root",
+                root,
+                "--run-id",
+                "run-cc",
+                "--scope",
+                "M-DESIGN",
+                "--kind",
+                "phase",
+                "--queue-file",
+                queue_file,
+                "--canonical",
+                repo,
+                "--orchestrator-session",
+                "ses-teste",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            state_path = root / "run-cc" / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["queue_source"]["parser"], "cc_plan")
+            self.assertEqual(state["queue_source"]["source_sha"], envelope["source_sha"])
+            self.assertEqual(
+                state["queue_source"]["ordering"], envelope["ordering"]
+            )
+            self.assertEqual(state["scope"]["us_ids"], ["CC-US-003", "CC-US-004"])
+            source = cc_plan.catalog(str(repo), "main", {})
+            ids = state["scope"]["us_ids"]
+            order = cc_plan.ordering(source, ids, {})
+            assessment = {
+                "schema": 1,
+                "source_sha": source["sha"],
+                "scope_ids": ids,
+                "order_digest": order["digest"],
+                "reconciliation_note": "motivo sintético de reconciliação",
+                "resume_evidence": "nenhuma sessão anterior ativa",
+                "units": {
+                    ident: {
+                        "definition_blob": source["units"][ident]["definition_blob"],
+                        "ownership": "clear",
+                        "blockers": [],
+                        "gates": [
+                            {
+                                "id": gate,
+                                "disposition": "not_applicable",
+                                "evidence": "recorte sintético sem decisão real",
+                            }
+                            for gate in source["units"][ident]["decision_gates"]
+                        ],
+                    }
+                    for ident in ids
+                },
+                "deliveries": {},
+            }
+            decision = cc_plan.next_unit(state, str(repo), "main", assessment)
+            self.assertFalse(decision["schedule_changed"])
+            self.assertEqual(decision["action"], "start")
+            self.assertEqual(decision["unit"], "CC-US-003")
+            self.assertEqual(decision["scope_ids"], ["CC-US-003", "CC-US-004"])
 
     def test_next_unit_selection_token_is_read_only_and_proven_delivery_validates_git(self):
         with tempfile.TemporaryDirectory() as tmp:
