@@ -446,6 +446,18 @@ class Runner(unittest.TestCase):
         )
         self.assertEqual(profile.count(f'(subpath "{outside}")'), 1)
 
+    def test_resolved_state_root_rejects_invalid_adapter_even_with_explicit_run(self):
+        (self.base / ".skipper.toml").write_text('[project]\nname = "Sem Id"\n', encoding="utf-8")
+        with self.assertRaises(runner.Usage) as caught:
+            runner.resolved_state_root(self.repo, self.run_dir)
+        self.assertIn("project.id", str(caught.exception))
+
+    def test_sandbox_profile_rejects_invalid_adapter_as_usage_error(self):
+        (self.base / ".skipper.toml").write_text('[project]\nname = "Sem Id"\n', encoding="utf-8")
+        with self.assertRaises(runner.Usage) as caught:
+            runner.sandbox_profile(self.repo, self.repo / ".git")
+        self.assertIn("project.id", str(caught.exception))
+
     def test_missing_sandbox_fails_closed_unless_explicitly_disabled(self):
         with mock.patch.object(
             runner.shutil,

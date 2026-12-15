@@ -379,7 +379,10 @@ def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=No
     # Depois das liberações (a última regra vence): o estado do run fica fora do repo, e config/hooks do
     # Git comum executariam fora do sandbox quando o orquestrador ou o autor usarem o Git.
     if state_root is None:
-        state_root = sk_state.default_root(repo=worktree, home=home)
+        try:
+            state_root = sk_state.default_root(repo=worktree, home=home)
+        except sk_config.ConfigError as exc:
+            raise Usage(str(exc)) from exc
     state_root = Path(state_root).expanduser().resolve()
     rw_state = state_root_releases(rw, state_root)
     ro_state = [p for p in state_root_releases(ro, state_root) if p not in rw_state]
@@ -456,7 +459,12 @@ def resolved_state_root(worktree, run=None):
         return sk_state.default_root(repo=worktree)
     except sk_config.ConfigError as exc:
         if run:
-            return Path(run).expanduser().resolve().parent
+            try:
+                config = sk_config.try_load(worktree)
+            except sk_config.ConfigError as invalid:
+                raise Usage(str(invalid)) from invalid
+            if config is None:
+                return Path(run).expanduser().resolve().parent
         raise Usage(str(exc)) from exc
 
 

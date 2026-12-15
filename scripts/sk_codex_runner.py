@@ -34,6 +34,7 @@ from pathlib import Path
 
 import sk_claude_profile
 import sk_codex_profile
+import sk_config
 import sk_opencode_runner as oc
 import sk_state
 from sk_opencode_runner import Usage, git, now, terminate
@@ -500,7 +501,10 @@ def project_label(run, worktree=None):
         except (OSError, ValueError, AttributeError):
             pass
     if worktree:
-        project = sk_state.configured_project(worktree)
+        try:
+            project = sk_state.configured_project(worktree)
+        except sk_config.ConfigError as exc:
+            raise Usage(str(exc)) from exc
         if project and project.get("name"):
             return project["name"]
     return "Skipper"

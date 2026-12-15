@@ -249,7 +249,7 @@ class AndroidRunnerInstructionsTests(unittest.TestCase):
 
 
 class AndroidSeedBlockBehaviourTests(unittest.TestCase):
-    """Contrato do BUG-291: executar o bloco do runbook como o lançamento faz (bash + set -e)."""
+    """Executa o bloco de semeadura da fixture como o lançamento faz (bash + set -e)."""
 
     def setUp(self):
         self.block = canonical_seed_block()

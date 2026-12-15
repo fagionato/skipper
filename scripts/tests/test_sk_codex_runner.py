@@ -500,6 +500,13 @@ class CodexImplementer(CodexRunnerBase):
         self.assertNotEqual(push["code"], 0)
         self.assertIn("/dev/null", push["stderr"])
 
+    def test_invalid_adapter_without_project_name_returns_json_usage_error(self):
+        (self.base / ".skipper.toml").write_text('[project]\nname = "Sem Id"\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"SKIPPER_EXEC_ROOT": str(self.base / "runs")}):
+            code, result = self.implement(probe=False)
+        self.assertEqual(code, 2, result)
+        self.assertIn("project.id", result["error"])
+
     def test_profile_denies_writes_to_codex_config_and_other_agents(self):
         code, result = self.implement("--dry-run")
         self.assertEqual(code, 0, result)
