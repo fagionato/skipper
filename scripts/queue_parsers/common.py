@@ -13,10 +13,31 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def git_blob_hash_bytes(data: bytes) -> str:
+    """SHA-1 do objeto blob do Git, igual a `git hash-object` sem gravar no índice."""
+    header = f"blob {len(data)}\0".encode("ascii")
+    return hashlib.sha1(header + data).hexdigest()
+
+
+def ordering_facts(priority_ids, units) -> list[dict]:
+    """Fatos canônicos de ordem: IDs na prioridade, deps e gates ordenados."""
+    by_id = {unit["id"]: unit for unit in units}
+    return [
+        {
+            "id": ident,
+            "depends_on": sorted(by_id[ident].get("depends_on") or []),
+            "decision_gates": sorted(by_id[ident].get("decision_gates") or []),
+        }
+        for ident in priority_ids
+    ]
+
+
 def ordering_digest(facts) -> str:
-    return hashlib.sha256(
-        json.dumps(facts, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+
+
+def ordering_digest_for(priority_ids, units) -> str:
+    return ordering_digest(ordering_facts(priority_ids, units))
 
 
 def run_git(repo: Path, *args: str, check: bool = True) -> str:

@@ -24,6 +24,7 @@ import re
 import sys
 
 import sk_config
+from queue_parsers.common import ordering_digest_for
 
 SCHEMA = 1
 PARSERS = {"stories_md", "backlog_dir", "cc_plan"}
@@ -189,6 +190,8 @@ def validate_envelope(data) -> dict:
     _check_text_list(ordering["priority_ids"], "ordering.priority_ids")
     if not set(ordering["priority_ids"]) <= unit_id_set:
         _invalid("ordering.priority_ids contém ID fora de scope.unit_ids")
+    if set(ordering["priority_ids"]) != unit_id_set:
+        _invalid("ordering.priority_ids deve listar o mesmo conjunto de scope.unit_ids")
 
     units = data["units"]
     if not isinstance(units, list) or not units:
@@ -262,6 +265,8 @@ def validate_envelope(data) -> dict:
         for key in ("platform", "epic", "milestone", "workstream", "priority", "severity"):
             if not _is_text(facets[key]):
                 _invalid(f"{label}.facets.{key} deve ser texto")
+        # O texto canônico da unidade não integra o envelope; a garantia de conteúdo do
+        # `definition_digest` é do parser (testes conferem o SHA-256 do texto de origem).
         digest = unit["definition_digest"]
         if not _is_text(digest) or not HEX64.fullmatch(digest):
             _invalid(f"{label}.definition_digest deve ser SHA-256 hexadecimal")
@@ -269,6 +274,9 @@ def validate_envelope(data) -> dict:
             _invalid(f"{label}.extra deve ser objeto")
     if seen != scope["unit_ids"]:
         _invalid("scope.unit_ids deve listar units na ordem final")
+    expected_digest = ordering_digest_for(ordering["priority_ids"], units)
+    if ordering["digest"] != expected_digest:
+        _invalid("ordering.digest diverge dos fatos de ordem (priority_ids/deps/gates)")
     return data
 
 

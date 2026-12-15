@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Parser `cc_plan`: frontmatter JSON estrito, DAG, `plan-order-v1`, seleção e `next_unit`."""
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -105,16 +106,27 @@ class ResolveAndOrderingTests(CcPlanTestBase):
             delivered = self.resolve(repo, {"kind": "single", "unit": "US 1"})
             unit = delivered["units"][0]
             self.assertEqual(unit["id"], "CC-US-001")
-            self.assertEqual(unit["status"], "delivered")
-            self.assertTrue(unit["done"])
+            self.assertEqual(unit["status"], "implemented")
+            self.assertFalse(unit["done"])
+            self.assertFalse(unit["runnable"])
             self.assertEqual(unit["source_status"], "delivered")
-            self.assertEqual(unit["checks"], {"total": 1, "open": 0})
+            self.assertEqual(unit["checks"], {"total": 1, "open": 1})
             self.assertEqual(unit["extra"]["checks"], ["AC-001"])
+            self.assertTrue(unit["extra"]["delivery_proof_required"])
             self.assertEqual(unit["kind"], "story")
             self.assertEqual(
                 unit["risk"], {"level": "normal", "source": "pre_voo", "reasons": []}
             )
-            self.assertEqual(len(unit["definition_digest"]), 64)
+            expected_text = self.unit_file(repo, "CC-US-001").read_text(encoding="utf-8")
+            self.assertEqual(
+                unit["definition_digest"],
+                hashlib.sha256(expected_text.encode("utf-8")).hexdigest(),
+            )
+            expected_blob = hashlib.sha1(
+                f"blob {len(expected_text.encode('utf-8'))}\0".encode("ascii")
+                + expected_text.encode("utf-8")
+            ).hexdigest()
+            self.assertEqual(unit["extra"]["definition_blob"], expected_blob)
 
             spike = self.resolve(repo, {"kind": "single", "unit": "SPIKE 1"})["units"][0]
             self.assertEqual(spike["id"], "CC-SPIKE-001")
@@ -218,6 +230,24 @@ class ResolveAndOrderingTests(CcPlanTestBase):
             )
             with self.assertRaises(ValueError):
                 self.resolve(repo, {"kind": "single", "unit": "CC-US-001"}, options)
+
+    def test_include_deps_ignores_adapter_default_and_only_selector_matters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.fixture_repo(tmp)
+            without_flag = self.resolve(
+                repo,
+                {"kind": "milestone", "phase": "M-DESIGN"},
+                {"include_deps_default": True},
+            )
+            self.assertFalse(without_flag["selector"]["include_deps"])
+            self.assertEqual(without_flag["scope"]["unit_ids"], ["CC-US-003", "CC-US-004"])
+            with_flag = self.resolve(
+                repo,
+                {"kind": "milestone", "phase": "M-DESIGN", "include_deps": True},
+                {"include_deps_default": False},
+            )
+            self.assertTrue(with_flag["selector"]["include_deps"])
+            self.assertEqual(len(with_flag["scope"]["unit_ids"]), 4)
 
     def test_mixed_spike_members_keep_documentary_priority(self):
         with tempfile.TemporaryDirectory() as tmp:

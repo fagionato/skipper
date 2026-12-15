@@ -18,9 +18,9 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from queue_parsers.common import RepoSource, sha256_text
+    from queue_parsers.common import RepoSource, git_blob_hash_bytes, ordering_digest_for, sha256_text
 else:
-    from .common import RepoSource, sha256_text
+    from .common import RepoSource, git_blob_hash_bytes, ordering_digest_for, sha256_text
 
 STATUSES = {
     "proposed",
@@ -40,8 +40,6 @@ DEFAULTS = {
     "spikes_dir": "docs/execution/spikes",
     "id_prefix": "CC",
     "order_policy": "plan-order-v1",
-    "include_deps_default": False,
-    "allow_create_units": False,
 }
 
 
@@ -60,7 +58,9 @@ def parser_options(options=None) -> dict:
             merged["units_dir"] = f"{clean}/units"
         if "spikes_dir" not in raw:
             merged["spikes_dir"] = f"{clean}/spikes"
-    merged.update(raw)
+    for key in merged:
+        if key in raw:
+            merged[key] = raw[key]
     for key in (
         "execution_dir",
         "plan_file",
@@ -79,9 +79,6 @@ def parser_options(options=None) -> dict:
     if not prefix or not re.fullmatch(r"[A-Za-z0-9_.]+", prefix):
         raise ValueError(f"queue.options.id_prefix inválido: {merged['id_prefix']!r}")
     merged["id_prefix"] = prefix
-    for key in ("include_deps_default", "allow_create_units"):
-        if not isinstance(merged.get(key), bool):
-            raise ValueError(f"queue.options.{key} deve ser booleano")
     return merged
 
 
@@ -305,6 +302,8 @@ def catalog(repo, ref, options=None):
         ):
             continue
         text = source.read(path)
+        if not blob:
+            blob = git_blob_hash_bytes((repo_path / path).read_bytes())
         unit = metadata(text, path, opts)
         unit["definition_blob"] = blob
         unit["definition_digest"] = sha256_text(text)
@@ -382,15 +381,7 @@ def ordered(selected, source):
 def ordering(source, ids, options=None):
     opts = parser_options(options)
     priority = sorted(ids, key=lambda ident: source["rank"][ident])
-    facts = [
-        {
-            "id": ident,
-            "depends_on": sorted(source["units"][ident]["depends_on"]),
-            "decisions": sorted(source["units"][ident]["decision_gates"]),
-        }
-        for ident in priority
-    ]
-    digest = hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+    digest = ordering_digest_for(priority, list(source["units"].values()))
     return {
         "policy": opts["order_policy"],
         "digest": digest,
@@ -457,7 +448,7 @@ def _selector_from_namespace(args):
 def _resolve_envelope(repo, ref, opts, selector):
     if not isinstance(selector, dict):
         raise ValueError("selector obrigatório")
-    include_deps = selector.get("include_deps", opts["include_deps_default"])
+    include_deps = selector.get("include_deps", False)
     if type(include_deps) is not bool:
         raise ValueError("inclusão de pré-requisitos deve ser booleana e autorizada")
     kind = str(selector.get("kind") or "").strip()
@@ -539,9 +530,14 @@ def _resolve_envelope(repo, ref, opts, selector):
     for ident in order:
         unit = units[ident]
         declared = unit["declared_status"]
-        if declared in {"proposed", "blocked"}:
+        delivery_proof_required = declared == "delivered"
+        if delivery_proof_required:
+            # `delivered` declarado no frontmatter não é prova: fica implementado pendente
+            # até `delivery_proven` (marca/worktree documental) comprovar; o init não o pula.
+            status = "implemented"
+        elif declared in {"proposed", "blocked"}:
             status = "todo"
-        elif declared in {"ready", "in_progress", "implemented", "delivered", "retired"}:
+        elif declared in {"ready", "in_progress", "implemented", "retired"}:
             status = declared
         else:
             status = "todo"
@@ -596,6 +592,7 @@ def _resolve_envelope(repo, ref, opts, selector):
                     "implements": list(unit["implements"]),
                     "declared_status": declared,
                     "checks": list(unit["checks"]),
+                    "delivery_proof_required": delivery_proof_required,
                 },
             }
         )

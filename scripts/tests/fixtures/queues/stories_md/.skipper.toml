@@ -16,4 +16,3 @@ phase_section = "16"
 default_platform = "ios"
 platforms = ["ios", "android"]
 include_phase_bugs = true
-allow_platform_both = false

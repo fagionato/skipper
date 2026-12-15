@@ -15,5 +15,3 @@ units_dir = "docs/execution/units"
 spikes_dir = "docs/execution/spikes"
 id_prefix = "CC"
 order_policy = "plan-order-v1"
-include_deps_default = false
-allow_create_units = false

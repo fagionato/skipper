@@ -16,9 +16,9 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from queue_parsers.common import RepoSource, ordering_digest, sha256_text
+    from queue_parsers.common import RepoSource, ordering_digest_for, sha256_text
 else:
-    from .common import RepoSource, ordering_digest, sha256_text
+    from .common import RepoSource, ordering_digest_for, sha256_text
 
 HEADER_RE = re.compile(r"^##\s+(US-\d+)\s+[—–-]\s+(.+?)\s*$")
 ANY_HEADING_RE = re.compile(r"^#{1,2}\s+")
@@ -59,7 +59,6 @@ DEFAULTS = {
     "default_platform": "ios",
     "platforms": ["ios", "android"],
     "include_phase_bugs": True,
-    "allow_platform_both": False,
 }
 
 
@@ -72,7 +71,9 @@ def parser_options(options=None) -> dict:
     if options:
         if not isinstance(options, dict):
             raise ValueError("queue.options deve ser uma tabela")
-        merged.update(options)
+        for key, value in options.items():
+            if key in merged:
+                merged[key] = value
     platforms = merged.get("platforms")
     if not isinstance(platforms, (list, tuple)) or not all(
         isinstance(item, str) and item.strip() for item in platforms
@@ -91,9 +92,8 @@ def parser_options(options=None) -> dict:
             raise ValueError(f"queue.options.{key} deve ser texto não vazio")
         merged[key] = merged[key].strip()
     merged["default_platform"] = merged["default_platform"].lower()
-    for key in ("include_phase_bugs", "allow_platform_both"):
-        if not isinstance(merged.get(key), bool):
-            raise ValueError(f"queue.options.{key} deve ser booleano")
+    if not isinstance(merged.get("include_phase_bugs"), bool):
+        raise ValueError("queue.options.include_phase_bugs deve ser booleano")
     return merged
 
 
@@ -107,15 +107,15 @@ def normalize_platform(raw: str, unit_id: str = "", options=None) -> str:
     if value in platforms:
         return value
     prefix = f"{unit_id}: " if unit_id else ""
-    if value == PLATFORM_BOTH and not opts["allow_platform_both"]:
+    if value == PLATFORM_BOTH:
         raise PlatformError(
             f"{prefix}Plataformas: ambos ainda não é suportado pela skipper "
             "(disponível no P5.1); execute a unidade quando o P5.1 estiver entregue"
         )
     expected = " ou ".join(platforms)
-    extra = "; ambos fica para o P5.1" if PLATFORM_BOTH not in platforms else ""
     raise PlatformError(
-        f"{prefix}Plataformas inválido: {raw!r} (esperado {expected}{extra})"
+        f"{prefix}Plataformas inválido: {raw!r} (esperado {expected}; "
+        "ambos fica para o P5.1)"
     )
 
 
@@ -422,12 +422,17 @@ def _unit_from_block(
         phase_value = block.get("phase", "")
     foundation = bool(block.get("foundation", False))
     opus_marker = bool(block.get("opus_marker", False))
+    # Global: `[Opus]` da spec eleva em qualquer plataforma; marcador de título/prosa e
+    # fundação só elevam no Android (D-029). No iOS ficam `normal` como antes.
+    android_markers = platform == "android" and (opus_marker or foundation)
+    complexo = bool(opus) or android_markers
     reasons = []
-    if foundation and platform == "android":
-        reasons.append("[fundação]")
-    if opus_marker or opus:
-        reasons.append("[Opus]")
-    level = "complexo" if reasons else "normal"
+    if complexo:
+        if opus or (platform == "android" and opus_marker):
+            reasons.append("[Opus]")
+        if platform == "android" and foundation:
+            reasons.append("[fundação]")
+    level = "complexo" if complexo else "normal"
     return {
         "id": block["id"],
         "kind": kind,
@@ -589,14 +594,9 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
         )
     requested = [unit["id"] for unit in units]
     input_raw = "" if raw_selector is None else str(raw_selector)
-    facts = [
-        {
-            "id": unit["id"],
-            "depends_on": unit["depends_on"],
-            "decision_gates": unit["decision_gates"],
-        }
-        for unit in units
-    ]
+    include_deps = selector.get("include_deps", False)
+    if type(include_deps) is not bool:
+        raise ValueError("inclusão de pré-requisitos deve ser booleana e autorizada")
     return {
         "schema": 1,
         "repo": source.env_repo,
@@ -606,7 +606,7 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
         "selector": {
             "kind": selector_kind,
             "raw": input_raw,
-            "include_deps": False,
+            "include_deps": include_deps,
         },
         "scope": {
             "input": input_raw,
@@ -615,7 +615,7 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
         },
         "ordering": {
             "policy": "document-order-v1",
-            "digest": ordering_digest(facts),
+            "digest": ordering_digest_for(requested, units),
             "priority_ids": list(requested),
         },
         "units": units,
@@ -658,11 +658,16 @@ def _build_cli():
             p.add_argument("--without-phase-bugs", action="store_true")
         else:
             p.add_argument("--unit", "--us", "--bug", dest="unit_id", required=True)
+    p_slug = sub.add_parser("slug", help="gera um slug kebab-case")
+    p_slug.add_argument("--text", required=True)
     return parser
 
 
 def main(argv=None) -> int:
     args = _build_cli().parse_args(argv)
+    if args.cmd == "slug":
+        print(slugify(args.text))
+        return 0
     try:
         import sk_config
 

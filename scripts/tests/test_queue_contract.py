@@ -286,6 +286,22 @@ class ValidateEnvelopeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sk_queue.validate_envelope(broken)
 
+    def test_rejects_tampered_ordering_digest_and_priority_facts(self):
+        broken = copy.deepcopy(self.envelope)
+        broken["ordering"]["digest"] = "0" * 64
+        with self.assertRaises(ValueError):
+            sk_queue.validate_envelope(broken)
+        broken = copy.deepcopy(self.envelope)
+        broken["ordering"]["priority_ids"] = list(
+            reversed(broken["ordering"]["priority_ids"])
+        )
+        with self.assertRaises(ValueError):
+            sk_queue.validate_envelope(broken)
+        broken = copy.deepcopy(self.envelope)
+        broken["units"][0]["depends_on"] = ["US-999"]
+        with self.assertRaises(ValueError):
+            sk_queue.validate_envelope(broken)
+
     def test_rejects_inconsistent_units(self):
         broken = copy.deepcopy(self.envelope)
         broken["units"][0]["done"] = True

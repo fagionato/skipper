@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Parser `stories_md`: regras do formato Markdown de histórias e bugs no envelope único."""
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -386,15 +387,52 @@ class PlatformAndMarkerTests(StoriesMdTestBase):
         self.assertEqual(data["units"][0]["risk"]["level"], "normal")
         self.assertEqual(data["units"][0]["risk"]["reasons"], [])
 
-    def test_opus_marker_on_ios_is_suggested_as_complex(self):
-        text = "## US-998 — Opus iOS\n\n**Plataformas:** ios\n\nTrecho. **[Opus]**\n\n- [ ] c\n"
-        data = self.resolve_files(
-            {"STORIES.md": text},
+    def test_ios_opus_marker_does_not_raise_risk_but_spec_opus_does(self):
+        marker_text = (
+            "## US-998 — Opus iOS\n\n**Plataformas:** ios\n\n"
+            "Trecho. **[Opus]**\n\n- [ ] c\n"
+        )
+        marker = self.resolve_files(
+            {"STORIES.md": marker_text},
             {"kind": "single", "id": "US-998"},
             {"spec_file": "NO_SPEC.md"},
         )
-        self.assertEqual(data["units"][0]["risk"]["level"], "complexo")
-        self.assertIn("[Opus]", data["units"][0]["risk"]["reasons"])
+        self.assertEqual(marker["units"][0]["risk"], {"level": "normal", "source": "parser", "reasons": []})
+        self.assertTrue(marker["units"][0]["facets"]["opus_marker"])
+        self.assertFalse(marker["units"][0]["facets"]["opus"])
+        spec = (
+            "## 16. Fases\n\n"
+            "- [ ] **16.1 [Opus] Item iOS** — US-998\n"
+        )
+        from_spec = self.resolve_files(
+            {"STORIES.md": marker_text, "SPEC.md": spec},
+            {"kind": "single", "id": "US-998"},
+            {"spec_file": "SPEC.md"},
+        )
+        unit = from_spec["units"][0]
+        self.assertEqual(unit["facets"]["platform"], "ios")
+        self.assertTrue(unit["facets"]["opus"])
+        self.assertEqual(unit["risk"]["level"], "complexo")
+        self.assertEqual(unit["risk"]["source"], "parser")
+        self.assertIn("[Opus]", unit["risk"]["reasons"])
+
+    def test_android_marker_or_foundation_raise_risk_on_android_only(self):
+        text = (
+            "## US-997 — Fundação Android\n\n**Plataformas:** android\n\n"
+            "Porta. **[fundação]**\n\n- [ ] c\n\n"
+            "## US-996 — Opus Android\n\n**Plataformas:** android\n\n"
+            "Núcleo. **[Opus]**\n\n- [ ] c\n"
+        )
+        data = self.resolve_files(
+            {"STORIES.md": text},
+            {"kind": "range", "from": "US-996", "to": "US-997"},
+            {"spec_file": "NO_SPEC.md"},
+        )
+        by_id = self.by_id(data)
+        self.assertEqual(by_id["US-997"]["risk"]["level"], "complexo")
+        self.assertIn("[fundação]", by_id["US-997"]["risk"]["reasons"])
+        self.assertEqual(by_id["US-996"]["risk"]["level"], "complexo")
+        self.assertIn("[Opus]", by_id["US-996"]["risk"]["reasons"])
 
     def test_ambos_of_the_scope_is_refused_with_p5_1_and_not_degraded(self):
         with self.assertRaises(ValueError) as caught:
@@ -518,6 +556,19 @@ class PlatformAndMarkerTests(StoriesMdTestBase):
 
 
 class MiscStoriesTests(StoriesMdTestBase):
+    def test_selector_include_deps_reflects_request(self):
+        repo = self.temp_repo(
+            {"STORIES.md": "## US-010 — Item\n\n**Fase 16.1**\n\n- [ ] c\n"}
+        )
+        data = stories_md.resolve(
+            repo,
+            "",
+            {"spec_file": "NO_SPEC.md"},
+            {"kind": "single", "id": "US-010", "include_deps": True},
+        )
+        self.assertTrue(data["selector"]["include_deps"])
+        self.assertEqual(data["units"][0]["depends_on"], [])
+
     def test_show_and_slug_and_definition_digest(self):
         repo = self.temp_repo(
             {
@@ -532,6 +583,10 @@ class MiscStoriesTests(StoriesMdTestBase):
             repo, "", {"spec_file": ""}, {"kind": "single", "id": "US-010"}
         )
         digest = first["units"][0]["definition_digest"]
+        expected_text = "## US-010 — Título legível\n\n- [ ] c\n"
+        self.assertEqual(
+            digest, hashlib.sha256(expected_text.encode("utf-8")).hexdigest()
+        )
         write_file(
             Path(repo) / "STORIES.md",
             "## US-010 — Título legível\n\n- [ ] critério alterado\n",
