@@ -1,0 +1,61 @@
+# Adaptador sintético da fase S3a: projeto fictício "Projeto Exemplo", sem Android.
+schema = 1
+
+[project]
+id = "exemplo"
+name = "Projeto Exemplo"
+main_branch = "main"
+
+[branches]
+story = "feature/us-{num}-{slug}"
+bug = "bugfix/bug-{num}-{slug}"
+task = "tarefas/task-{num}-{slug}"
+spike = "pesquisa/{slug}"
+docs = "documentos/{slug}"
+
+[docs]
+agent_rules = "GUIA-AGENTE.md"
+spec = "docs/spec/EXEMPLO-SPEC.md"
+spec_read_protocol = "Leia o índice do projeto e só as seções indicadas"
+canonical = ["docs/spec/EXEMPLO-SPEC.md", "docs/ARQ-EXEMPLO.md", "docs/DEV-EXEMPLO.md", "docs/QUAL-EXEMPLO.md", "glossário"]
+quality_reuse_rule = "docs/QUAL-EXEMPLO.md §2"
+stories = "docs/backlog/HISTORIAS.md"
+bugs = "docs/backlog/DEFEITOS.md"
+architecture = "docs/ARQ-EXEMPLO.md"
+development = "docs/DEV-EXEMPLO.md"
+quality = "docs/QUAL-EXEMPLO.md"
+run_context = "docs/HISTORICO-RUN.md"
+
+[guardrails]
+source = '§ "Regras do exemplo" e § "Testes do exemplo"'
+reviewer_checks = [
+  "o projeto fictício não guarda dados pessoais",
+  "sem biblioteca externa nem rede não declarada",
+  "entrada inválida devolve erro tratado",
+]
+
+[commit]
+lang = "pt-BR"
+trailer_template = "Co-Authored-By: {model} <noreply@exemplo.test>"
+
+[prompt.caps]
+briefing_lines = 40
+implementer_kb = 8
+reviewer_kb = 6
+arbiter_kb = 6
+
+[harness.claude]
+reviewer_may_run_tests = true
+
+[harness.codex]
+reviewer_may_run_tests = false
+
+[harness.opencode]
+reviewer_may_run_tests = false
+
+[verify]
+bootstrap = ["make setup"]
+build = "make compile"
+focused = 'make check TESTS="{tests}"'
+full = "make check-all"
+long_cmd_timeout_s = 300
