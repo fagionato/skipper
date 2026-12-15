@@ -58,6 +58,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config["verify"], {
                 "bootstrap": [], "build": "", "focused": "", "full": "",
                 "long_cmd_timeout_s": 600,
+                "bootstrap_timeout_s": 900, "qa_build_timeout_s": 3600,
             })
             self.assertEqual(config["hygiene"], {"ignore_generated": []})
             self.assertEqual(config["gate"], {"pr_checks": []})
@@ -80,11 +81,13 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config["verify"]["build"], "make build")
             self.assertIn("{tests}", config["verify"]["focused"])
             self.assertEqual(config["verify"]["full"], "make test-shards")
+            self.assertEqual(config["verify"]["bootstrap_timeout_s"], 900)
+            self.assertEqual(config["verify"]["qa_build_timeout_s"], 3600)
             self.assertEqual(config["hygiene"]["ignore_generated"], ["*.xcodeproj", "*.xcodeproj/*"])
             self.assertEqual(config["gate"]["pr_checks"], ["Scripts/check_spec_s0.py"])
             self.assertEqual(config["locks"]["merge"], "skipper-merge.lock")
             self.assertEqual(config["locks"]["merge_legacy"], ["legacy-merge.lock"])
-            self.assertEqual(config["locks"]["resources"]["sim"], "Library/Developer/Demo-sim.lock")
+            self.assertEqual(config["locks"]["resources"]["sim"], "Demo-sim.lock")
             self.assertIn("Library/Developer/Xcode", config["sandbox"]["extra_rw"])
             self.assertIn("GRADLE_OPTS", config["sandbox"]["env"])
             android = config["delivery"]["android"]
@@ -101,6 +104,13 @@ class ConfigTests(unittest.TestCase):
                 ("[project]\nid = \"demo\"\n[verify]\nbootstrap = \"make gen\"\n", "verify.bootstrap"),
                 ("[project]\nid = \"demo\"\n[verify]\nlong_cmd_timeout_s = 0\n", "verify.long_cmd_timeout_s"),
                 ("[project]\nid = \"demo\"\n[locks]\nmerge = \"\"\n", "locks.merge"),
+                ("[project]\nid = \"demo\"\n[locks]\nmerge = \"../x.lock\"\n", "locks.merge"),
+                ("[project]\nid = \"demo\"\n[locks]\nmerge = \"/tmp/x.lock\"\n", "locks.merge"),
+                ("[project]\nid = \"demo\"\n[locks]\nmerge = \"sub/x.lock\"\n", "locks.merge"),
+                ("[project]\nid = \"demo\"\n[locks]\nmerge_legacy = [\"bad/name.lock\"]\n", "locks.merge_legacy"),
+                ("[project]\nid = \"demo\"\n[locks]\nresources = { sim = \"../x.lock\" }\n", "locks.resources.sim"),
+                ("[project]\nid = \"demo\"\n[locks]\nresources = { sim = \"/tmp/x.lock\" }\n", "locks.resources.sim"),
+                ("[project]\nid = \"demo\"\n[locks]\nresources = { \"bad/key\" = \"ok.lock\" }\n", "locks.resources"),
                 ("[project]\nid = \"demo\"\n[sandbox]\nenv = [\"bad-name\"]\n", "sandbox.env"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\ncandidate = [\"\"]\n", "delivery.android.candidate"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\nbrief_max_tokens = true\n", "delivery.android.brief_max_tokens"),

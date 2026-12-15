@@ -11,7 +11,8 @@ claro quando o arquivo não existe.
 Chaves desta fase:
   [project] id, name, main_branch="main"
   [paths]   state_root, worktree_root, legacy_state_roots=[]
-  [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600
+  [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600,
+            bootstrap_timeout_s=900, qa_build_timeout_s=3600
   [hygiene] ignore_generated=[]
   [gate]    pr_checks=[]
   [locks]   merge="skipper-merge.lock", merge_legacy=[], resources={}
@@ -40,6 +41,8 @@ DEFAULT_STATE_ROOT_PARTS = ("Library", "Developer", "skipper", "runs")
 DEFAULT_WORKTREE_ROOT = "{repo_parent}/{repo}-worktrees/{run_id}"
 DEFAULT_LEGACY_STATE_ROOTS: list[str] = []
 DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S = 600
+DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S = 900
+DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S = 3600
 DEFAULT_LOCKS_MERGE = "skipper-merge.lock"
 DEFAULT_ANDROID_CANDIDATE_TIMEOUT_S = 10800
 DEFAULT_ANDROID_BRIEF_MAX_TOKENS = 25000
@@ -51,6 +54,8 @@ _DEFAULT_SECTIONS = {
         "focused": "",
         "full": "",
         "long_cmd_timeout_s": DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S,
+        "bootstrap_timeout_s": DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S,
+        "qa_build_timeout_s": DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S,
     },
     "hygiene": {"ignore_generated": []},
     "gate": {"pr_checks": []},
@@ -192,6 +197,25 @@ def _positive_int(value, dotted: str, path: Path, default: int) -> int:
     return value
 
 
+def _simple_lock_name(value, dotted: str, path: Path) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{dotted} deve ser texto em {path}")
+    text = value.strip()
+    if not text:
+        raise ConfigError(f"{dotted} não pode ser vazio em {path}")
+    if (
+        text in (".", "..")
+        or ".." in text
+        or "/" in text
+        or "\\" in text
+        or Path(text).is_absolute()
+    ):
+        raise ConfigError(
+            f"{dotted} deve ser nome simples de trava, sem caminho, .. ou separador em {path}: {text!r}"
+        )
+    return text
+
+
 def _string_map(value, dotted: str, path: Path) -> dict[str, str]:
     if value is None:
         return {}
@@ -201,9 +225,10 @@ def _string_map(value, dotted: str, path: Path) -> dict[str, str]:
     for key, item in value.items():
         if not isinstance(key, str) or not key.strip():
             raise ConfigError(f"{dotted} tem chave inválida em {path}")
-        if not isinstance(item, str) or not item.strip():
-            raise ConfigError(f"{dotted}.{key} deve ser texto não vazio em {path}")
-        result[key] = item.strip()
+        _simple_lock_name(key, f"{dotted} (chave)", path)
+        if not isinstance(item, str):
+            raise ConfigError(f"{dotted}.{key} deve ser texto em {path}")
+        result[key] = _simple_lock_name(item, f"{dotted}.{key}", path)
     return result
 
 
@@ -221,6 +246,18 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             path,
             DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S,
         ),
+        bootstrap_timeout_s=_positive_int(
+            verify_raw.get("bootstrap_timeout_s"),
+            "verify.bootstrap_timeout_s",
+            path,
+            DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S,
+        ),
+        qa_build_timeout_s=_positive_int(
+            verify_raw.get("qa_build_timeout_s"),
+            "verify.qa_build_timeout_s",
+            path,
+            DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S,
+        ),
     )
 
     hygiene_raw = _table(raw, "hygiene", path)
@@ -236,14 +273,15 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
     locks_raw = _table(raw, "locks", path)
     locks = dict(locks_raw)
     merge = locks_raw.get("merge", DEFAULT_LOCKS_MERGE)
-    if merge is None or (isinstance(merge, str) and not merge.strip()):
+    if merge is None:
         raise ConfigError(f"locks.merge não pode ser vazio em {path}")
-    locks["merge"] = _optional_string(merge, "locks.merge", path).strip()
-    if not locks["merge"]:
-        raise ConfigError(f"locks.merge não pode ser vazio em {path}")
-    locks["merge_legacy"] = _string_list(
-        locks_raw.get("merge_legacy"), "locks.merge_legacy", path
-    )
+    locks["merge"] = _simple_lock_name(merge, "locks.merge", path)
+    locks["merge_legacy"] = [
+        _simple_lock_name(item, "locks.merge_legacy", path)
+        for item in _string_list(
+            locks_raw.get("merge_legacy"), "locks.merge_legacy", path
+        )
+    ]
     locks["resources"] = _string_map(
         locks_raw.get("resources"), "locks.resources", path
     )

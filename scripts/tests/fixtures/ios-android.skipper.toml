@@ -12,6 +12,8 @@ build = "make build"
 focused = 'make test TEST_ONLY="{tests}"'
 full = "make test-shards"
 long_cmd_timeout_s = 600
+bootstrap_timeout_s = 900
+qa_build_timeout_s = 3600
 
 [hygiene]
 ignore_generated = ["*.xcodeproj", "*.xcodeproj/*"]
@@ -22,7 +24,7 @@ pr_checks = ["Scripts/check_spec_s0.py"]
 [locks]
 merge = "skipper-merge.lock"
 merge_legacy = ["legacy-merge.lock"]
-resources = { sim = "Library/Developer/Demo-sim.lock" }
+resources = { sim = "Demo-sim.lock" }
 
 [sandbox]
 extra_ro = ["Library/Android/sdk"]
