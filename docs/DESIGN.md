@@ -1,6 +1,6 @@
 # Skipper — desenho da skill global de execução de fases
 
-Status: **rascunho para aprovação do autor** (2026-12-15). Nada é implementado antes da aprovação.
+Status: **aprovado pelo autor** em 2026-12-15, com as decisões D1–D4 da §13.
 
 O Skipper é a skill global que substitui as quatro famílias de "executar-fase": `ac-` (Achei),
 `ef-` (TemplateApp e DiarioApp, scripts idênticos; só a doc de perfis divergiu), `cc-`
@@ -195,8 +195,8 @@ Entra no motor para todos os repos:
 | `ef` E5 | Fechamento de épico por critério de sucesso medido (`MET-###`) | relatório final, quando o parser expõe épico |
 | `ef` E4 | Validadores de docs como gate; comando de "novo doc" para aprendizados | `verify` + `docs.new_doc_cmd` |
 
-Fica como opção, não default: snapshot/restore de estado em branch para o Claude Code na nuvem
-(`cc` C9) — decisão D3.
+Fica de fora: snapshot/restore de estado em branch para o Claude Code na nuvem (`cc` C9). O Skipper
+é só para desenvolvimento local na máquina do autor (D3); nenhum harness, runner ou estado em nuvem.
 
 ## 4. Adaptador `.skipper.toml`
 
@@ -283,7 +283,15 @@ vinculada ao SHA e ao digest do log.
 pré-voo (orquestrador propõe, autor confirma) ou override do autor; `alto` (`ef`) e `opus` (Achei)
 são lidos como alias de `complexo`. Complexo usa o implementador, revisor e árbitro do nível
 complexo; o fallback do implementador só existe no normal; o árbitro verifica critérios só no
-complexo. Havendo unidade complexa na fila, o **orquestrador** do run inteiro é o do nível complexo.
+complexo.
+
+**Orquestrador (D2):** é sempre a sessão em que o autor iniciou o run, com o modelo e o esforço que
+ele escolheu. A tabela §6.2 traz o orquestrador **recomendado** por nível. No pré-voo o Skipper confere
+o modelo/esforço efetivo da sessão e, se divergir do recomendado (inclusive quando a fila tem unidade
+complexa e a sessão está no nível normal), **alerta** com a recomendação e segue com o que o autor
+confirmar. Nunca troca nem recusa por isso. Quando o orquestrador escolhido é mais fraco que o árbitro
+do perfil, o árbitro escreve os briefings do pré-voo (regra do antigo "perfil leve" do Claude Code,
+que deixa de existir como perfil separado).
 
 A família `ef` já opera assim (alto sobe implementador **e** revisor); a assimetria do Achei iOS
 ("alto sem [Opus] sobe só o revisor") deixa de existir — decisão D1.
@@ -296,21 +304,21 @@ implementador da unidade.
 
 | Orquestrador | Papel | Normal | Complexo |
 |---|---|---|---|
-| **Claude Code** | Orquestrador | Opus 5.5 `medium` | Opus 5.5 `medium` |
+| **Claude Code** | Orquestrador (recomendado) | Opus 5.5 `medium` | Opus 5.5 `medium` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | Opus 5.5 `xhigh` |
 | | Revisor | Sonnet 5.5 `high` | GPT-6.1 Sol `xhigh` (Codex) |
 | | Árbitro | Opus 5.5 `high` | Opus 5.5 `high` |
 | | Fallback do implementador | Sonnet 5.5 `high` (pré-autorizado) | — |
-| **Codex** | Orquestrador | GPT-6 Luna `high` | GPT-6.2 Sol `medium` |
+| **Codex** | Orquestrador (recomendado) | GPT-6 Luna `high` | GPT-6.2 Sol `medium` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GLM-5.3 `high` (OpenCode) |
 | | Revisor | GLM-5.3 Flash `max` (OpenCode) | GPT-6.2 Sol `high` |
 | | Árbitro | GPT-6.2 Sol `medium` | GPT-6.2 Sol `high` |
-| **OpenCode** | Orquestrador | DeepSeek V4.1 Flash `high` | DeepSeek V4.1 Flash `max` |
+| **OpenCode** | Orquestrador (recomendado) | DeepSeek V4.1 Flash `high` | DeepSeek V4.1 Flash `max` |
 | | Implementador | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
 | | Revisor | GLM-5.3 Flash `max` | DeepSeek V4.1 Flash `high` |
 | | Árbitro | Sonnet 5.5 `high` (runner Claude) | Opus 5.5 `high` (runner Claude) |
 | | Fallback do implementador | GLM-5.3 Flash `max` (provider `opencode`) | — (`waiting_user`) |
-| **DSH** | Orquestrador | DeepSeek V4.1 Flash `max` | DeepSeek V4.1 Flash `max` |
+| **DSH** | Orquestrador (recomendado) | DeepSeek V4.1 Flash `max` | DeepSeek V4.1 Flash `max` |
 | | Implementador | Muse Ember 1.1 `max` | GPT-6.2 Sol `medium` (Codex) |
 | | Revisor | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
 | | Árbitro | GPT-6.2 Sol `high` (Codex) | GLM-5.3 `high` |
@@ -454,14 +462,14 @@ os agentes usam a conta dele. Nada de segredo no repo: tokens e configs ficam em
 `~/.config/secretaria/`. Como o repo é público, nenhum nome de cliente, caminho de dado real ou
 conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, no formato real.
 
-## 13. Decisões pendentes do autor
+## 13. Decisões do autor
 
-- **D1** — Nível complexo sobe implementador **e** revisor (como `ef` já faz). Custo: unidades "alto
+- **D1 (aceita)** — Nível complexo sobe implementador **e** revisor (como `ef` já faz). Custo: unidades "alto
   sem [Opus]" passam a usar o implementador forte (Claude Code: Opus `xhigh` em vez de DeepSeek; Codex
   e OpenCode: GLM-5.3 em vez de DeepSeek).
-- **D2** — Perfil leve do Claude Code (orquestrador Sonnet para filas de bugs): some, ou fica como
-  opção de orquestrador ortogonal aos dois níveis?
-- **D3** — Claude Code na nuvem (snapshot/restore do estado em branch, hoje só no `cc`): entra na
-  v1 como opção ou fica para depois?
-- **D4** — Notificações: adotar a versão do `cc` (disparadas pela transição de estado, com ledger)
-  para todos os repos, substituindo os ganchos manuais do Achei?
+- **D2 (decidida)** — Não há perfil leve. O orquestrador é o modelo/esforço com que o autor iniciou a
+  sessão; o Skipper alerta quando diverge do recomendado e segue com a escolha do autor (§6.1).
+- **D3 (decidida)** — Nada em nuvem, nem agora nem no futuro: só desenvolvimento local na máquina do
+  autor.
+- **D4 (aceita)** — Notificações disparadas pela transição de estado, com ledger, para todos os repos,
+  no lugar dos ganchos manuais do Achei.
