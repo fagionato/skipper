@@ -76,6 +76,46 @@ class MergeWrapperTests(Base):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads((self.root / "gh.json").read_text())[0]["state"], "OPEN")
 
+    def test_legacy_locks_are_acquired_in_fixed_order_together_with_the_new_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sh(root, "git", "init", "-q", root / "repo")
+            repo = root / "repo"
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "demo"\n\n'
+                '[locks]\nmerge = "new-merge.lock"\n'
+                'merge_legacy = ["legacy-a.lock", "legacy-b.lock"]\n',
+                encoding="utf-8",
+            )
+            child = (
+                "import fcntl, sys\n"
+                "path = sys.argv[1]\n"
+                "handle = open(path, 'a+')\n"
+                "try:\n"
+                "    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                "except BlockingIOError:\n"
+                "    sys.exit(7)\n"
+                "handle.close()\n"
+            )
+            with sk_merge_lock.repository_lock(repo) as locked:
+                self.assertEqual(locked, repo.resolve() / ".git" / "new-merge.lock")
+                for name in ("new-merge.lock", "legacy-a.lock", "legacy-b.lock"):
+                    self.assertTrue((repo / ".git" / name).is_file(), name)
+                for name in ("new-merge.lock", "legacy-a.lock", "legacy-b.lock"):
+                    blocked = subprocess.run(
+                        [sys.executable, "-B", "-c", child, str(repo / ".git" / name)],
+                        text=True, capture_output=True, timeout=10,
+                    )
+                    self.assertEqual(blocked.returncode, 7, (name, blocked.stderr))
+            after = subprocess.run(
+                [sys.executable, "-B", "-c",
+                 "import fcntl, sys; h = open(sys.argv[1], 'a+'); "
+                 "fcntl.flock(h.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); h.close()",
+                 str(repo / ".git" / "legacy-a.lock")],
+                text=True, capture_output=True, timeout=10,
+            )
+            self.assertEqual(after.returncode, 0, after.stderr)
+
     def test_wrapper_refuses_wrong_pr_base_or_head_before_merge(self):
         wt = self.prready()
         head = sh(wt, "git", "rev-parse", "HEAD")

@@ -15,18 +15,43 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
+import sk_config
+
+
+def _lock_sections(checkout):
+    try:
+        config = sk_config.try_load(checkout)
+    except sk_config.ConfigError as exc:
+        raise ValueError(str(exc)) from exc
+    return config if config is not None else sk_config.default_sections()
+
 
 @contextmanager
-def repository_lock(checkout):
+def repository_lock(checkout, config=None):
     common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                             cwd=checkout, text=True, capture_output=True, check=True).stdout.strip()
-    path = Path(common).resolve() / "achei-merge.lock"
-    with path.open("a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield path
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    root = Path(common).resolve()
+    sections = config if config is not None else _lock_sections(checkout)
+    locks = sections["locks"]
+    names = [locks["merge"]]
+    for name in locks.get("merge_legacy", []):
+        if name not in names:
+            names.append(name)
+    handles, paths = [], []
+    try:
+        for name in names:
+            path = root / name
+            handle = path.open("a+")
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            handles.append(handle)
+            paths.append(path)
+        yield paths[0]
+    finally:
+        for handle in reversed(handles):
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                handle.close()
 
 
 def main(argv=None):

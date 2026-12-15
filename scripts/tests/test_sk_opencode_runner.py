@@ -81,8 +81,9 @@ class Runner(unittest.TestCase):
         self.base = Path(os.path.realpath(self.temp.name))
         self.bin = self.base / "bin"
         self.bin.mkdir()
+        fixture = FIXTURES / "ios-android.skipper.toml"
         (self.base / ".skipper.toml").write_text(
-            '[project]\nid = "demo"\nname = "Demo"\n', encoding="utf-8"
+            fixture.read_text(encoding="utf-8"), encoding="utf-8"
         )
         fake = self.bin / "opencode"
         fake.write_text(FAKE.format(python=sys.executable), encoding="utf-8")
@@ -292,7 +293,7 @@ class Runner(unittest.TestCase):
             f'(subpath "{home}/Library/Developer/CoreSimulator")', profile
         )  # só o que existe
         self.assertNotIn(f'(subpath "{home}/Library/Developer")', profile)
-        self.assertIn(f'(literal "{home}/Library/Developer/Achei-sim.lock")', profile)
+        self.assertIn(f'(literal "{home}/Library/Developer/Demo-sim.lock")', profile)
         self.assertIn(f'(deny file-read-data file-write* (subpath "{home}"))', profile)
         self.assertIn(f'(subpath "{worktree}")', profile)
         self.assertIn(f'(subpath "{home}/.local/share/opencode")', profile)
