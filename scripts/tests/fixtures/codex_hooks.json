@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$(git rev-parse --show-toplevel)/scripts/sk_codex_quota.py\" hook --wait-seconds 690000",
+            "timeout": 691200,
+            "statusMessage": "Verificando pausa por cota do Skipper"
+          }
+        ]
+      }
+    ]
+  }
+}

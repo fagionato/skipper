@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""Runner Codex (implementador, revisor, árbitro), com um `codex` falso: nenhum modelo, rede ou custo."""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import sk_codex_runner as runner
+import sk_opencode_runner
+import sandbox_probe
+import sk_quota
+import sk_state
+
+SESSION = "01a1d5f7-5551-7c53-95e8-f6776905c1e5"
+MODEL, EFFORT = "gpt-6.1-sol", "xhigh"
+
+FAKE = """#!{python}
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+spec = json.load(open(os.path.join(here, "spec.json")))
+args = sys.argv[1:]
+stdin = sys.stdin.read() if args[:1] == ["exec"] else ""
+with open(os.path.join(here, "calls.jsonl"), "a") as fh:
+    fh.write(json.dumps({{"args": args, "cwd": os.getcwd(), "stdin": stdin,
+                         "env": sorted(os.environ)}}) + "\\n")
+
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+
+def opt(flag):
+    return args[args.index(flag) + 1]
+
+
+if args[:1] == ["--version"]:
+    print("codex-cli 0.0-test")
+elif args[:2] == ["login", "status"]:
+    print("Logged in using ChatGPT")
+elif args[:1] == ["exec"]:
+    configs = dict(c.split("=", 1) for c in [args[i + 1] for i, a in enumerate(args) if a == "-c"])
+    effort = json.loads(configs["model_reasoning_effort"])
+    full = "--dangerously-bypass-approvals-and-sandbox" in args
+    cwd = opt("-C") if "-C" in args else os.getcwd()
+    sid = spec.get("session", "{session}")
+    day = os.path.join(os.environ["CODEX_HOME"], "sessions", "2026", "11", "13")
+    os.makedirs(day, exist_ok=True)
+    turn = {{"model": spec.get("model", opt("-m")), "effort": spec.get("effort", effort),
+             "cwd": cwd, "approval_policy": "never",
+             "sandbox_policy": {{"type": spec.get("sandbox", "danger-full-access" if full else opt("-s"))}}}}
+    with open(os.path.join(day, "rollout-2026-11-13T00-00-00-" + sid + ".jsonl"), "w") as fh:
+        fh.write(json.dumps({{"type": "session_meta", "payload": {{"id": sid, "cwd": cwd,
+                             "originator": "codex_exec"}}}}) + "\\n")
+        fh.write(json.dumps({{"type": "turn_context", "payload": turn}}) + "\\n")
+    emit({{"type": "thread.started", "thread_id": sid}})
+    emit({{"type": "turn.started"}})
+    if spec["scenario"] == "touch":
+        open(os.path.join(cwd, "intruso.txt"), "w").write("x")
+    if spec["scenario"] == "error":
+        emit({{"type": "turn.failed", "error": {{"message": "Invalid value"}}}})
+        sys.exit(1)
+    if spec["scenario"] == "silent":
+        sys.exit(0)
+    if spec["scenario"] in ("deliver", "switch", "rewrite"):
+        import subprocess
+
+        def git(*a):
+            subprocess.run(["git", "-C", cwd, *a], check=True, capture_output=True)
+
+        if spec["scenario"] == "switch":
+            git("checkout", "-qb", "outra")
+        if spec["scenario"] == "rewrite":
+            git("commit", "-q", "--amend", "-m", "reescrito")
+        else:
+            open(os.path.join(cwd, "entrega.txt"), "a").write("x")
+            git("add", "entrega.txt")
+            git("commit", "-qm", "Entrega")
+        push = subprocess.run(["git", "-C", cwd, "push", "https://example.invalid/r.git", "HEAD"],
+                              capture_output=True, text=True)
+        open(os.path.join(here, "push.json"), "w").write(json.dumps(
+            {{"code": push.returncode, "stderr": push.stderr}}))
+    if spec["scenario"] == "touch-tracked":
+        open(os.path.join(cwd, "README.md"), "a").write("edit")
+    emit({{"type": "item.completed", "item": {{"id": "item_0", "type": "agent_message",
+                                             "text": spec["text"]}}}})
+    open(opt("-o"), "w").write(spec["text"])
+    emit({{"type": "turn.completed", "usage": {{}}}})
+"""
+
+
+class CodexRunnerBase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ac-codex-runner-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(os.path.realpath(self.temp.name))
+        (self.base / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n', encoding="utf-8"
+        )
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "codex"
+        fake.write_text(FAKE.format(python=sys.executable, session=SESSION), encoding="utf-8")
+        fake.chmod(0o755)
+        self.codex_home = self.base / "codex-home"
+        self.codex_home.mkdir()
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Teste")
+        self.git("config", "user.email", "teste@example.invalid")
+        (self.repo / "README.md").write_text("fixture\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Fixture")
+        self.git("checkout", "-qb", "feat/us-999-teste")
+        self.prompt = self.base / "prompt.md"
+        self.prompt.write_text("-- Revise a US-999 sintética.\n", encoding="utf-8")
+        self.run_dir = self.base / "run"
+        self.run_dir.mkdir()
+        self.set_profile({"model": MODEL, "effort": EFFORT, "runner": "codex"})
+        self.spec(scenario="ok", text="## Veredito\nAPROVAR")
+        patcher = mock.patch.dict(os.environ, {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "CODEX_HOME": str(self.codex_home),
+            "OPENAI_API_KEY": "segredo",
+            "GITHUB_TOKEN": "segredo",
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        quota = mock.patch.object(sk_quota, "check", return_value={"action": "continue", "warnings": []})
+        self.quota_check = quota.start()
+        self.addCleanup(quota.stop)
+        collect = mock.patch.object(sk_quota, "collect", return_value=([], ["codex: indisponível"]))
+        collect.start()
+        self.addCleanup(collect.stop)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def spec(self, **fields):
+        path = self.bin / "spec.json"
+        current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        path.write_text(json.dumps({**current, **fields}), encoding="utf-8")
+
+    def set_profile(self, reviewer_risk):
+        roles = {role: {"model": "claude-opus-5-5", "effort": "xhigh"}
+                 for role in ("orchestrator", "implementer", "reviewer")}
+        roles["reviewer_risk"] = reviewer_risk
+        (self.run_dir / "state.json").write_text(
+            json.dumps({"profile": {"harness": "claude", "roles": roles, "source": "Teste"}}),
+            encoding="utf-8")
+
+    def calls(self):
+        path = self.bin / "calls.jsonl"
+        return ([json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()]
+                if path.exists() else [])
+
+    def call(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = runner.main([*map(str, args)])
+        return code, json.loads(out.getvalue())
+
+    def review(self, *extra, review_round=1):
+        return self.call("run", "--run", self.run_dir, "--worktree", self.repo, "--unit", "US-999",
+                         "--review-round", review_round, "--prompt-file", self.prompt, *extra)
+
+
+class CodexRunner(CodexRunnerBase):
+    # ------------------------------------------------------------ execução e conferência
+
+    def test_review_runs_read_only_without_user_config_and_verifies_transcript(self):
+        code, result = self.review()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["verification"]["match"], result["verification"])
+        self.assertEqual(result["session"], SESSION)
+        self.assertIn("APROVAR", result["final_text"])
+        call = self.calls()[-1]
+        args = call["args"]
+        for flag in ("--ignore-user-config", "--ignore-rules", "--strict-config", "--json"):
+            self.assertIn(flag, args)
+        self.assertEqual(args[args.index("-s") + 1], "read-only")
+        self.assertEqual(args[args.index("-m") + 1], MODEL)
+        self.assertIn('model_reasoning_effort="xhigh"', args)
+        self.assertIn('web_search="disabled"', args)
+        self.assertIn('approval_policy="never"', args)
+        # Prompt pelo stdin: começa com "--" e mesmo assim não vira opção.
+        self.assertEqual(args[-1], "-")
+        self.assertTrue(call["stdin"].startswith("-- Revise"))
+        self.assertNotIn("OPENAI_API_KEY", call["env"])
+        self.assertNotIn("GITHUB_TOKEN", call["env"])
+        self.assertIn("CODEX_HOME", call["env"])
+        record = json.loads((self.run_dir / "external-agents/US-999-reviewer_risk-r1.json").read_text())
+        self.assertEqual((record["status"], record["runner"], record["verified"]),
+                         ("completed", "codex", True))
+
+    def test_effort_divergence_fails_verification(self):
+        self.spec(effort="high")
+        code, result = self.review()
+        self.assertEqual(code, 1)
+        self.assertFalse(result["verification"]["match"])
+        self.assertTrue(any("efforts" in r for r in result["verification"]["reasons"]))
+
+    def test_sandbox_divergence_fails_verification(self):
+        self.spec(sandbox="workspace-write")
+        code, result = self.review()
+        self.assertEqual(code, 1)
+        self.assertTrue(any("sandboxes" in r for r in result["verification"]["reasons"]))
+
+    def test_worktree_change_during_review_fails(self):
+        self.spec(scenario="touch")
+        code, result = self.review()
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errors"][-1]["type"], "worktree")
+
+    def test_exit_without_turn_completion_or_answer_fails(self):
+        self.spec(scenario="silent")
+        code, result = self.review()
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errors"][-1]["type"], "incomplete")
+        record = json.loads((self.run_dir / "external-agents/US-999-reviewer_risk-r1.json").read_text())
+        self.assertEqual(record["status"], "failed")
+
+    def test_empty_answer_fails(self):
+        self.spec(text="")
+        code, result = self.review()
+        self.assertEqual((code, result["status"]), (1, "failed"))
+
+    def test_edit_of_tracked_file_fails(self):
+        self.spec(scenario="touch-tracked")
+        code, result = self.review()
+        self.assertEqual((code, result["errors"][-1]["type"]), (1, "worktree"))
+
+    def test_dirty_worktree_is_refused_before_launch(self):
+        (self.repo / "README.md").write_text("sujo\n", encoding="utf-8")
+        code, result = self.review()
+        self.assertEqual(code, 2)
+        self.assertIn("não commitadas", result["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_model_error_is_reported(self):
+        self.spec(scenario="error")
+        code, result = self.review()
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errors"][0]["type"], "turn.failed")
+
+    def test_completed_round_is_not_relaunched(self):
+        self.assertEqual(self.review()[0], 0)
+        code, result = self.review()
+        self.assertEqual(code, 2)
+        self.assertIn("já tem resultado", result["error"])
+        self.assertEqual(self.review(review_round=2)[0], 0)
+
+    def test_round_three_requires_and_records_author_approval(self):
+        code, result = self.review(review_round=3)
+        self.assertEqual(code, 2)
+        self.assertIn("--author-approved", result["error"])
+        self.assertEqual(self.review("--author-approved", "   ", review_round=3)[0], 2)
+        # A flag é exclusiva da rodada 3.
+        self.assertEqual(self.review("--author-approved", "aprovo")[0], 2)
+        self.assertEqual(self.calls(), [])
+        approval = "Autor autorizou a 3ª rodada de review do BUG-999 na conversa"
+        code, result = self.review("--author-approved", approval, review_round=3)
+        self.assertEqual(code, 0, result)
+        self.assertEqual((result["review_round"], result["author_approval"]), (3, approval))
+        record = json.loads(
+            (self.run_dir / "external-agents/US-999-reviewer_risk-r3.json").read_text())
+        self.assertEqual((record["status"], record["review_round"], record["author_approval"]),
+                         ("completed", 3, approval))
+        evidence = json.loads(Path(result["result_file"]).read_text())
+        self.assertEqual(evidence["author_approval"], approval)
+        self.assertTrue(Path(result["result_file"]).name.startswith("reviewer_risk-US-999-r3-"))
+        # Rodadas 1 e 2 seguem iguais: sem a flag e sem o campo na evidência/registro.
+        code, result = self.review()
+        self.assertEqual(code, 0, result)
+        self.assertNotIn("author_approval", result)
+        record = json.loads(
+            (self.run_dir / "external-agents/US-999-reviewer_risk-r1.json").read_text())
+        self.assertNotIn("author_approval", record)
+
+    def test_native_reviewer_risk_profile_is_refused(self):
+        self.set_profile({"model": "claude-opus-5-5", "effort": "xhigh"})
+        code, result = self.review()
+        self.assertEqual(code, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_main_branch_is_refused(self):
+        self.git("checkout", "-q", "main")
+        code, _ = self.review()
+        self.assertEqual(code, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_arbiter_preflight_respects_codex_quota(self):
+        with mock.patch.object(sk_quota, "collect", return_value=(
+                [{"provider": "codex", "bucket": "codex", "window": "short",
+                  "used_percent": 95, "resets_at": 2e9}], [])):
+            code, result = self.call("run", "--worktree", self.repo, "--role", "arbiter", "--call", "prevoo",
+                                     "--model", MODEL, "--effort", "high", "--out-dir", self.base / "o",
+                                     "--prompt-file", self.prompt)
+        self.assertEqual((code, result["status"]), (10, "quota_paused"), result)
+        self.assertEqual(self.calls(), [])
+
+    def test_quota_pause_does_not_start_model(self):
+        self.quota_check.return_value = {"action": "wait", "reason": "quota"}
+        code, result = self.review()
+        self.assertEqual((code, result["status"]), (10, "quota_paused"))
+        self.assertEqual(self.calls(), [])
+
+    def test_probe_checks_login_model_and_transcript(self):
+        code, result = self.call("probe", "--model", MODEL, "--effort", EFFORT,
+                                 "--worktree", self.repo, "--out-dir", self.base / "probe")
+        self.assertEqual(code, 0, result)
+        self.assertEqual([c["name"] for c in result["checks"]],
+                         ["codex", "login", "modelo responde", "sessão confere"])
+
+    def test_verify_by_session(self):
+        self.review()
+        code, result = self.call("verify", "--run", self.run_dir, "--worktree", self.repo,
+                                 "--session", SESSION)
+        self.assertEqual(code, 0, result)
+
+    def test_status_of_shared_registry_lists_codex_review(self):
+        self.review()
+        groups = sk_opencode_runner.cmd_status(mock.Mock(run=str(self.run_dir)))
+        self.assertEqual([r["runner"] for r in groups["finished"]], ["codex"])
+
+    # ------------------------------------------------------------ árbitro (OpenCode)
+
+    def set_arbiter_profile(self, arbiter=None, harness="opencode"):
+        roles = {role: {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"}
+                 for role in ("orchestrator", "implementer", "reviewer")}
+        if arbiter is not None:
+            roles["arbiter"] = arbiter
+        (self.run_dir / "state.json").write_text(
+            json.dumps({"profile": {"harness": harness, "roles": roles, "source": "Teste"}}),
+            encoding="utf-8")
+
+    def arbitrate(self, *extra, call="triagem-r1"):
+        return self.call("run", "--run", self.run_dir, "--worktree", self.repo, "--unit", "US-999",
+                         "--role", "arbiter", "--call", call, "--prompt-file", self.prompt, *extra)
+
+    def test_arbiter_runs_with_opencode_profile_and_records_by_call(self):
+        self.set_arbiter_profile({"model": MODEL, "effort": "high", "runner": "codex"})
+        self.spec(effort="high")
+        code, result = self.arbitrate()
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["verification"]["match"], result["verification"])
+        self.assertEqual((result["role"], result["call"], result["effort"]),
+                         ("arbiter", "triagem-r1", "high"))
+        args = self.calls()[-1]["args"]
+        self.assertEqual(args[args.index("-s") + 1], "read-only")
+        self.assertIn('model_reasoning_effort="high"', args)
+        record = json.loads((self.run_dir / "external-agents/US-999-arbiter-triagem-r1.json").read_text())
+        self.assertEqual((record["status"], record["runner"], record["verified"], record["role"],
+                          record["call"]), ("completed", "codex", True, "arbiter", "triagem-r1"))
+        self.assertTrue(Path(result["result_file"]).name.startswith("arbiter-US-999-triagem-r1-"))
+        groups = sk_opencode_runner.cmd_status(mock.Mock(run=str(self.run_dir)))
+        self.assertEqual([r["role"] for r in groups["finished"]], ["arbiter"])
+        # Outro rótulo é outra chamada; o mesmo rótulo concluído é reconciliado, não relançado.
+        self.assertEqual(self.arbitrate(call="criterios")[0], 0)
+        code, result = self.arbitrate()
+        self.assertEqual(code, 2)
+        self.assertIn("já tem resultado", result["error"])
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_arbiter_label_and_round_flags_are_validated(self):
+        self.set_arbiter_profile({"model": MODEL, "effort": "high", "runner": "codex"})
+        for label in ("Triagem", "a b", "x" * 33, "../x"):
+            with self.subTest(label=label):
+                self.assertEqual(self.arbitrate(call=label)[0], 2)
+        code, result = self.arbitrate("--review-round", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("--call", result["error"])
+        code, _ = self.call("run", "--run", self.run_dir, "--worktree", self.repo, "--unit", "US-999",
+                            "--role", "arbiter", "--prompt-file", self.prompt)
+        self.assertEqual(code, 2)
+        # --call fora do árbitro, e revisão sem rodada.
+        self.assertEqual(self.review("--call", "x")[0], 2)
+        self.assertEqual(self.call("run", "--run", self.run_dir, "--worktree", self.repo,
+                                   "--unit", "US-999", "--prompt-file", self.prompt)[0], 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_arbiter_profile_must_exist_and_use_codex_runner(self):
+        for profile in (
+            dict(arbiter=None),
+            dict(arbiter={"model": "opencode/claude-sonnet-5-5", "effort": "max"}),
+            dict(arbiter={"model": MODEL, "effort": "high", "runner": "codex"}, harness="codex"),
+        ):
+            with self.subTest(profile=profile):
+                self.set_arbiter_profile(**profile)
+                self.assertEqual(self.arbitrate()[0], 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_arbiter_profile_effort_divergence_fails_verification(self):
+        self.set_arbiter_profile({"model": MODEL, "effort": "high", "runner": "codex"})
+        self.spec(effort="medium")
+        code, result = self.arbitrate()
+        self.assertEqual(code, 1)
+        self.assertTrue(any("efforts" in r for r in result["verification"]["reasons"]))
+
+    def test_arbiter_verify_and_probe_by_role(self):
+        self.set_arbiter_profile({"model": MODEL, "effort": "high", "runner": "codex"})
+        self.spec(effort="high")
+        self.arbitrate()
+        code, result = self.call("verify", "--run", self.run_dir, "--role", "arbiter",
+                                 "--worktree", self.repo, "--session", SESSION)
+        self.assertEqual(code, 0, result)
+        code, result = self.call("probe", "--run", self.run_dir, "--role", "arbiter",
+                                 "--worktree", self.repo, "--out-dir", self.base / "probe")
+        self.assertEqual((code, result["effort"]), (0, "high"), result)
+
+    def test_arbiter_preflight_without_run_uses_explicit_model_and_main_checkout(self):
+        self.git("checkout", "-q", "main")
+        self.spec(effort="high")
+        out = self.base / "prevoo"
+        code, result = self.call("run", "--worktree", self.repo, "--role", "arbiter", "--call", "prevoo",
+                                 "--model", MODEL, "--effort", "high", "--out-dir", out,
+                                 "--prompt-file", self.prompt)
+        self.assertEqual(code, 0, result)
+        self.assertEqual((result["unit"], result["call"]), (None, "prevoo"))
+        self.assertTrue(result["verification"]["match"], result["verification"])
+        self.assertTrue(Path(result["result_file"]).parent == out)
+        self.assertEqual(list(self.run_dir.glob("external-agents/*")), [])
+        # Sem --run, a unidade só é dispensada para o árbitro; sem --out-dir não há onde guardar.
+        self.assertEqual(self.call("run", "--worktree", self.repo, "--role", "arbiter", "--call", "prevoo",
+                                   "--model", MODEL, "--effort", "high",
+                                   "--prompt-file", self.prompt)[0], 2)
+        self.assertEqual(self.call("run", "--worktree", self.repo, "--call", "x", "--model", MODEL,
+                                   "--effort", "high", "--out-dir", out,
+                                   "--prompt-file", self.prompt)[0], 2)
+
+    def test_legacy_reviewer_calls_still_work_without_role(self):
+        self.set_arbiter_profile({"model": MODEL, "effort": "high", "runner": "codex"})
+        self.set_profile({"model": MODEL, "effort": EFFORT, "runner": "codex"})
+        code, result = self.review()
+        self.assertEqual((code, result["role"], result["call"]), (0, "reviewer_risk", None), result)
+        self.assertTrue((self.run_dir / "external-agents/US-999-reviewer_risk-r1.json").is_file())
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("sandbox-exec"), "exige sandbox-exec")
+class CodexImplementer(CodexRunnerBase):
+    def set_role(self, role="implementer", model="gpt-6-luna", effort="high"):
+        roles = {name: {"model": "claude-opus-5-5", "effort": "xhigh"}
+                 for name in ("orchestrator", "implementer", "reviewer")}
+        roles[role] = {"model": model, "effort": effort, "runner": "codex"}
+        (self.run_dir / "state.json").write_text(
+            json.dumps({"profile": {"harness": "claude", "roles": roles, "source": "Teste"}}),
+            encoding="utf-8")
+
+    def implement(self, *extra, role="implementer", probe=True):
+        # BUG-294 (sonda estreitada na review #783): só os papéis de IMPLEMENTER_ROLES embrulham
+        # o processo em sandbox-exec; revisor/árbitro rodam o codex direto e as recusas/quota
+        # são pré-lançamento — esses testes rodam em qualquer ambiente. `probe=False` é para o
+        # teste de quota, cuja recusa também é pré-lançamento.
+        if probe and "--dry-run" not in extra and role in runner.IMPLEMENTER_ROLES:
+            sandbox_probe.skip_if_nested_sandbox_unavailable(self)
+        return self.call("run", "--run", self.run_dir, "--worktree", self.repo, "--unit", "US-999",
+                         "--role", role, "--prompt-file", self.prompt, *extra)
+
+    def setUp(self):
+        super().setUp()
+        self.set_role()
+        self.spec(scenario="deliver", text="## Relatório final\nEntreguei.")
+
+    def test_full_access_runs_inside_the_skill_sandbox_and_delivers(self):
+        code, result = self.implement()
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["verification"]["match"], result["verification"])
+        self.assertEqual(result["verification"]["expected"]["sandbox"], "danger-full-access")
+        self.assertTrue(result["delivery"]["complete"])
+        call = self.calls()[-1]
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", call["args"])
+        self.assertIn("--ignore-rules", call["args"])
+        self.assertNotIn("-s", call["args"])
+        self.assertIn("Você é o implementador", call["stdin"])
+        self.assertIn("Co-Authored-By: Codex gpt-6-luna", call["stdin"])
+        self.assertNotIn("GITHUB_TOKEN", call["env"])
+        self.assertEqual(Path(result["result_file"]).parent, self.run_dir / "evidence")
+        record = json.loads((self.run_dir / "external-agents/US-999.json").read_text())
+        self.assertEqual((record["status"], record["runner"], record["role"], record["verified"]),
+                         ("completed", "codex", "implementer", True))
+
+    def test_push_is_blocked_by_the_git_environment(self):
+        self.assertEqual(self.implement()[0], 0)
+        push = json.loads((self.bin / "push.json").read_text())
+        self.assertNotEqual(push["code"], 0)
+        self.assertIn("/dev/null", push["stderr"])
+
+    def test_profile_denies_writes_to_codex_config_and_other_agents(self):
+        code, result = self.implement("--dry-run")
+        self.assertEqual(code, 0, result)
+        profile = result["sandbox_profile"]
+        self.assertEqual(result["argv"][:2], ["sandbox-exec", "-f"])
+        deny = profile.strip().splitlines()[-1]
+        self.assertTrue(deny.startswith("(deny file-write*"), deny)
+        for name in ("config.toml", "hooks.json", "rules", "skills", "AGENTS.md"):
+            self.assertIn(f'{self.codex_home}/{name}"', deny)
+        self.assertNotIn(".local/share/opencode", profile)
+
+    def test_resume_continues_the_session(self):
+        code, result = self.implement("--session", SESSION)
+        self.assertEqual(code, 0, result)
+        args = self.calls()[-1]["args"]
+        self.assertEqual(args[:2], ["exec", "resume"])
+        self.assertEqual(args[-2:], [SESSION, "-"])
+        self.assertNotIn("-C", args)
+        self.assertEqual(self.implement("--session", "ultima")[0], 2)
+
+    def test_missing_report_or_dirty_tree_is_incomplete(self):
+        self.spec(text="pronto")
+        code, result = self.implement()
+        self.assertEqual((code, result["status"]), (1, "incomplete"), result)
+
+    def test_branch_switch_and_history_rewrite_fail(self):
+        for scenario, kind in (("rewrite", "history"), ("switch", "branch")):
+            with self.subTest(scenario=scenario):
+                self.spec(scenario=scenario)
+                code, result = self.implement()
+                self.assertEqual((code, result["status"]), (1, "failed"), result)
+                self.assertIn(kind, [e["type"] for e in result["errors"]])
+                self.git("checkout", "-q", "feat/us-999-teste")
+
+    def test_risk_and_fallback_roles_are_accepted(self):
+        for role in ("implementer_risk", "implementer_fallback"):
+            with self.subTest(role=role):
+                self.set_role(role)
+                code, result = self.implement(role=role)
+                self.assertEqual((code, result["role"]), (0, role), result)
+
+    def test_normal_reviewer_runs_read_only(self):
+        self.set_role("reviewer", "gpt-6.1-sol")
+        self.spec(scenario="ok", text="## Veredito\nAPROVAR")
+        code, result = self.implement("--review-round", "1", role="reviewer")
+        self.assertEqual(code, 0, result)
+        args = self.calls()[-1]["args"]
+        self.assertEqual(args[args.index("-s") + 1], "read-only")
+        self.assertTrue((self.run_dir / "external-agents/US-999-reviewer-r1.json").is_file())
+
+    def test_arbiter_runs_on_claude_profile(self):
+        self.set_role("arbiter", "gpt-6.1-sol")
+        self.spec(scenario="ok", text="## Decisão\nmanter")
+        code, result = self.implement("--call", "triagem-r1", role="arbiter")
+        self.assertEqual(code, 0, result)
+
+    def test_read_only_roles_refuse_session_and_extra_access(self):
+        self.set_role("reviewer", "gpt-6.1-sol")
+        for extra in (["--session", SESSION], ["--allow-rw", str(self.base)]):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.implement("--review-round", "1", *extra, role="reviewer")[0], 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_quota_pause_does_not_start_implementer(self):
+        self.quota_check.return_value = {"action": "wait", "reason": "quota"}
+        code, result = self.implement(probe=False)
+        self.assertEqual((code, result["status"]), (10, "quota_paused"))
+        self.assertEqual(self.calls(), [])
+
+
+class CodexProfileValidation(unittest.TestCase):
+    def profile(self, harness="claude", **roles):
+        base = {r: {"model": "claude-opus-5-5", "effort": "xhigh"}
+                for r in ("orchestrator", "implementer", "reviewer")}
+        return {"harness": harness, "roles": {**base, **roles}}
+
+    def test_codex_runner_for_every_claude_role_but_the_orchestrator(self):
+        sol = {"model": "gpt-6.1-sol", "effort": "high", "runner": "codex"}
+        for role in sk_state.CLAUDE_CODEX_ROLES:
+            with self.subTest(role=role):
+                sk_state.validate_profile(self.profile(**{role: sol}))
+        for profile in (
+            self.profile(orchestrator=sol),
+            self.profile(implementer={"model": "claude-opus-5-5", "effort": "high", "runner": "codex"}),
+            self.profile("codex", reviewer_risk={"model": "gpt-6.1-sol", "effort": "xhigh",
+                                                 "runner": "codex"}),
+            self.profile(reviewer_risk={"model": "openai/gpt-6.1-sol", "effort": "xhigh",
+                                        "runner": "codex"}),
+        ):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                sk_state.validate_profile(profile)
+
+    def test_openai_models_never_run_on_opencode(self):
+        for model in ("opencode-go/gpt-6-luna", "opencode/gpt-6.1-sol"):
+            with self.subTest(model=model), self.assertRaises(ValueError) as caught:
+                sk_state.validate_profile(self.profile(
+                    implementer={"model": model, "effort": "high", "runner": "opencode"}))
+            self.assertIn("Codex", str(caught.exception))
+        sk_state.validate_profile(self.profile(
+            implementer={"model": "opencode-go/deepseek-v4.1-flash", "effort": "max",
+                         "runner": "opencode"}))
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(self.profile(
+                "opencode", reviewer={"model": "opencode-go/gpt-6-luna", "effort": "high"}))
+        # No Codex, GPT nativo é o próprio Codex.
+        sk_state.validate_profile(self.profile(
+            "codex", **{r: {"model": "gpt-6.1-sol", "effort": "high"}
+                        for r in ("orchestrator", "implementer", "reviewer")}))
+
+    def test_codex_runner_for_arbiter_on_claude_and_opencode(self):
+        sol = {"model": "gpt-6.1-sol", "effort": "high", "runner": "codex"}
+        opencode = {role: {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"}
+                    for role in ("orchestrator", "implementer", "reviewer")}
+        sk_state.validate_profile(
+            {"harness": "opencode", "roles": {**opencode, "arbiter": sol}})
+        sk_state.validate_profile(self.profile(arbiter=sol))
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(self.profile("codex", arbiter=sol))
+
+    def test_quota_sources_include_codex_arbiter_on_opencode(self):
+        state = {"orchestrator": {"harness": "opencode"},
+                 "profile": self.profile("opencode", arbiter={"model": "gpt-6.1-sol", "effort": "high",
+                                                              "runner": "codex"})}
+        self.assertEqual(sk_quota.sources_for(state), ["codex", "opencode"])
+
+    def test_codex_above_90_percent_pauses_a_claude_run_with_codex_implementer(self):
+        state = {"orchestrator": {"harness": "claude"},
+                 "profile": self.profile(implementer={"model": "gpt-6-luna", "effort": "high",
+                                                      "runner": "codex"})}
+        self.assertEqual(sk_quota.sources_for(state), ["claude", "codex"])
+        row = {"provider": "codex", "bucket": "codex", "window": "short", "resets_at": 2e9}
+        for used, action in ((90, "continue"), (91, "wait")):
+            with self.subTest(used=used):
+                self.assertEqual(
+                    sk_quota.evaluate({}, [{**row, "used_percent": used}], [])["action"], action)
+
+    def test_quota_sources_include_codex_runner(self):
+        state = {"orchestrator": {"harness": "claude"},
+                 "profile": self.profile(reviewer_risk={"model": "gpt-6.1-sol", "effort": "xhigh",
+                                                        "runner": "codex"})}
+        self.assertEqual(sk_quota.sources_for(state), ["claude", "codex"])
+
+
+if __name__ == "__main__":
+    unittest.main()

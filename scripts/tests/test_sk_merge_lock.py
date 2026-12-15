@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Coordenação entre processos/runs e worktrees, sem GitHub real."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sk_merge_lock
+from test_sk_unit import Base, sh
+
+CHILD = '''import sys
+sys.path.insert(0, sys.argv[1])
+from sk_merge_lock import repository_lock
+with repository_lock(sys.argv[2]) as path:
+    print(path, flush=True)
+'''
+
+
+class RepositoryLockTests(unittest.TestCase):
+    def test_worktrees_and_different_runs_share_lock_but_unrelated_repository_does_not(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("repo", "other"):
+                sh(root, "git", "init", "-q", root / name)
+            repo = root / "repo"
+            sh(repo, "git", "config", "user.name", "Fixture")
+            sh(repo, "git", "config", "user.email", "fixture@example.invalid")
+            sh(repo, "git", "commit", "--allow-empty", "-qm", "init")
+            wt = root / "worktree"
+            sh(repo, "git", "worktree", "add", "-qb", "feature", wt)
+            argv = [sys.executable, "-B", "-c", CHILD, str(Path(sk_merge_lock.__file__).parent)]
+            with sk_merge_lock.repository_lock(repo) as path:
+                blocked = subprocess.Popen([*argv, str(wt)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                self.addCleanup(lambda: blocked.kill() if blocked.poll() is None else None)
+                # A different repository finishes while this repository is locked.
+                other = subprocess.run([*argv, str(root / "other")], text=True, capture_output=True, timeout=10)
+                self.assertEqual(other.returncode, 0, other.stderr)
+                self.assertIsNone(blocked.poll())
+            output, errors = blocked.communicate(timeout=10)
+            self.assertEqual(blocked.returncode, 0, errors)
+            self.assertEqual(Path(output.strip()), path)
+            # Process death releases the OS lock; no stale directory/owner recovery is needed.
+            holder = subprocess.Popen([sys.executable, "-B", "-c",
+                'import sys,time;sys.path.insert(0,sys.argv[1]);from sk_merge_lock import repository_lock\n'
+                'with repository_lock(sys.argv[2]):\n print("locked",flush=True);time.sleep(60)',
+                str(Path(sk_merge_lock.__file__).parent), str(repo)], stdout=subprocess.PIPE, text=True)
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            holder.terminate()
+            holder.wait(timeout=10)
+            holder.stdout.close()
+            recovered = subprocess.run([*argv, str(wt)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+
+
+class MergeWrapperTests(Base):
+    def wrapper(self, wt, head):
+        return subprocess.run([sys.executable, "-B", str(Path(sk_merge_lock.__file__)), "--repo", wt, "--",
+                               "gh", "pr", "merge", "1", "--merge", "--match-head-commit", head],
+                              text=True, capture_output=True)
+
+    def test_wrapper_merges_with_exact_head_on_free_repository(self):
+        wt = self.prready()
+        result = self.wrapper(wt, sh(wt, "git", "rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.root / "gh.json").read_text())[0]["state"], "MERGED")
+
+    def test_wrapper_blocks_stale_base_before_remote_side_effect(self):
+        wt = self.prready()
+        self.advance_main()
+        result = self.wrapper(wt, sh(wt, "git", "rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads((self.root / "gh.json").read_text())[0]["state"], "OPEN")
+
+    def test_wrapper_refuses_wrong_pr_base_or_head_before_merge(self):
+        wt = self.prready()
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        path = self.root / "gh.json"
+        original = json.loads(path.read_text())
+        for field, value in (("baseRefName", "develop"), ("headRefOid", "f" * 40), ("state", "CLOSED")):
+            with self.subTest(field=field):
+                db = json.loads(json.dumps(original))
+                db[0][field] = value
+                path.write_text(json.dumps(db))
+                result = self.wrapper(wt, head)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotEqual(json.loads(path.read_text())[0]["state"], "MERGED")
+
+    def test_ios_and_android_unit_merges_use_the_shared_repository_lock(self):
+        import sk_unit
+        from unittest import mock
+        original = sk_merge_lock.repository_lock
+        seen = []
+        from contextlib import contextmanager
+        @contextmanager
+        def trace(repo):
+            seen.append(repo)
+            with original(repo):
+                yield
+        self.prready()
+        with mock.patch.object(sk_unit.sk_merge_lock, "repository_lock", trace):
+            self.ok("merge")
+        self.assertEqual(seen, [str(self.can)])
