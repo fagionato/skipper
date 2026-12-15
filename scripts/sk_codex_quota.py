@@ -8,6 +8,7 @@ import math
 import os
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -19,8 +20,12 @@ import sk_state
 PAUSE_TEMPLATE = "Aguardando a renovação da cota do Skipper ({project})."
 
 
+def _single_line(value):
+    return " ".join(unicodedata.normalize("NFC", str(value)).split())
+
+
 def pause_message(project_name):
-    return PAUSE_TEMPLATE.format(project=project_name)
+    return PAUSE_TEMPLATE.format(project=_single_line(project_name))
 
 
 def owns_run(state, session):
@@ -112,7 +117,8 @@ def handle_stop(event, root, wait_seconds):
     message = event.get("last_assistant_message")
     if not isinstance(message, str):
         return {}
-    last_line = message.rstrip().splitlines()[-1:]
+    normalized = unicodedata.normalize("NFC", message)
+    last_line = normalized.rstrip().splitlines()[-1:]
     if not last_line:
         return {}
     matches = []
@@ -144,13 +150,15 @@ def main():
     arm_parser.add_argument("--run", type=Path, required=True)
     hook_parser = sub.add_parser("hook")
     hook_parser.add_argument("--wait-seconds", type=float, required=True)
+    hook_parser.add_argument("--root", type=Path,
+                             help="raiz de execuções visível ao hook (default: adaptador/env)")
     args = parser.parse_args()
     if args.command == "arm":
         run_dir = args.run.resolve()
         try:
             expected_root = sk_state.default_root().resolve()
-        except sk_config.ConfigError:
-            expected_root = run_dir.parent
+        except sk_config.ConfigError as exc:
+            parser.error(str(exc))
         if run_dir.parent != expected_root:
             parser.error("o run precisa estar na raiz de execuções visível ao hook")
         try:
@@ -161,10 +169,14 @@ def main():
         return
     if not math.isfinite(args.wait_seconds) or args.wait_seconds <= 0:
         parser.error("--wait-seconds deve ser finito e positivo")
-    try:
-        root = sk_state.default_root()
-    except sk_config.ConfigError as exc:
-        parser.error(str(exc))
+    if args.root is not None:
+        root = args.root.expanduser()
+    else:
+        try:
+            root = sk_state.default_root()
+        except sk_config.ConfigError as exc:
+            print(f"sk_codex_quota: {exc}", file=sys.stderr)
+            return 1
     try:
         response = handle_stop(json.load(sys.stdin), root, args.wait_seconds)
     except SystemExit:

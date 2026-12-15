@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -160,7 +161,87 @@ class CodexQuotaHookTests(unittest.TestCase):
             sk_state.load_state(self.run)["quota"]["heartbeat_schedule"]["basis"], "backoff"
         )
 
+    def test_arm_without_config_or_env_fails_closed(self):
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("SKIPPER_EXEC_ROOT", "ACHEI_EXEC_ROOT")
+        }
+        env["CODEX_THREAD_ID"] = "codex-thread"
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "sk_codex_quota.py"),
+             "arm", "--run", str(self.run)],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(".skipper.toml", proc.stderr)
+        self.assertNotIn("Aguardando", proc.stdout)
+
+    def test_hook_accepts_explicit_root_and_avoids_argparse_error_on_config(self):
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("SKIPPER_EXEC_ROOT", "ACHEI_EXEC_ROOT")
+        }
+        event = {"hook_event_name": "Stop", "session_id": "another-thread",
+                 "last_assistant_message": "x"}
+        with_root = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "sk_codex_quota.py"),
+             "hook", "--wait-seconds", "10", "--root", str(self.root)],
+            cwd=self.root,
+            env=env,
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(with_root.returncode, 0, with_root.stderr)
+        self.assertEqual(json.loads(with_root.stdout), {})
+        no_root = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "sk_codex_quota.py"),
+             "hook", "--wait-seconds", "10"],
+            cwd=self.root,
+            env=env,
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(no_root.returncode, 1)
+        self.assertIn(".skipper.toml", no_root.stderr)
+        self.assertNotIn("usage:", no_root.stderr)
+
+    def test_handle_stop_matches_nfd_pause_message(self):
+        state = sk_state.load_state(self.run)
+        state["project"] = {"id": "demo", "name": "Projeto A\u00e7\u00e3o"}
+        sk_state.save_state(self.run, state)
+        nfd = unicodedata.normalize("NFD", hook.pause_message("Projeto A\u00e7\u00e3o"))
+        self.event["last_assistant_message"] = f"Checkpoint salvo.\n\n{nfd}"
+        with patch.object(hook, "wait_for_release", return_value={"decision": "block"}) as wait:
+            self.assertEqual(hook.handle_stop(self.event, self.root, 1000),
+                             {"decision": "block"})
+        wait.assert_called_once_with(self.run, "codex-thread", self.ticket, 1000)
+
+    def test_pause_message_and_state_project_name_collapse_line_breaks(self):
+        self.assertEqual(
+            hook.pause_message("Projeto\nQuebrado"),
+            "Aguardando a renova\u00e7\u00e3o da cota do Skipper (Projeto Quebrado).",
+        )
+        state = sk_state.load_state(self.run)
+        state["project"] = {"id": "demo", "name": "Projeto\nQuebrado"}
+        sk_state.save_state(self.run, state)
+        self.assertEqual(sk_state.project_name(state), "Projeto Quebrado")
+        self.event["last_assistant_message"] = (
+            "Checkpoint salvo.\n\n" + hook.pause_message("Projeto Quebrado")
+        )
+        with patch.object(hook, "wait_for_release", return_value={"decision": "block"}) as wait:
+            self.assertEqual(hook.handle_stop(self.event, self.root, 1000),
+                             {"decision": "block"})
+        wait.assert_called_once_with(self.run, "codex-thread", self.ticket, 1000)
+
     def test_project_hook_config_runs_the_command_for_an_unrelated_thread_as_noop(self):
+        """Fixture congelada; reapontar para o arquivo publicado do hooks.json na S3."""
         repo = Path(__file__).resolve().parents[2]
         fixture = Path(__file__).resolve().parent / "fixtures" / "codex_hooks.json"
         config = json.loads(fixture.read_text())
