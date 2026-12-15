@@ -2297,6 +2297,7 @@ class ConcurrentIntegrationTests(Base):
     def test_integration_checks_without_integration_commands_fails_citing_key(self):
         self.ready()
         self.race()
+        self.ok("integration-prepare")
         self.write_config(
             '[project]\nid = "demo"\nname = "Demo"\n\n'
             '[delivery.android]\neach_sha = ["make android-test"]\n'
