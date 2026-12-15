@@ -1416,7 +1416,10 @@ class AndroidPostMergeCleanupTests(Base):
         self.assertEqual(writer["failures"], 0)  # nenhuma remoção enquanto o escritor vive
         self.assertEqual(polls, [True, True, False])
         self.assertFalse(cache.exists())
-        self.assertEqual(sleep.call_count, 2)
+        # Conta só as esperas do poll do Gradle (GRADLE_STOP_POLL_SECONDS = 0): o patch troca o
+        # time.sleep global, e o Popen.wait(timeout=...) da stdlib também chama sleep enquanto espera
+        # git/gh/gradlew — contar tudo tornava o teste instável (falhava com 96 != 2).
+        self.assertEqual(sum(1 for call in sleep.call_args_list if call.args == (0,)), 2)
         self.assertIn("cache_gradle_removido", out["done"])
         self.assertFalse(any("ainda usam o cache" in w for w in out.get("warnings", [])), out)
 
