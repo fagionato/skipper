@@ -1059,6 +1059,25 @@ def emit(ctx_or_none, step, unit, ok, failed, extra=None, done=None):
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def unit_notification_confirmed(batch, unit_id) -> bool:
+    """Envio de conclusão da unidade confirmado no batch.
+
+    Credita pela união das chaves pré-gravadas (staged): o laço de pendings de
+    um item pode confirmar a chave staged por outro item do mesmo batch.
+    """
+    staged = set()
+    for item in batch:
+        staged |= set(item.get("staged_keys") or ())
+    return any(
+        result.get("key") in staged
+        and result.get("status") == "confirmed"
+        and result.get("event") in ("unit_done", "user_story_done")
+        and str(result.get("unit") or "") == unit_id
+        for item in batch
+        for result in item.get("results") or []
+    )
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     ctx = None
@@ -1078,20 +1097,7 @@ def main(argv=None) -> int:
             code, failed = 1, {"check": exc.check, "detail": exc.detail}
             ctx.data.update(getattr(exc, "extra", {}))
         if getattr(ctx, "notification_requested", False) and batch:
-            confirmed = False
-            for item in batch:
-                staged = item.get("staged_keys") or set()
-                for result in item.get("results") or []:
-                    if (
-                        result.get("key") in staged
-                        and result.get("status") == "confirmed"
-                        and result.get("event") in ("unit_done", "user_story_done")
-                        and str(result.get("unit") or "") == ctx.unit_id
-                    ):
-                        confirmed = True
-                        break
-                if confirmed:
-                    break
+            confirmed = unit_notification_confirmed(batch, ctx.unit_id)
             if confirmed:
                 ctx.done.append("notificado")
         ctx.heartbeat()

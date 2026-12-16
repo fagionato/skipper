@@ -2778,6 +2778,19 @@ class MergeTests(Base):
         self.assertEqual(entries[-1]["status"], "pending")
         self.assertIn("error", entries[-1])
 
+    def test_notificado_credita_chave_staged_confirmada_por_outro_item_do_batch(self):
+        key = "user_story_done|US-1|t1"
+        batch = [
+            {"staged_keys": set(), "results": [
+                {"key": key, "status": "confirmed", "event": "user_story_done", "unit": "US-1"},
+            ]},
+            {"staged_keys": {key}, "results": []},
+        ]
+        self.assertTrue(sk_unit.unit_notification_confirmed(batch, "US-1"))
+        self.assertFalse(sk_unit.unit_notification_confirmed(batch, "US-2"))
+        batch[0]["results"][0]["status"] = "pending"
+        self.assertFalse(sk_unit.unit_notification_confirmed(batch, "US-1"))
+
     def test_notificado_ausente_quando_evento_e_filtrado(self):
         fixture = (Path(__file__).resolve().parent / "fixtures" / "ios-android.skipper.toml").read_text(encoding="utf-8")
         self.write_config(fixture + '\n[notify]\nevents = ["needs_user"]\n')
