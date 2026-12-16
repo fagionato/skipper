@@ -11,6 +11,7 @@ from pathlib import Path
 
 import sk_done
 import sk_state
+import sk_tests
 import sk_unit
 import sk_unit_core
 from .base import DeliveryProfile, capture_result, make_result, validate_brief_budget
@@ -208,6 +209,25 @@ class StandardProfile(DeliveryProfile):
 
     # ---- evidência ----
     def evidence_collect(self, ctx) -> dict:
+        head = (
+            sk_unit.rev(ctx.wt, "HEAD")
+            if ctx.wt and Path(ctx.wt).is_dir()
+            else None
+        )
+        if head:
+            ok, proof, _reason = sk_tests.check_proven(ctx.run_dir, head, "full")
+            if ok:
+                return make_result(
+                    done=["prova_reutilizada"],
+                    data={
+                        "evidence": {
+                            "proven": True,
+                            "sha": head,
+                            "proof": str(sk_tests.proof_path(ctx.run_dir, head, "full")),
+                            "suite": (proof or {}).get("log"),
+                        }
+                    },
+                )
         runs = sorted(
             Path(ctx.wt).glob("build/validation/test-*/run.json"),
             key=lambda p: p.stat().st_mtime,
@@ -223,12 +243,84 @@ class StandardProfile(DeliveryProfile):
         out = {"suite": str(suite), "source": str(latest)}
         done = ["suite"]
         flakes = latest.parent / "flakes.txt"
+        flake_lines = []
         if flakes.is_file():
             dest = ctx.run_dir / f"evidence-{ctx.unit_l}-flakes.txt"
             shutil.copy2(flakes, dest)
             out["flakes"] = str(dest)
+            flake_lines = [
+                line.strip()
+                for line in flakes.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
             done.append("flakes")
+        if head:
+            proof = sk_tests.record_proof(
+                ctx.run_dir, head, "full", suite, 0, flakes=flake_lines
+            )
+            out["sha"] = head
+            out["proof"] = str(sk_tests.proof_path(ctx.run_dir, head, "full"))
+            out["digest"] = proof["digest"]
+            done.append("prova")
         return make_result(done=done, data={"evidence": out})
+
+    # ---- gate do candidato ----
+    def _candidate_gate_impl(self, ctx, args):
+        ctx.need_worktree()
+        if sk_unit.branch_of(ctx.wt) != ctx.branch:
+            raise sk_unit_core.Fail(
+                "branch",
+                f"branch da worktree {sk_unit.branch_of(ctx.wt)!r} difere da registrada {ctx.branch!r}",
+            )
+        dirty = sk_unit.dirty_files(ctx.wt)
+        if dirty:
+            raise sk_unit_core.Fail("dirty", "worktree suja", files=dirty)
+        head = sk_unit.rev(ctx.wt, "HEAD")
+        if not head:
+            raise sk_unit_core.Fail("head", "não foi possível ler HEAD da worktree")
+        ok, proof, _reason = sk_tests.check_proven(ctx.run_dir, head, "full")
+        if ok:
+            record = {**(proof or {}), "head_sha": head, "reused": True}
+            ctx.done.append("prova_reutilizada")
+            ctx.out(test_gate=record)
+            return
+        verify = ctx.config["verify"]
+        full = str(verify.get("full") or "").strip()
+        if not full:
+            raise sk_unit_core.Usage(
+                "verify.full vazio/ausente no .skipper.toml: declare o comando da suíte completa"
+            )
+        argv = sk_unit.command_argv(full, "verify.full")
+        ctx.heartbeat()
+        proc = sk_unit.run(
+            argv, ctx.wt, timeout=verify["long_cmd_timeout_s"]
+        )
+        evidence_dir = sk_tests.evidence_tests_dir(ctx.run_dir)
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        log_path = evidence_dir / f"{sk_tests.normalize_sha(head)}-full.log"
+        log_path.write_text(
+            (proc.stdout or "") + (proc.stderr or ""), encoding="utf-8"
+        )
+        stored = sk_tests.record_proof(
+            ctx.run_dir, head, "full", log_path, proc.returncode
+        )
+        record = {**stored, "head_sha": head, "reused": False}
+        ctx.log(
+            f"test-gate standard {head[:12]}: "
+            f"{'verde' if stored['passed'] else 'vermelho'} ({log_path})"
+        )
+        ctx.out(test_gate=record)
+        if proc.returncode != 0:
+            raise sk_unit_core.Fail(
+                "test_gate_failed",
+                f"{full} falhou no SHA {head[:12]}",
+                log=str(log_path),
+            )
+        ctx.done.append("test_gate")
+
+    def candidate_gate(self, ctx, args) -> dict:
+        result, _ = capture_result(ctx, self._candidate_gate_impl, ctx, args)
+        return result
 
     # ---- QA ----
     def _qa_prepare_impl(self, ctx, args):
