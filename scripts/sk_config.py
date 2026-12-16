@@ -26,6 +26,7 @@ Chaves desta fase:
   [verify]  bootstrap=[], build="", focused="", full="", map={glob = [alvos]},
             focused_join=" ", unmapped="full"|"none_warn", full_when=[],
             docs_globs=["docs/**", "*.md"], code_extensions=[...],
+            code_basenames=["Makefile", "Dockerfile", "Rakefile", "Gemfile", "Justfile"],
             docs_checks=[], long_cmd_timeout_s=600,
             bootstrap_timeout_s=900, qa_build_timeout_s=3600
             (chave desconhecida em [verify] é erro; focused com {tests} sem map avisa)
@@ -77,6 +78,10 @@ DEFAULT_VERIFY_CODE_EXTENSIONS = [
     ".swift", ".kt", ".kts", ".java",
     ".sh", ".bash", ".zsh", ".rb", ".go", ".rs",
     ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".pl", ".lua", ".sql",
+    ".mk",
+]
+DEFAULT_VERIFY_CODE_BASENAMES = [
+    "Makefile", "Dockerfile", "Rakefile", "Gemfile", "Justfile",
 ]
 DEFAULT_VERIFY_FOCUSED_JOIN = " "
 DEFAULT_VERIFY_UNMAPPED = "full"
@@ -92,6 +97,7 @@ VERIFY_KEYS = {
     "full_when",
     "docs_globs",
     "code_extensions",
+    "code_basenames",
     "docs_checks",
     "long_cmd_timeout_s",
     "bootstrap_timeout_s",
@@ -178,6 +184,7 @@ _DEFAULT_SECTIONS = {
         "full_when": [],
         "docs_globs": copy.deepcopy(DEFAULT_VERIFY_DOCS_GLOBS),
         "code_extensions": list(DEFAULT_VERIFY_CODE_EXTENSIONS),
+        "code_basenames": list(DEFAULT_VERIFY_CODE_BASENAMES),
         "docs_checks": [],
         "long_cmd_timeout_s": DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S,
         "bootstrap_timeout_s": DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S,
@@ -438,6 +445,29 @@ def _verify_code_extensions(value, dotted: str, path: Path) -> list[str]:
     return cleaned
 
 
+def _verify_code_basenames(value, dotted: str, path: Path) -> list[str]:
+    if value is None:
+        return list(DEFAULT_VERIFY_CODE_BASENAMES)
+    items = _string_list(value, dotted, path)
+    if not items:
+        raise ConfigError(f"{dotted} não pode ser vazia em {path}")
+    cleaned = []
+    for item in items:
+        name = unicodedata.normalize("NFC", item)
+        if (
+            name in (".", "..")
+            or "/" in name
+            or "\\" in name
+            or not name.strip()
+        ):
+            raise ConfigError(
+                f"{dotted} deve conter nomes simples de arquivo, sem caminho "
+                f"em {path}: {item!r}"
+            )
+        cleaned.append(name)
+    return cleaned
+
+
 def _verify_focused_join(value, path: Path) -> str:
     if value is None:
         return DEFAULT_VERIFY_FOCUSED_JOIN
@@ -678,6 +708,9 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
         code_extensions=_verify_code_extensions(
             verify_raw.get("code_extensions"), "verify.code_extensions", path
         ),
+        code_basenames=_verify_code_basenames(
+            verify_raw.get("code_basenames"), "verify.code_basenames", path
+        ),
         docs_checks=_string_list(
             verify_raw.get("docs_checks"), "verify.docs_checks", path
         ),
@@ -706,7 +739,8 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
     if "{tests}" in verify["focused"] and not verify["map"]:
         print(
             "sk_config: aviso: verify.focused usa {tests} e verify.map está vazio "
-            f"em {path}; recomende mapear os globs de código para alvos de teste",
+            f"em {path}; verify.map é recomendado para mapear os globs de código "
+            "para alvos de teste",
             file=sys.stderr,
         )
 

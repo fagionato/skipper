@@ -119,6 +119,50 @@ class ClassifyTests(ScopeBase):
         self.assertEqual(payload["class"], "code")
         self.assertEqual(payload["code_files"], ["src/README.md"])
 
+    def test_code_basenames_and_mk_extension_under_docs_are_code(self):
+        head = self.commit_change(
+            {
+                "docs/Makefile": "all:\n",
+                "docs/sub/Dockerfile": "FROM scratch\n",
+                "docs/rules.mk": "all:\n",
+            }
+        )
+        payload = sk_scope.classify(self.repo, self.base, head)
+        self.assertEqual(payload["class"], "code")
+        self.assertEqual(
+            set(payload["code_files"]),
+            {"docs/Makefile", "docs/sub/Dockerfile", "docs/rules.mk"},
+        )
+        config = self.root / "adapter-basenames.toml"
+        write(
+            config,
+            '[project]\nid = "demo"\n\n'
+            "[verify]\n"
+            'code_basenames = ["Buildfile"]\n'
+            'docs_globs = ["docs/**"]\n',
+        )
+        base2 = sh(self.repo, "rev-parse", "HEAD")
+        head = self.commit_change({"docs/Buildfile": "x\n"}, "buildfile")
+        payload = sk_scope.classify(
+            self.repo, base2, head, config_path=config
+        )
+        self.assertEqual(payload["class"], "code")
+        self.assertEqual(payload["code_files"], ["docs/Buildfile"])
+
+    def test_rename_and_delete_commit_counts_both_sides_and_deletion(self):
+        base2 = self.commit_change({"src/extra.py": "print('x')\n"}, "extra")
+        sh(self.repo, "mv", "src/app.py", "docs/app.py")
+        (self.repo / "src" / "extra.py").unlink()
+        sh(self.repo, "add", "-A")
+        sh(self.repo, "commit", "-q", "-m", "renomeia e apaga")
+        head = sh(self.repo, "rev-parse", "HEAD")
+        payload = sk_scope.classify(self.repo, base2, head)
+        self.assertEqual(payload["class"], "code")
+        self.assertEqual(
+            set(payload["code_files"]),
+            {"src/app.py", "docs/app.py", "src/extra.py"},
+        )
+
     def test_empty_diff_is_docs_with_warning(self):
         err = io.StringIO()
         payload = sk_scope.classify(self.repo, self.base, self.base, stderr=err)
@@ -146,7 +190,8 @@ class ClassifyTests(ScopeBase):
             '[project]\nid = "demo"\n\n'
             "[verify]\n"
             'docs_globs = ["manual/**"]\n'
-            'code_extensions = [".py", ".swift"]\n',
+            'code_extensions = [".py", ".swift"]\n'
+            'code_basenames = ["Buildfile"]\n',
         )
         head = self.commit_change({"manual/x.yaml": "a: 1\n"})
         payload = sk_scope.classify(
@@ -191,6 +236,35 @@ class GlobTests(unittest.TestCase):
         for path, pattern, expected in cases:
             with self.subTest(path=path, pattern=pattern):
                 self.assertEqual(sk_scope.glob_match(path, pattern), expected)
+
+    def test_double_star_only_special_as_whole_component_and_literals(self):
+        cases = (
+            ("foo/bar.py", "foo**", False),
+            ("foobar.py", "foo**", True),
+            ("docs/a.md", "**.md", False),
+            ("a.md", "**.md", True),
+            ("a[1].py", "a[1].py", True),
+            ("a1.py", "a[1].py", False),
+            ("a{1}.py", "a{1}.py", True),
+            ("a1.py", "a{1}.py", False),
+            ("docs/a\nb.md", "docs/**", True),
+            ("docs/a\nb.md", "docs/*.md", True),
+            ("docs/a\nb.md", "docs/*/*.md", False),
+        )
+        for path, pattern, expected in cases:
+            with self.subTest(path=path, pattern=pattern):
+                self.assertEqual(sk_scope.glob_match(path, pattern), expected)
+
+    def test_nfc_normalization_in_path_and_pattern(self):
+        nfc_path = "src/caf\u00e9.py"
+        nfd_path = "src/cafe\u0301.py"
+        nfc_pattern = "src/caf\u00e9.py"
+        nfd_pattern = "src/cafe\u0301.py"
+        self.assertEqual(nfd_path, "src/cafe\u0301.py")
+        self.assertTrue(sk_scope.glob_match(nfd_path, nfc_pattern))
+        self.assertTrue(sk_scope.glob_match(nfc_path, nfd_pattern))
+        self.assertTrue(sk_scope.glob_match(nfd_path, "docs/**") is False)
+        self.assertTrue(sk_scope.matches_any(nfd_path, ["**/caf\u00e9.py"]))
 
     def test_invalid_git_ref_is_usage_error(self):
         with tempfile.TemporaryDirectory() as tmp:

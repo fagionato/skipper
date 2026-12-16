@@ -61,6 +61,7 @@ class ConfigTests(unittest.TestCase):
                 "full_when": [],
                 "docs_globs": ["docs/**", "*.md"],
                 "code_extensions": sk_config.DEFAULT_VERIFY_CODE_EXTENSIONS,
+                "code_basenames": sk_config.DEFAULT_VERIFY_CODE_BASENAMES,
                 "docs_checks": [],
                 "long_cmd_timeout_s": 600,
                 "bootstrap_timeout_s": 900, "qa_build_timeout_s": 3600,
@@ -248,6 +249,7 @@ class ConfigTests(unittest.TestCase):
                 'full_when = ["shared/**"]\n'
                 'docs_globs = ["docs/**", "*.md"]\n'
                 'code_extensions = [".py", ".SWIFT"]\n'
+                'code_basenames = ["Makefile", "Buildfile"]\n'
                 'docs_checks = ["check-docs"]\n\n'
                 "[verify.map]\n"
                 '"core/**" = ["CoreTests", "SmokeTests"]\n'
@@ -267,6 +269,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(verify["full_when"], ["shared/**"])
             self.assertEqual(verify["docs_globs"], ["docs/**", "*.md"])
             self.assertEqual(verify["code_extensions"], [".py", ".swift"])
+            self.assertEqual(verify["code_basenames"], ["Makefile", "Buildfile"])
             self.assertEqual(verify["docs_checks"], ["check-docs"])
             self.assertEqual(
                 list(verify["map"].items()),
@@ -305,6 +308,10 @@ class ConfigTests(unittest.TestCase):
                 ("[project]\nid = \"demo\"\n[verify]\ndocs_globs = \"docs/**\"\n", "verify.docs_globs"),
                 ("[project]\nid = \"demo\"\n[verify]\ncode_extensions = [\"py\"]\n", "verify.code_extensions"),
                 ("[project]\nid = \"demo\"\n[verify]\ncode_extensions = []\n", "verify.code_extensions"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = \"Makefile\"\n", "verify.code_basenames"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = []\n", "verify.code_basenames"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = [\"dir/Makefile\"]\n", "verify.code_basenames"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = [\"..\"]\n", "verify.code_basenames"),
                 ("[project]\nid = \"demo\"\n[verify]\nmap = [\"x\"]\n", "verify.map"),
                 ("[project]\nid = \"demo\"\n[verify.map]\n\"src/**\" = \"test\"\n", "verify.map.src/**"),
                 ("[project]\nid = \"demo\"\n[verify.map]\n\"src/**\" = []\n", "verify.map.src/**"),

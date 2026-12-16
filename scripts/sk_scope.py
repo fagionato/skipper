@@ -5,6 +5,8 @@ Uso:
   sk_scope.py classify --base REF [--head REF] [--config ARQUIVO] [--repo DIR]
 
 Regra padrão:
+  - arquivo cujo basename está em `[verify].code_basenames` é sempre `code`
+    (inclusive sob `docs/`);
   - arquivo com extensão de código em `[verify].code_extensions` é sempre `code`
     (inclusive sob `docs/`);
   - arquivo que casa `[verify].docs_globs` é `docs`;
@@ -12,10 +14,13 @@ Regra padrão:
   - diff vazio é classificado como `docs`, com aviso no stderr.
 
 Os globs têm semântica explícita de caminho POSIX, sem `fnmatch`:
-  * `*` e `?` não atravessam `/`;
+  * `*` e `?` não atravessam `/`; `[...]` e `{...}` são caracteres literais;
+  * `**` só é especial como componente inteiro do caminho (`**` ou `**/`);
+    `foo**` e `**.md` tratam cada `*` como curinga de um componente;
   * `**/` casa zero ou mais diretórios (`docs/**` casa `docs/a.md` e `docs/x/y.md`);
-  * `**` no fim casa qualquer sufixo, inclusive com `/`;
-  * `*.md` casa só na raiz; `**/*.md` casa na raiz e em qualquer subdiretório.
+  * `**` no fim casa qualquer sufixo, inclusive com `/` e quebras de linha;
+  * `*.md` casa só na raiz; `**/*.md` casa na raiz e em qualquer subdiretório;
+  * caminho e padrão são normalizados para NFC antes de casar.
 
 Somente leitura; saída JSON `{"class": "docs"|"code", "files": [...], "code_files": [...]}`.
 Código de saída: 0 ok ou diff vazio · 2 erro de uso/git/adaptador.
@@ -29,6 +34,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 import sk_config
@@ -38,35 +44,48 @@ class ScopeError(Exception):
     """Falha ao ler o diff ou o adaptador."""
 
 
+def _nfc(value: str) -> str:
+    return unicodedata.normalize("NFC", str(value))
+
+
+def _component_regex(component: str) -> str:
+    out = []
+    for char in component:
+        if char == "*":
+            out.append("[^/]*")
+        elif char == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(char))
+    return "".join(out)
+
+
 def _glob_regex(pattern: str) -> re.Pattern:
     """Traduz um glob POSIX de caminho para regex ancorado (sem fnmatch)."""
-    pattern = pattern.strip().replace("\\", "/")
+    pattern = _nfc(pattern).strip().replace("\\", "/")
     while pattern.startswith("./"):
         pattern = pattern[2:]
+    components = pattern.split("/")
     out = ["^"]
-    index = 0
-    length = len(pattern)
-    while index < length:
-        char = pattern[index]
-        if char == "*":
-            if index + 1 < length and pattern[index + 1] == "*":
-                # `**/` casa zero ou mais diretórios; `**` restante casa qualquer coisa.
-                if index + 2 < length and pattern[index + 2] == "/":
-                    out.append("(?:.*/)?")
-                    index += 3
-                    continue
-                out.append(".*")
-                index += 2
-                continue
-            out.append("[^/]*")
-            index += 1
+    need_sep = False
+    for index, component in enumerate(components):
+        last = index == len(components) - 1
+        if component == "**":
+            if last:
+                if need_sep:
+                    out.append("/")
+                out.append(r"[\s\S]*")
+                need_sep = False
+            else:
+                if need_sep:
+                    out.append("/")
+                out.append(r"(?:[\s\S]*/)?")
+                need_sep = False
             continue
-        if char == "?":
-            out.append("[^/]")
-            index += 1
-            continue
-        out.append(re.escape(char))
-        index += 1
+        if need_sep:
+            out.append("/")
+        out.append(_component_regex(component))
+        need_sep = True
     out.append("$")
     return re.compile("".join(out))
 
@@ -77,11 +96,14 @@ def _compiled(pattern: str) -> re.Pattern:
 
 
 def glob_match(path: str, pattern: str) -> bool:
-    """Casa um caminho relativo POSIX contra um glob, com `**` e raiz explícitos."""
-    normalized = str(path).replace("\\", "/")
+    """Casa um caminho relativo POSIX contra um glob, com `**` e NFC explícitos."""
+    normalized = _nfc(path).replace("\\", "/")
     if normalized.startswith("./"):
         normalized = normalized[2:]
-    return bool(_compiled(str(pattern)).match(normalized))
+    normalized_pattern = _nfc(pattern)
+    while normalized_pattern.startswith("./"):
+        normalized_pattern = normalized_pattern[2:]
+    return bool(_compiled(normalized_pattern).match(normalized))
 
 
 def matches_any(path: str, patterns) -> bool:
@@ -112,19 +134,31 @@ def changed_files(repo, base: str, head: str) -> list[str]:
     return [item for item in output.split("\0") if item]
 
 
-def classify_files(files, docs_globs, code_extensions) -> dict:
+def classify_files(
+    files,
+    docs_globs,
+    code_extensions,
+    code_basenames=None,
+) -> dict:
     """Classifica uma lista de caminhos relativos já lida do diff."""
     extensions = {
         (ext if str(ext).startswith(".") else f".{ext}").lower()
         for ext in (code_extensions or ())
     }
+    if code_basenames is None:
+        code_basenames = sk_config.DEFAULT_VERIFY_CODE_BASENAMES
+    basenames = {_nfc(str(name).strip()) for name in (code_basenames or ())}
     files = list(files)
     code_files = []
     for path in files:
-        suffix = Path(path).suffix.lower()
-        if suffix and suffix in extensions:
+        normalized = _nfc(path).replace("\\", "/")
+        basename = normalized.rsplit("/", 1)[-1]
+        suffix = Path(normalized).suffix.lower()
+        if basename in basenames:
             code_files.append(path)
-        elif not matches_any(path, docs_globs):
+        elif suffix and suffix in extensions:
+            code_files.append(path)
+        elif not matches_any(normalized, docs_globs):
             code_files.append(path)
     return {
         "class": "code" if code_files else "docs",
@@ -164,6 +198,9 @@ def classify(
     code_extensions = verify.get("code_extensions")
     if code_extensions is None:
         code_extensions = list(sk_config.DEFAULT_VERIFY_CODE_EXTENSIONS)
+    code_basenames = verify.get("code_basenames")
+    if code_basenames is None:
+        code_basenames = list(sk_config.DEFAULT_VERIFY_CODE_BASENAMES)
     files = changed_files(repo, base, head)
     if not files:
         stream = stderr if stderr is not None else sys.stderr
@@ -171,7 +208,7 @@ def classify(
             f"sk_scope: aviso: diff vazio entre {base} e {head}; classificando como docs",
             file=stream,
         )
-    return classify_files(files, docs_globs, code_extensions)
+    return classify_files(files, docs_globs, code_extensions, code_basenames)
 
 
 def build_parser() -> argparse.ArgumentParser:
