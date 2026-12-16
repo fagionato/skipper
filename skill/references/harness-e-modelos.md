@@ -39,7 +39,7 @@ perfil e o `Co-Authored-By:` de cada papel (sempre com o modelo real de quem com
   ```bash
   python3 "$SKIPPER_DIR/scripts/sk_claude_profile.py" session --run "$RUN_DIR"
   python3 "$SKIPPER_DIR/scripts/sk_claude_profile.py" agent --run "$RUN_DIR" \
-    --id <agentId> --role <implementer|implementer_risk|implementer_fallback|reviewer|reviewer_risk|arbiter>
+    --id <agentId> --role <implementer|implementer_risk|implementer_fallback|reviewer|reviewer_risk|arbiter|arbiter_risk>
   ```
 
   `session` lê o modelo/esforço da última resposta do orquestrador; `agent` lê o subagente nativo
@@ -98,7 +98,8 @@ testado.
   Na tabela base, fallback existe nos defaults do Claude Code e do OpenCode; nos demais harnesses
   não há fallback e uma falha de capacidade vai a `waiting_user`.
 - O orquestrador é sempre a sessão em que o autor iniciou o run; `orchestrator_risk` é a
-  recomendação/recomendação do nível complexo quando a fila tem unidade complexa.
+  recomendação do nível complexo quando a fila tem unidade complexa; se a fila mistura níveis que
+  pedem orquestradores diferentes, veja § Orquestrador único do run.
 - **D1 — unidade complexa sobe os papéis de risco:** unidade complexa usa `implementer_risk`,
   `reviewer_risk` e (se existir) `arbiter_risk`; não existe a assimetria "sobe só o revisor".
   Implementador, revisor e árbitro do nível complexo vêm todos da coluna complexa da tabela.
@@ -171,6 +172,48 @@ python3 "$SKIPPER_DIR/scripts/sk_profiles.py" check-orchestrator --harness "<har
   perfil (`orchestrator` ou `orchestrator_risk`); nos demais harnesses o `--model` gravado é o
   modelo efetivo da sessão. `--harness dsh` grava `dsh` real; `--harness muse` é aceito no estado,
   mas retomada/efetivo do Muse orquestrador ficam em S7/probes.
+
+### Orquestrador único do run
+
+Quando a fila mistura unidades que pedem orquestradores diferentes (por exemplo, unidades normais
+e complexas cujos `roles.orchestrator` e `roles.orchestrator_risk` do perfil resolvido diferem em
+modelo ou esforço), a pergunta é feita **uma vez** no pré-voo; depois da confirmação vale para o
+run inteiro, sem nova pergunta e sem troca de sessão entre unidades.
+
+1. **Levante o orquestrador que cada unidade pede.** O nível de cada unidade (`normal` ou
+   `complexo` por `queue[i].risk`/marcadores) seleciona `roles.orchestrator` ou
+   `roles.orchestrator_risk` no perfil resolvido; um pedido explícito do autor na confirmação entra
+   como escolha para o run. Fila homogênea (ou com specs iguais nos dois níveis) não precisa da
+   opção.
+2. **Escolha o mais forte.** Compare `model` pela ordem `[rank]` de `profiles/agents.toml`; no mesmo
+   modelo/rank vence o esforço maior (`low < medium < high < xhigh < max`). Modelos fora da ordem ou
+   candidatos que a ordem documentada não permite comparar → pergunte ao autor; não decida sozinho.
+3. **Mostre na confirmação** quais unidades pedem cada orquestrador e qual vale para o run; o autor
+   confirma ou escolhe outro arranjo. No Codex há default pronto que aplica o orquestrador de risco
+   ao run inteiro:
+
+   ```bash
+   python3 "$SKIPPER_DIR/scripts/sk_codex_profile.py" defaults --run-wide-orchestrator
+   ```
+
+   Ele emite o perfil com `"orchestrator_scope": "run"`, `roles.orchestrator` e
+   `roles.orchestrator_risk` iguais ao escolhido. Nos demais harnesses, grave no perfil confirmado
+   `"orchestrator_scope": "run"` e os dois papéis `orchestrator`/`orchestrator_risk` iguais ao
+   orquestrador escolhido.
+4. **Validação no `init`.** `sk_state.validate_profile` só aceita `orchestrator_scope == "run"`,
+   exige `roles.orchestrator` e exige que `roles.orchestrator_risk`, quando existir, seja idêntico a
+   `roles.orchestrator` (mesmo modelo/esforço/runner). Com o escopo gravado no estado, a seleção de
+   papéis usa esse orquestrador para todas as unidades (no Codex, `sk_codex_profile.py roles`).
+5. **Sessão antes do `init`.** Se a sessão atual não estiver no modelo/esforço do orquestrador único
+   escolhido, peça ao autor que troque modelo/esforço na sessão **antes** do `init` (no Codex o
+   `init` exige `--model` igual ao orquestrador do perfil). Nunca troque a sessão por conta própria.
+6. **Recusa ao orquestrador único.** O autor pode recusar: nesse caso não grave
+   `orchestrator_scope` e cada unidade continua usando o orquestrador do seu nível
+   (`orchestrator`/`orchestrator_risk`). Ao chegar a uma unidade cujo orquestrador difere da sessão
+   atual (no Codex, `sk_codex_profile.py session --run "$RUN_DIR" --unit <ID>` confirma o efetivo
+   esperado), registre `waiting_user` (`reason: "other"`) pedindo ao autor que troque
+   modelo/esforço nesta conversa; depois da troca verificada, retome do checkpoint. Em perfil
+   legado sem `orchestrator_risk`, o papel base vale para todos os níveis.
 
 ### Regra de família entre implementador, revisor e árbitro
 

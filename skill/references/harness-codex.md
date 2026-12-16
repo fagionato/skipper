@@ -22,7 +22,9 @@ O perfil resolvido com `sk_profiles.py resolve --harness codex` traz:
 A tabela e os overrides `[agents.codex.<nível>.<papel>]` são descritos em
 [`harness-e-modelos.md`](harness-e-modelos.md). O `init --harness codex` exige `--profile-file` e
 `--model` igual ao modelo de `orchestrator` ou `orchestrator_risk` do perfil; a sessão é o UUID em
-`CODEX_THREAD_ID`.
+`CODEX_THREAD_ID`. Fila mista que peça orquestradores diferentes: no Codex, o default pronto é
+`sk_codex_profile.py defaults --run-wide-orchestrator` (regra em `harness-e-modelos.md`
+§ Orquestrador único do run).
 
 - **Seleção por unidade (D1):** use `sk_codex_profile.py roles --run "$RUN_DIR" --unit <ID>` antes
   de lançar os papéis da unidade. Unidade complexa (`queue[i].risk == "alto"`, `[Opus]` ou fundação
@@ -61,12 +63,12 @@ outro papel se um override remover o runner) rodam em subagente nativo do Codex:
    no subagente nativo, cole-o antes do handoff com o separador `---`, como o runner faz. O
    preâmbulo lê `[harness.codex] reviewer_may_run_tests` (padrão `false`) e falha fechado se
    faltar chave obrigatória do adaptador.
-2. Grave o `task_name` canônico devolvido (ex.: `/root/review_us_378_r1`) e, após a primeira
+2. Grave o `task_name` canônico devolvido (ex.: `/root/review_<unidade>_r1`) e, após a primeira
    resposta, confira o perfil real com:
 
    ```bash
    python3 "$S/sk_codex_profile.py" agent --run "$RUN_DIR" --role reviewer_risk \
-     --agent /root/review_us_378_r1
+     --agent /root/review_<unidade>_r1
    # ou --id <UUID> quando o subagente não for um thread_spawn identificado pelo caminho
    ```
 
@@ -84,9 +86,9 @@ outro papel se um override remover o runner) rodam em subagente nativo do Codex:
    instância por chamada/rótulo (`triagem-r1`, `criterios`, `prevoo`), sem herdar contexto do
    revisor nem do implementador.
 4. Correção: se o implementador for nativo (perfil sem `runner: opencode`), continue a sessão dele
-   (retome pelo thread/ID e envie os achados aceitos); se não for possível, abra novo
-   `spawn_agent` com os achados e o estado real da worktree. Em perfil default o implementador é
-   externo (runner OpenCode) e a correção continua a sessão `ses_…` dele no runner.
+   com `followup_task` enviando os achados aceitos; se não for possível, abra novo `spawn_agent`
+   com os achados e o estado real da worktree. Em perfil default o implementador é externo
+   (runner OpenCode) e a correção continua a sessão `ses_…` dele no runner.
 
 ### Runners externos no Codex
 
@@ -111,9 +113,8 @@ Antes de chamar um revisor externo, reserve a rodada com `sk_state.py review-beg
 `launched_at` e exige `--review-round`. A rodada 3 (ou a extra habilitada por
 `delivery.review_extra_with_author`) só aceita `--author-approved` com o texto literal do autor;
 sem ela o runner recusa (saída 2) e a questão volta ao autor. Em unidade `android`, acrescente ao
-`run` do implementador o bloco de toolchain do `runbook-execucao.md` §3 (`--allow-ro` do
-SDK/JDK, `--allow-rw` do AVD e do cache Gradle isolado irmão da worktree, `--env` das variáveis
-correspondentes); sem toolchain, pare e reporte.
+`run` do implementador o bloco de toolchain de `handoff-templates.md` §0.2 /
+`runbook-execucao.md` §3; sem toolchain, pare e reporte.
 
 **Espera por evento:** subagente nativo notifica o término sozinho; para processo externo, lance o
 runner em segundo plano e aguarde o PID em primeiro plano com `sk_wait.py` (chamadas de até 540 s):
@@ -177,21 +178,19 @@ existência da ferramenta de automação não prova que o agendamento existe.
    O ID da automação só existe depois de criado: atualize o prompt do mesmo ID para incluir o
    valor retornado antes do `arm`, preservando os demais campos; nunca crie duplicata na retomada.
 
-3. `claim` é serializado pelo mesmo lock do cron. Valida status/modo/ID **antes** de consultar
-   cota; se o hook `Stop` já estiver encarregado da espera, devolve `skip` com `reason: quota_hook`.
-   Se o guard detectar bloqueio, devolve `skip` com `reason: quota`. `--quota-only` consulta cota e
-   limpa pendências de cota sem reservar tentativa. Heartbeat recente (<120 s) ou cooldown
-   (<300 s) devolvem `skip`; depois de 3 retomadas sem heartbeat novo, o próximo `claim` grava
-   `error` `step: watchdog_timeout` e devolve `stop` `reason: resume_limit`. O `claim` nunca faz
-   `beat`; o orquestrador que retoma registra progresso/beat.
+3. O `claim` (com e sem `--quota-only`) segue o contrato comum de
+   [`state-e-retomada.md`](state-e-retomada.md) § `arm`, `claim` e retomada automática (status,
+   modo/ID, heartbeat recente, cooldown, limite de tentativas e `watchdog_timeout`); com o ticket
+   do hook `Stop` pendente devolve `skip`/`quota_hook`, e bloqueio de cota devolve
+   `skip`/`quota` (ver `cotas-e-pausa.md` § Codex). `--quota-only` não reserva tentativa e o
+   `claim` nunca faz `beat`; o orquestrador que retoma registra progresso/beat.
 
 4. Em `waiting_user`, `completed`, `aborted` ou pausa expressa do autor, **pause a automação pelo
-   ID** na ferramenta do app, preservando os campos. Para pausa expressa, use também
-   `sk_state.py disarm --run "$RUN_DIR" --reason "<pedido literal>"`; `disarm` marca
-   `recovery.mode: manual` e `claim`/cota retornam `stop` com `recovery_disarmed`. Não use `disarm`
-   para `waiting_user` transitório, pois a resposta humana depois retoma o mesmo run. Em conclusão/
-   abandono apenas registre o desarmamento/remoção da automação; waiting_user não consome mais
-   nada até `resume`.
+   ID** na ferramenta do app, preservando os campos; pausa expressa usa também
+   `sk_state.py disarm --run "$RUN_DIR" --reason "<pedido literal>"` (ver a semântica de `disarm`
+   e de `waiting_user` em `state-e-retomada.md`; não use `disarm` para `waiting_user` transitório).
+   Em conclusão/abandono registre o desarmamento/remoção da automação; `waiting_user` não consome
+   mais nada até `resume`.
 
 5. Ao continuar autorizado, reconcilie trabalho e agentes, confirme o perfil, retorne a `running`,
    atualize o prompt da mesma automação se for de versão anterior, rode `arm` de novo para
@@ -220,17 +219,45 @@ iniciar o modelo e saem 10
 
 ### Preparação do hook Stop
 
-O projeto precisa registrar o hook síncrono `Stop` que chama:
+O projeto precisa registrar o hook síncrono `Stop` com o caminho **absoluto literal** do script na
+instalação do Skipper (não copie variável não expandida para o `hooks.json`: o hook roda em shell
+novo, sem as variáveis de ambiente da sessão, e falharia em silêncio). Obtenha o diretório real a
+partir do `SKILL.md` instalado (o symlink leva ao repositório clonado):
 
 ```bash
-python3 -B "$SKIPPER_DIR/scripts/sk_codex_quota.py" hook --wait-seconds 690000
+SKILL_DIR="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "<caminho-instalado-do-SKILL.md>")"
+SKIPPER_DIR="$(dirname "$SKILL_DIR")"
+printf '%s\n' "$SKIPPER_DIR/scripts/sk_codex_quota.py"
 ```
 
-com timeout de 691200 ms e mensagem de status própria (por exemplo "Verificando pausa por cota do
-Skipper"). O Codex só executa hooks de projeto habilitados e revisados: confirme que ele aparece
-ativo em Configurações → Hooks no app (ou `/hooks` no CLI). Informe no pré-voo se a retomada
-automática por cota está disponível; conversa já aberta precisa carregar o hook e o autor deve
-atualizar o prompt do heartbeat ao migrar.
+Copie o caminho absoluto impresso para a entrada do hook no projeto; exemplo (troque
+`/caminho/absoluto/do/skipper` pelo caminho real impresso):
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"/caminho/absoluto/do/skipper/scripts/sk_codex_quota.py\" hook --wait-seconds 690000",
+            "timeout": 691200,
+            "statusMessage": "Verificando pausa por cota do Skipper"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`--wait-seconds` e `timeout` são em **segundos**: `690000` s de espera máxima (~8 dias) e
+`timeout: 691200` s (8 dias) para o processo do hook não ser morto antes da espera. O Codex só
+executa hooks de projeto habilitados e revisados: confirme que ele aparece ativo em Configurações →
+Hooks no app (ou `/hooks` no CLI). Informe no pré-voo se a retomada automática por cota está
+disponível; conversa já aberta precisa carregar o hook e o autor deve atualizar o prompt do
+heartbeat ao migrar.
 
 ### Pausa sem turnos de modelo (saída 10 ou `claim` skip/quota)
 

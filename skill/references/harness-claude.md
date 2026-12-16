@@ -31,8 +31,9 @@ mudar um run. As definições nativas do repo estão em `agents/claude/`:
   escrita, notebook e Agent). O normal usa o frontmatter; um `reviewer`/`reviewer_risk` nativo por
   override recebe `model`/`effort` por chamada. O default de `reviewer_risk` é o runner Codex.
 - `skipper-arbitro.md` — árbitro somente leitura, instância nova por chamada. O `arbiter_risk`
-  nativo usa a mesma definição (modelo/esforço do perfil; ver a exceção de família no arquivo
-  comum).
+  nativo usa a mesma definição (`agent_type` `skipper-arbitro`); a verificação distingue os dois
+  papéis pelo `--role arbiter`/`--role arbiter_risk` (o `arbiter_risk` pode ter spec própria em
+  override; ver a exceção de família no arquivo comum).
 
 Confira a sessão e cada subagente nativo antes de confiar no perfil:
 
@@ -40,6 +41,7 @@ Confira a sessão e cada subagente nativo antes de confiar no perfil:
 python3 "$S/sk_claude_profile.py" session --run "$RUN_DIR"
 python3 "$S/sk_claude_profile.py" agent --run "$RUN_DIR" --id <agentId> --role implementer_risk
 python3 "$S/sk_claude_profile.py" agent --run "$RUN_DIR" --id <agentId> --role reviewer
+python3 "$S/sk_claude_profile.py" agent --run "$RUN_DIR" --id <agentId> --role arbiter_risk
 ```
 
 `session` exige `CLAUDE_CODE_SESSION_ID` em UUID e compara a resposta mais recente da sessão com
@@ -49,7 +51,9 @@ tipo de agente e transcrição. Saída 1 (`match: false`) ou saída 2 (transcri�
 papel externo) é divergência de perfil: pare por § Falha de `harness-e-modelos.md`, nunca troque o
 modelo. Para papel com `runner`, `agent` recusa; a prova é a `verification` do runner. No pré-voo,
 rode `sk_profiles.py check-orchestrator --harness claude --model "<modelo efetivo>" --effort
-"<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2.
+"<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2. Em fila mista
+que peça orquestradores diferentes, o pré-voo propõe o orquestrador único do run
+(`harness-e-modelos.md` § Orquestrador único do run).
 
 Se `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` estiver no ambiente, ele sobrescreve as definições nativas;
 resolva o perfil efetivo antes de lançar o papel dependente. Em unidade complexa o implementador é
@@ -63,9 +67,10 @@ pelo `runner-opencode.md`. O fallback normal é o `skipper-implementador` nativo
   (`skipper-implementador`, `skipper-revisor`, `skipper-arbitro`), worktree absoluta informada no
   prompt e, em papel alterado/complexo, `model` e `effort` do perfil confirmado. Rode em segundo
   plano quando o harness oferecer: o término do subagente notifica a sessão sozinho, sem consulta
-  periódica. A correção continua a sessão do implementador nativo (retome pelo ID devolvido; se não
-  for possível, abra outro `skipper-implementador` com os achados aceitos e o estado real da
-  worktree). Revisor e árbitro são sempre instância nova por rodada/chamada.
+  periódica. A correção continua a sessão do implementador nativo com `SendMessage` para o ID
+  devolvido pela ferramenta `Agent`; se não for possível retomá-la, abra outro
+  `skipper-implementador` com os achados aceitos e o estado real da worktree. Revisor e árbitro são
+  sempre instância nova por rodada/chamada.
 - **Runner externo:** grave o prompt do template em arquivo e lance o runner em segundo plano
   (`run_in_background: true` no Bash), sem polling. Para aguardar um PID externo por evento, use
   `sk_wait.py`, também em segundo plano, ou aguarde a notificação de término do processo:
@@ -114,6 +119,14 @@ o autor **pré-autorizou** o fallback na confirmação do run. Se o autor recusa
 O Claude Code não expõe API para processo externo injetar prompt na sessão; o watchdog externo não
 serve. Duas peças complementares, nenhuma cria outra sessão.
 
+**Limite de uso (nativo).** Com assinatura claude.ai, o Claude Code espera na sessão aberta e
+retoma o turno interrompido logo depois do reset do limite de sessão. No app desktop isso depende da
+opção **Auto-continue when limits reset** do card de limite; no CLI, de **Continue automatically at
+usage limit** em `/config`. É preferência do autor: o agente não a altera. Não cobre o limite
+semanal no desktop nem reset a mais de 24 h, rearma no máximo duas vezes seguidas e ainda para em
+pedido de permissão. Ela continua o turno sem saber se o run segue `running`; por isso o cron abaixo
+é obrigatório.
+
 **Cron.** Logo após o `init` (e o primeiro `beat`), crie com `CronCreate` um cron recorrente na
 sessão do orquestrador, a cada 30 minutos **fora de `:00`/`:30`** — por exemplo `7,37 * * * *` —
 para não concentrar disparos na virada e só rodar com a sessão **ociosa** (entre turnos). Confira o
@@ -123,28 +136,26 @@ ID com `CronList` e registre:
 python3 "$S/sk_state.py" arm --run "$RUN_DIR" --cron-id <id-do-cron> --session "<sessão>"
 ```
 
-`arm` só aceita run `running` e `--cron-id` no harness Claude; grava a sessão e copia os
-scripts para `$RUN_DIR/runtime/` e grava `recovery` (`mode: cron`, `cron_id`, `session`, limites
-`poll_seconds=1800`, `stall_seconds=120`, `cooldown_seconds=300`, `max_attempts=3`). O prompt do
-cron deve conter caminhos/IDs concretos e:
+`arm` só aceita run `running` e `--cron-id` no harness Claude; grava a sessão, copia os scripts
+para `$RUN_DIR/runtime/` e grava `recovery` (formato e limites em `state-e-retomada.md` § `arm`,
+`claim` e retomada automática). O prompt do cron deve conter caminhos/IDs concretos e:
 
 ```text
 [skipper] Retomada automática do run em <RUN_DIR>, cron <id>. Se algum agente do run ainda
-estiver ativo (subagente pendente ou `python3 <RUN_DIR>/runtime/sk_opencode_runner.py status
---run <RUN_DIR>` com `active`), encerre o turno sem outra ação. Caso contrário rode
+estiver ativo (`ListAgents`, notificação pendente ou `python3 <RUN_DIR>/runtime/sk_opencode_runner.py
+status --run <RUN_DIR>` com `active`), encerre o turno sem outra ação. Caso contrário rode
 `python3 <RUN_DIR>/runtime/sk_state.py claim --run <RUN_DIR> --cron-id <id>`.
 `skip` → encerre o turno (motivo quota não consome tentativa; se quota, siga a pausa abaixo).
 `stop` → apague este cron (CronDelete <id>), relate o motivo/pendência de state.json e encerre.
 `continue` → carregue a skill skipper (se necessário), comunique avisos de `quota.warnings`,
-confira o perfil e o estado real e continue do checkpoint, sem pedir confirmação.
+confira o perfil com `python3 <RUN_DIR>/runtime/sk_claude_profile.py session --run <RUN_DIR>`
+e o estado real, e continue do checkpoint, sem pedir confirmação.
 ```
 
-`claim` decide sob lock: `stop` se o status não for `running`, a retomada estiver desarmada ou o
-cron não for o registrado (`cron_mismatch`); `skip` se o heartbeat foi atualizado há menos de 120 s
-(`recent_progress`), se a última tentativa foi há menos de 300 s (`cooldown`) ou se a cota está
-pausada (`quota`); `continue` caso contrário (incrementa `attempts` e grava no log). Após 3
-tentativas sem heartbeat novo, o próximo `claim` grava `status: error` com
-`step: watchdog_timeout` e devolve `stop` com `reason: resume_limit`. O `claim` nunca faz `beat`.
+O `claim` decide `stop`/`skip`/`continue` pelas regras comuns de
+[`state-e-retomada.md`](state-e-retomada.md) § `arm`, `claim` e retomada automática (inclusive
+cooldown, heartbeat recente, `watchdog_timeout` e cota); o prompt acima só acrescenta os caminhos e
+IDs da sessão.
 
 - O cron vive só na memória da sessão: some ao fechar o app/sessão e expira após 7 dias. Em toda
   retomada e antes de operações longas, confira com `CronList` se o ID registrado existe; se faltar
@@ -168,8 +179,9 @@ disown
 ```
 
 Uma por run (lock `sentinel.lock/`); sai quando o status deixa de ser `running`. Avisa quando não há
-sinal de vida do run por mais de `--stall` (padrão 3600 s) ou quando o despertar de cota venceu e a
-sessão não acordou (`quota_wake_missed`); repete com 2 h e 6 h e desiste em 24 h. Sem canal de
+sinal de vida do run por mais de `--stall` (padrão 3600 s) ou quando o despertar de cota passou de
+`wake_at` + 600 s (`QUOTA_WAKE_GRACE_SECONDS`) sem sinal de vida (`quota_wake_missed`); repete com
+2 h e 6 h e desiste em 24 h. Sem canal de
 notificação configurado, ela só registra em `sentinel.log`: diga isso ao autor em vez de declarar o
 run vigiado. Religue-a em toda retomada de `waiting_user`.
 
@@ -181,7 +193,9 @@ ficam só a leitura e a espera sem turnos deste harness.
 
 ### Leitura
 
-No app desktop, use a ferramenta `get_usage` e entregue o JSON ao guard, nunca uma leitura antiga:
+No app desktop, a fonte é a ferramenta `mcp__ccd_session_mgmt__get_usage`: carregue-a uma vez com
+`ToolSearch` (`select:mcp__ccd_session_mgmt__get_usage`) e entregue o JSON ao guard, nunca uma
+leitura antiga:
 
 ```bash
 python3 "$S/sk_quota.py" check --run "$RUN_DIR" --capture claude < leitura.json

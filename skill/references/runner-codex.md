@@ -76,18 +76,21 @@ o runner injeta automaticamente o preâmbulo comum
 `Co-Authored-By:` vem do preâmbulo/adaptador com o modelo real do papel. Unit ID `US-NNN`/`BUG-NNN`;
 `--run` usa o perfil confirmado e exige `--unit`; sem `--run`, só o árbitro de pré-voo dispensa
 `--unit` e usa `--model`/`--effort`/`--out-dir` explícitos. Em `android`, acrescente ao `run` do
-implementador `--allow-ro "$ANDROID_HOME" --allow-ro "$ANDROID_SDK_ROOT" --allow-ro
-"$JAVA_HOME"`, `--allow-rw "$ANDROID_AVD_HOME"`, `--allow-rw
-"$(dirname "$WT")/.gradle-$(basename "$WT")"` e `--env ANDROID_HOME --env ANDROID_SDK_ROOT --env
-JAVA_HOME --env ANDROID_AVD_HOME --env GRADLE_USER_HOME --env GRADLE_OPTS` (sem toolchain, pare e
-reporte; o cache global `$HOME/.gradle` é recusado).
+implementador o bloco de toolchain de `handoff-templates.md` §0.2 / `runbook-execucao.md` §3 (o
+runner aceita `--allow-ro`, `--allow-rw` e `--env` só em papéis de escrita, inclusive o cache
+Gradle isolado irmão da worktree; o cache global `$HOME/.gradle` é recusado); sem toolchain, pare
+e reporte.
 
 ### Revisor
 
 Sessão nova a cada rodada; `--session` é recusado (`--session` é só do implementador). Antes de
 lançar, reserve a rodada com `sk_state.py review-begin --run "$RUN_DIR" --unit <ID>`; o runner
-confere a reserva, grava `launched_at` e exige `--review-round` (a rodada 3/extra segue o orçamento
-de `delivery.review_budget`/`review_extra_with_author` e só aceita `--author-approved` literal):
+confere a reserva, grava `launched_at` e exige `--review-round`. Com o orçamento default
+(`delivery.review_budget=2` e `review_extra_with_author=true`), as rodadas permitidas são 1, 2 e a
+extra 3: `--author-approved` é **recusado** nas rodadas dentro do orçamento (1 e 2; `review_scope`,
+saída 2), é **obrigatório** com o texto literal do autor na rodada extra (`budget + 1`, default 3;
+sem ele `review_approval_required`) e não existe rodada 4 (rodada acima de `budget + 1` →
+`review_limit`; com `review_extra_with_author=false` não há rodada extra):
 
 ```bash
 python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
@@ -187,8 +190,9 @@ espera sandbox `danger-full-access`.
 - **Preamble:** os papéis Codex não têm definição de agente em `agents/`; o runner injeta
   `sk_preamble.build(config, role, "codex", model)` no início do prompt (antes do template). Ele lê
   as chaves obrigatórias do adaptador e falha fechado (saída 2) se faltar `docs.stories`,
-  `docs.bugs`, `docs.spec`, `verify.build`, `verify.focused`, `commit.trailer_template` para
-  implementador, ou se o trailer não tiver `{model}`; para revisor, avisa a capacidade
+  `docs.bugs`, `docs.spec`, `verify.build`, `verify.focused`, `commit.lang`,
+  `commit.trailer_template` para implementador, ou se o trailer não tiver `{model}`; para revisor,
+  avisa a capacidade
   `[harness.codex] reviewer_may_run_tests` (padrão `false`). O preâmbulo também é usado pelo
   `runner-muse.md`; subagente nativo do Codex deve ser montado com `sk_preamble.py show`.
 

@@ -26,6 +26,8 @@ Regras do perfil e da seleção:
   `sk_profiles.py check-orchestrator --harness opencode --model "<modelo efetivo>" --effort
   "<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2 (aviso, nunca
   recusa). No complexo a recomendação é `max`; se o autor mantiver `high`, registre o aviso e siga.
+  Fila mista que peça orquestradores diferentes: ver `harness-e-modelos.md` § Orquestrador único do
+  run.
 - **D1:** unidade complexa (`queue[i].risk == "alto"`, `[Opus]` ou fundação Android) usa
   `implementer_risk` e `reviewer_risk` (e `arbiter_risk`, se houver); normal usa `implementer` e
   `reviewer`. O iOS `[Opus]` da spec sobe os dois papéis de risco; no Android os marcadores
@@ -37,11 +39,13 @@ Regras do perfil e da seleção:
 - **Árbitro:** o papel é opcional e não tem default nativo com Claude; o `init` recusa modelo
   Claude no OpenCode sem `runner: claude` (e recusa `opencode/claude-*` ou `opencode-go/claude-*`).
   O perfil default já usa `runner: claude` no `arbiter`/`arbiter_risk`; a alternativa de override
-  com sandbox do Codex é `runner: codex` com modelo GPT sem provider. Se `check-orchestrator`
-  devolver `arbiter_writes_briefings: true` (típico quando o árbitro Claude é mais forte que o
-  orquestrador), o árbitro escreve os briefings do pré-voo pelo template `§4.3`; você confere antes
-  de apresentar. Sem `arbiter` no perfil, o orquestrador escreve os briefings e rejeitar blocker
-  continua exigindo o autor.
+  com sandbox do Codex é `runner: codex` com modelo GPT sem provider, aceita **só em `arbiter`**
+  (não em `arbiter_risk` no OpenCode: para `arbiter_risk` use `runner: claude`, com modelo Claude
+  sem provider e esforço em `low|medium|high|xhigh|max`). Se `check-orchestrator` devolver
+  `arbiter_writes_briefings: true` (típico quando o árbitro Claude é mais forte que o orquestrador),
+  o árbitro escreve os briefings do pré-voo pelo template `§4.3`; você confere antes de apresentar.
+  Sem `arbiter` no perfil, o orquestrador escreve os briefings e rejeitar blocker continua exigindo
+  o autor.
 - **Fallback:** só existe no nível normal e só em unidade sem `[Opus]` e sem fundação Android. Usa
   o provider `opencode` (diferente do primário `opencode-go`) com `opencode/glm-5.3-flash` `max`,
   sem runner externo. Unidade complexa nunca passa pelo fallback: falha de capacidade vai a
@@ -59,17 +63,20 @@ prova é a `verification` do runner (`runner-claude.md`/`runner-codex.md`).
 ## Subagentes e lançamento
 
 - **Nativos (`implementer`, `implementer_risk`, `reviewer`, `reviewer_risk` e fallback):** use a
-  ferramenta de subagente do OpenCode com a definição do papel em `.opencode/agents/` (worktree)
-  ou no diretório global de agentes (`~/.config/opencode/agents` ou
-  `$XDG_CONFIG_HOME/opencode/agents`). As definições do repo estão em `agents/opencode/`:
-  `skipper-implementador.md`, `skipper-revisor.md` e `skipper-arbitro.md` (o último é usado quando o
-  runner OpenCode externaliza esse papel). As definições não fixam o modelo: **passe sempre o
-  modelo/variante do perfil explicitamente** no lançamento (`provider/model` e variante; o
-  runner-prefixo configurável em `[harness.opencode] agent_prefix` é `skipper` por padrão e aceita
-  `ac` para convivência legada). O revisor e o árbitro nativos são sessão nova por rodada/chamada;
-  o corretor continua a sessão do implementador. Registre `session`, `role`, `runner` (omitido ou
-  `opencode`), `model`, `variante`/`effort`, `started_at`, `ended_at`, `mission` (≤50 caracteres),
-  `result_file` e `call` quando houver em `queue[i].agents`.
+  ferramenta nativa `subagent` no formato
+  `subagent(agent="general", model="<provider/model>", prompt=...)`, passando **sempre** o modelo
+  explicitamente (o subagente pode herdar o do pai) e a variante do perfil; quando o harness expuser
+  as definições do Skipper, use a definição do papel em `.opencode/agents/` ou no diretório global
+  de agentes (`~/.config/opencode/agents`; `$XDG_CONFIG_HOME/opencode/agents`) no campo `agent`:
+  `agents/opencode/` traz `skipper-implementador.md`, `skipper-revisor.md` e `skipper-arbitro.md` (o
+  último é usado quando o runner OpenCode externaliza esse papel). As definições não fixam o
+  modelo: resolva IDs `provider/model` e variantes no catálogo do OpenCode em execução (por exemplo
+  `opencode models`); não presuma que `max`/`high` existam para qualquer modelo. O prefixo dos
+  agentes vem de `[harness.opencode] agent_prefix` (`skipper` padrão, `ac` para convivência legada).
+  O revisor e o árbitro nativos são sessão nova por rodada/chamada; o corretor continua a sessão do
+  implementador. Registre `session`, `role`, `runner` (omitido ou `opencode`), `model`,
+  `variante`/`effort`, `started_at`, `ended_at`, `mission` (≤50 caracteres), `result_file` e `call`
+  quando houver em `queue[i].agents`.
 - **Interrupção ambígua no OpenCode:** `Tool execution interrupted` (ou a queda do turno do
   orquestrador) pode devolver o controle com a sessão filha **ainda viva e escrevendo**; o
   subagente da chamada interrompida não tem cancelamento observável. Trate o relançamento como
@@ -77,11 +84,13 @@ prova é a `verification` do runner (`runner-claude.md`/`runner-codex.md`).
   se a árvore estiver avançando, espere o relatório; só lance de novo quando a worktree estiver
   parada. Nunca mantenha dois implementadores ativos na mesma worktree.
 - **Árbitro externo (default `runner: claude`):** prompt do template §4 (`triagem-r1`, `criterios`,
-  `prevoo`) num arquivo, uma chamada por rótulo, sessão nova; leia [`runner-claude.md`](runner-claude.md)
-  para probe, flags e verificação. Com override `runner: codex`, leia
-  [`runner-codex.md`](runner-codex.md). O registro compartilhado aparece em
-  `sk_opencode_runner.py status --run "$RUN_DIR"` (ver `runner-opencode.md`). Rótulo já concluído é
-  reconciliado, nunca relançado.
+  `prevoo`) num arquivo, uma chamada por rótulo, sessão nova; lance o runner em segundo plano
+  (`run_in_background: true` quando o harness/cliente oferecer; o processo é iniciado em background)
+  e aguarde por evento — a espera em primeiro plano com `sk_wait.py` na seção abaixo pressupõe o
+  processo já lançado em segundo plano. Leia [`runner-claude.md`](runner-claude.md) para probe,
+  flags e verificação. Com override `runner: codex`, leia [`runner-codex.md`](runner-codex.md). O
+  registro compartilhado aparece em `sk_opencode_runner.py status --run "$RUN_DIR"` (ver
+  `runner-opencode.md`). Rótulo já concluído é reconciliado, nunca relançado.
 - **Espera por evento:** subagente nativo devolve/notifica o término pelo próprio harness. Para
   processo externo (árbitro runner, comando longo), aguarde o PID por evento em primeiro plano com
   `sk_wait.py`:

@@ -33,7 +33,8 @@ Regras:
   `arbiter_risk` (GLM `high`); normal usa `implementer` (Muse `max`), `reviewer` (DeepSeek `max`) e
   `arbiter` (Sol `high` pelo runner Codex). A tabela **não** tem fallback no DSH: falha de capacidade,
   modelo/esforço divergente ou ferramenta indisponível → `waiting_user` (`other`) com o
-  diagnóstico e a evidência, sem troca silenciosa.
+  diagnóstico e a evidência, sem troca silenciosa. Fila mista que peça orquestradores diferentes:
+  ver `harness-e-modelos.md` § Orquestrador único do run.
 - Overrides `[agents.dsh.<normal|complexo>.<papel>]` valem como nos demais harnesses (ver
   `harness-e-modelos.md`); o validador aceita `runner: codex`/`runner: opencode` em papéis que não
   sejam orquestrador, mas **não** aceita `runner: muse` no DSH (o runner Muse é só do harness
@@ -121,10 +122,10 @@ python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID
   --role implementer_risk --session <UUID> --prompt-file "$RUN_DIR/prompts/$UNIT-fixer.md"
 ```
 
-O runner injeta o preâmbulo comum automaticamente. Em `android`, acrescente o bloco de toolchain
-do `runbook-execucao.md` §3 (`--allow-ro` do SDK/JDK, `--allow-rw` do AVD e do cache Gradle isolado
-irmão da worktree, `--env` correspondente); sem toolchain, pare e reporte. Detalhes de sandbox,
-flags e entrega em [`runner-codex.md`](runner-codex.md).
+O runner injeta o preâmbulo comum automaticamente. Em `android`, acrescente ao `run` do
+implementador o bloco de toolchain de `handoff-templates.md` §0.2 /
+`runbook-execucao.md` §3; sem toolchain, pare e reporte.
+Detalhes de sandbox, flags e entrega em [`runner-codex.md`](runner-codex.md).
 
 ### Revisores e árbitros
 
@@ -141,14 +142,17 @@ flags e entrega em [`runner-codex.md`](runner-codex.md).
   cada chamada; rótulo já concluído não relança. O revisor externo tem rodada reservada
   (`sk_state.py review-begin`) e `--review-round`; a 3ª/extra exige `--author-approved` literal.
 - **Papéis DSH/Paseo sem runner (default: `reviewer`, `reviewer_risk`, `arbiter_risk`):** crie um
-  workspace Paseo apontando para a worktree e um agente novo por rodada/chamada com o
-  modelo/esforço selecionado em modo plano e acesso somente leitura (sem herdar sessão de outro
-  papel). O prompt é o template do papel (`handoff-templates.md` §2/§4) com o caminho absoluto da
-  worktree e o preâmbulo de `sk_preamble.py show --config "$CANONICAL/.skipper.toml" --role
-  "<reviewer|arbiter>" --harness dsh --model "<modelo>"`. Grave a última resposta e audite com:
+  workspace Paseo local apontando para a worktree e um agente novo por rodada/chamada via Paseo
+  (`create_workspace`/`create_agent` no MCP ou equivalente), sem herdar sessão de outro papel:
+  provider `deepseek-harness-native`, `model` do perfil, `thinkingOptionId` igual ao esforço do
+  perfil, `mode: "plan"` e `features: {permission: "read-only", preset: "minimal"}`. O prompt é o
+  template do papel (`handoff-templates.md` §2/§4) com o caminho absoluto da worktree e o preâmbulo
+  de `sk_preamble.py show --config "$CANONICAL/.skipper.toml" --role "<reviewer|arbiter>" --harness
+  dsh --model "<modelo>"`. Grave a última resposta e audite com:
 
   ```bash
-  paseo logs "$AGENT_ID" --json --filter text --tail 1 > "$RUN_DIR/evidence/$UNIT-$ROLE-r$ROUND.json"
+  paseo logs "$AGENT_ID" --json --filter text --tail 1 | jq -r '.items[-1].text' \
+    > "$RUN_DIR/evidence/$UNIT-$ROLE-r$ROUND.md"
   paseo inspect "$AGENT_ID" --json
   ```
 
@@ -178,17 +182,18 @@ Entre etapas não espere o heartbeat: use a espera por evento acima. Após o `in
 do Paseo para a mesma conversa/sessão, com cron e timezone explícitos, e registre no estado:
 
 ```bash
-paseo heartbeat create --cron '*/30 * * * *' --timezone "<IANA>" \
+paseo heartbeat create --cron '7,37 * * * *' --timezone "<IANA>" \
   --name "skipper <run-id>" "<prompt de retomada>"
 python3 "$S/sk_state.py" arm --run "$RUN_DIR" --automation-id <heartbeat-id> \
-  --session "$DSH_SESSION_ID" --heartbeat-cron '*/30 * * * *' --timezone "<IANA>"
+  --session "$DSH_SESSION_ID" --heartbeat-cron '7,37 * * * *' --timezone "<IANA>"
 ```
 
-`arm` valida o cron de 5 campos e a timezone IANA, copia os scripts para `$RUN_DIR/runtime/` e
-grava `recovery` com `mode: heartbeat`, `automation_id`, `session`, `heartbeat_cron` e `timezone`
-(use sempre a mesma timezone em `arm`, `sk_quota.py check --timezone` e `paseo heartbeat update`;
-o plano DSH tem fallback `America/Sao_Paulo`). O prompt do heartbeat deve ler o ID em
-`state.recovery.automation_id`, rodar primeiro
+A cadência normal é `7,37 * * * *` (a cada 30 min, fora de `:00`/`:30`, para não concentrar
+disparos pagos na virada). `arm` valida o cron de 5 campos e a timezone IANA, copia os scripts para
+`$RUN_DIR/runtime/` e grava `recovery` com `mode: heartbeat`, `automation_id`, `session`,
+`heartbeat_cron` e `timezone` (use sempre a mesma timezone em `arm`, `sk_quota.py check --timezone`
+e `paseo heartbeat update`; o plano DSH tem fallback `America/Sao_Paulo`). O prompt do heartbeat
+deve ler o ID em `state.recovery.automation_id`, rodar primeiro
 `"$RUN_DIR/runtime/sk_state.py" claim --run "$RUN_DIR" --automation-id <id> --quota-only`, tratar
 `stop`/`skip` (`skip` com motivo `quota` → seção de pausa abaixo), reconciliar agentes Paseo
 ativos (`paseo inspect`/logs) sem duplicar trabalho, rodar o `claim` completo sem `--quota-only` e,
@@ -196,19 +201,16 @@ em `continue`, recarregar a skill, conferir a seleção de papéis e o `CONTEXTO
 reconciliação e retomar do checkpoint. Se a resposta trouxer `dsh_restore`, aplique o comando de
 restauração antes de reativar a cadência normal. Nunca responda perguntas do autor em nome dele.
 
-`claim` em DSH tem o contrato de `state-e-retomada.md`/`cotas-e-pausa.md`: valida status/modo/ID
-sob lock; com `recovery.quota_pause` e antes de `wake_at`, sem leitura mais nova de liberação,
-devolve `skip` com `reason: quota` sem consultar cota; depois de `wake_at`, quando liberado,
-devolve `dsh_restore` (`{heartbeat_id, restore_cron, timezone, command}`) e limpa
-`quota_pause`/`restore_pending`/`quota.dsh_pause` ao reservar a retomada; ainda bloqueado recalcula
-a pausa sem consumir tentativa. `restore_pending` é durável e só é consumido por um `claim` que
-devolve `dsh_restore`; `claim --quota-only` limpa pendências sem reservar tentativa. Heartbeat
-recente (<120 s), cooldown (<300 s) e 3 tentativas sem heartbeat novo (`error`
-`step: watchdog_timeout`) valem como nos demais harnesses. Pausa expressa do autor (`"pausa o
-run"`): `paseo heartbeat delete <id>` e `sk_state.py disarm --run "$RUN_DIR" --reason "<pedido
-literal>"`; waiting_user/conclusão/abandono: apague o heartbeat (`paseo heartbeat delete <id>`) e
-registre no log; ao retomar de `waiting_user`, crie um heartbeat novo (o antigo já não existe),
-rearme com `arm` e continue. Nunca edite outros heartbeats nem crie duplicata do mesmo run.
+O contrato de `claim` em DSH (status/modo/ID, heartbeat recente, cooldown, limite de tentativas e
+`watchdog_timeout`) é o comum de [`state-e-retomada.md`](state-e-retomada.md) § `arm`, `claim` e
+retomada automática; o delta DSH — skip barato antes de `wake_at` sem leitura nova, `dsh_restore`
+ao liberar depois de `wake_at`, limpeza de `quota_pause`/`restore_pending`/`quota.dsh_pause` e
+`--quota-only` sem reservar tentativa — está em [`cotas-e-pausa.md`](cotas-e-pausa.md) § DSH.
+Pausa expressa do autor (`"pausa o run"`): `paseo heartbeat delete <id>` e `sk_state.py disarm
+--run "$RUN_DIR" --reason "<pedido literal>"`; waiting_user/conclusão/abandono: apague o
+heartbeat (`paseo heartbeat delete <id>`) e registre no log; ao retomar de `waiting_user`, crie um
+heartbeat novo (o antigo já não existe), rearme com `arm` e continue. Nunca edite outros heartbeats
+nem crie duplicata do mesmo run.
 
 ### Pausa por cota (sem turnos de modelo)
 
@@ -222,7 +224,9 @@ com `runner: codex`). Com `orchestrator.harness == "dsh"` e cota pausada, `sk_qu
 único** no minuto de `wake_at` (cron de 5 campos DST-safe em timezone IANA; `update_command` é
 `paseo heartbeat update <id> --cron '<cron_once>' --timezone '<tz>'`) e guarda `restore_cron` e
 `restore_command` para voltar à cadência normal (`recovery.heartbeat_cron`, default
-`*/30 * * * *`). O helper de cota (`sk_quota.py`) não chama `paseo`; o orquestrador aplica os comandos.
+`7,37 * * * *`). O helper de cota (`sk_quota.py`) não chama `paseo`; o orquestrador aplica os comandos.
+Quando a leitura do provider não estiver disponível, use `paseo usage` como leitura auxiliar e
+continue com aviso explícito, nunca como se a cota fosse 0%.
 
 Passos ao receber saída `10` de `check` (ou `skip/quota` de `claim`):
 

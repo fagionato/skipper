@@ -9,8 +9,10 @@ orquestrador ([`harness-claude.md`](harness-claude.md), [`harness-codex.md`](har
 
 Este runner atende os papéis externos que o validador do perfil aceitar como `runner: opencode`:
 no Claude Code, `implementer`, `reviewer`, `reviewer_risk` e `arbiter` (implementador complexo é
-nativo); no Codex, `implementer`, `implementer_risk`, `reviewer` e `reviewer_risk`; no DSH/Muse, qualquer papel que não seja orquestrador (nos defaults do Muse, `implementer`,
-`reviewer`, `reviewer_risk` e `arbiter_risk`). Nota de motor (S6d): `resolve_profile` com `--run`
+nativo); no Codex, `implementer` e `reviewer_risk` sempre, mais `implementer_risk` e `reviewer`
+somente quando o perfil tem `orchestrator_risk` (perfil por risco; `implementer_fallback` não é
+aceito); no DSH/Muse, qualquer papel que não seja orquestrador (nos defaults do Muse,
+`implementer`, `reviewer`, `reviewer_risk` e `arbiter_risk`). Nota de motor (S6d): `resolve_profile` com `--run`
 usa `sk_codex_profile` quando o perfil é `codex` e `sk_claude_profile.expected_for` nos demais, que
 só aceita `profile.harness == "claude"`; perfis `dsh`/`muse` com `runner: opencode` saem `2`
 apesar de aceitos pelo validador — pare em `waiting_user` (`other`) e reporte, sem contornar com
@@ -71,8 +73,10 @@ devolve `status: quota_paused` e sai `10` sem chamar modelo); resposta mínima d
 `verification.match` da sessão exportada (modelo provider/model, variante, agente e diretório da
 worktree). Ao final apaga a sessão de probe. Saída `0` com `ok: true` libera a cadeia; `ok: false`
 ou saída `2` é erro de capacidade/perfil: mostre o check que falhou e peça decisão ao autor
-(corrigir, trocar modelo/variante ou escolher o papel nativo) — nunca substitua sozinho. Em
-`--dry-run` o `run` só imprime o argv/ambiente/perfil de sandbox.
+(corrigir, trocar modelo/variante ou escolher o papel nativo) — nunca substitua sozinho. Se o
+primeiro probe falhar com "agente não encontrado", repita uma vez antes de tratar como erro de
+capacidade (transitório conhecido). Em `--dry-run` o `run` só imprime o argv/ambiente/perfil de
+sandbox.
 
 ## Invocação do `run`
 
@@ -92,22 +96,14 @@ python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit 
 O prompt vem do template em `handoff-templates.md` (§1/§3) em arquivo; o runner não injeta
 preâmbulo (a camada de limites é a definição do agente em `.opencode/agents/`). Internamente ele
 chama `opencode run --standalone --agent <agente> --model <provider/model>#<variante> --format
-json --title ac-<role>-<unit> [--session <ses_…>] <prompt>`, com o agente escolhido pelo papel e
+json --title skipper-<role>-<unit> [--session <ses_…>] <prompt>`, com o agente escolhido pelo papel e
 prefixo do adaptador. Unit ID aceita `US-NNN`/`BUG-NNN` (3+ dígitos); a worktree precisa estar em
 branch de escopo (não `main`/`master`/HEAD destacado).
 
-Em unidade `android`, acrescente ao `run`:
-
-```bash
---allow-ro "$ANDROID_HOME" --allow-ro "$ANDROID_SDK_ROOT" --allow-ro "$JAVA_HOME" \
---allow-rw "$ANDROID_AVD_HOME" \
---allow-rw "$(dirname "$WT")/.gradle-$(basename "$WT")" \
---env ANDROID_HOME --env ANDROID_SDK_ROOT --env JAVA_HOME --env ANDROID_AVD_HOME \
---env GRADLE_USER_HOME --env GRADLE_OPTS
-```
-
-O cache Gradle do implementador tem de ser o diretório isolado irmão da worktree (não
-`$HOME/.gradle`); o runner recusa cache global, symlink, cache fora do padrão ou
+Em unidade `android`, acrescente ao `run` o bloco de toolchain de `handoff-templates.md` §0.2 /
+`runbook-execucao.md` §3 (`--allow-ro`, `--allow-rw`, `--env` do adaptador). O delta deste runner: o
+cache Gradle do implementador tem de ser o diretório isolado irmão da worktree (não
+`$HOME/.gradle`), e o runner recusa cache global, symlink, cache fora do padrão ou
 `GRADLE_USER_HOME` que não seja o próprio cache isolado. Sem toolchain, pare e reporte.
 
 ### Revisor
@@ -128,8 +124,12 @@ python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit 
 
 `--role reviewer` cobre o revisor normal/risco conforme o perfil (e `reviewer_risk` também é
 aceito para compatibilidade com perfis legados); o orçamento vem de `delivery.review_budget` +
-`review_extra_with_author` via `sk_review`/`sk_delivery`. Sem `--author-approved`, rodada extra ou
-3 é recusada (saída 2) conforme o orçamento configurado; a aprovação fica registrada no resultado e
+`review_extra_with_author` via `sk_review`/`sk_delivery`. Com o orçamento default (`review_budget=2`
+e `review_extra_with_author=true`), as rodadas permitidas são 1, 2 e a extra 3: `--author-approved`
+é **recusado** nas rodadas dentro do orçamento (1 e 2; `review_scope`, saída 2), é **obrigatório**
+com o texto literal do autor na rodada extra (`budget + 1`, default 3; sem ele
+`review_approval_required`) e não existe rodada 4 (rodada acima de `budget + 1` é `review_limit`;
+com `review_extra_with_author=false` não há rodada extra). A aprovação fica registrada no resultado e
 no registro da rodada. Em Android, a revisão final (`--final-review`) é um modo separado: exige
 `--run`, papel de revisor, sessão nova e dispensa `--review-round`; usa `--correction-round 2|3`
 (opcional) e `--author-approved` quando a correção exigir autorização, e importa a prova pelo
@@ -158,10 +158,12 @@ pré-voo/manual), `--dry-run` imprime argv/ambiente/perfil de sandbox sem inicia
 continua a sessão do implementador. A saída JSON traz `status` (`completed`, `incomplete`,
 `failed`, `timeout`, `stalled`, `interrupted`), `errors`, `session` (`ses_…`), `final_text`,
 `verification`, `git` (`head`, `branch`, `dirty_files`, `dirty_paths`), `delivery`, `result_file` e
-`quota` (quando houve check).
-Códigos de saída: `0` = `completed` **e** `verification.match`; `1` = falha/incompleto/divergência
-de perfil; `2` = uso/perfil inválido/política do agente; `10` = cota bloqueada (`quota_paused`, o
-modelo não foi iniciado); `20` = run parado (`run_stopped`). Cota bloqueada nunca aciona fallback.
+`quota` (quando houve check). Códigos de saída: `0` = `completed` **e** `verification.match`; `1`
+= falha/incompleto/divergência de perfil; `2` = uso/perfil inválido/política do agente; `10` = cota
+bloqueada (`quota_paused`, o modelo não foi iniciado); `20` = run parado (`run_stopped`). Cota
+bloqueada nunca aciona fallback. No Claude Code, se o runner foi lançado em Bash em segundo plano,
+o arquivo de saída traz o JSON seguido de `[exited with code N]`: leia com `Read` (ou corte a
+última linha antes de `json.load`), não faça parse direto do arquivo inteiro.
 
 Para implementador, `delivery.complete` exige árvore limpa e `## Relatório final` como primeira
 linha não vazia de `final_text` (normalizada em NFC), com corpo; sem uma das duas o status vira

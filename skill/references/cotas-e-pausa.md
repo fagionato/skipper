@@ -174,7 +174,7 @@ Paseo. O que o estado guarda e o que os helpers oferecem:
   primeiro minuto inequívoco seguinte. O `update_command` é
   `paseo heartbeat update <heartbeat_id> --cron '<cron_once>' --timezone '<tz>'`.
 - O `restore_cron` é a cadência normal do heartbeat — obtida de `recovery.heartbeat_cron`
-  (ou `cron`), com default `*/30 * * * *` — e `restore_command` é
+  (ou `cron`), com default `7,37 * * * *` — e `restore_command` é
   `paseo heartbeat update <heartbeat_id> --cron '<restore_cron>' --timezone '<tz>'`.
   `sk_quota.py` **não** chama `paseo`; o orquestrador/claim aplicam os comandos do plano.
 - Na transição de liberação (`check` já vê cota liberada), o estado marca

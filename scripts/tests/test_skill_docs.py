@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Valida o contrato documental da skill: frontmatter, referências e comandos citados."""
+"""Valida o contrato documental da skill: frontmatter, referências e comandos citados.
+
+Limitação declarada do validador: as flags são conferidas contra o `--help` do script; em
+script com comando posicional e parser único (`sk_quota.py`), o `--help` é o mesmo para todos os
+comandos e as flags são validadas contra esse help global, não por comando. CLIs externos
+(`muse`, `paseo`, `opencode`, `codex`, `claude`) não são conferidos aqui.
+"""
 
 try:
     from . import _failsafe  # noqa: F401
@@ -130,7 +136,12 @@ _SUBCOMMAND_SPEC_CACHE = {}
 
 
 class CliContractValidator:
-    """Compara citações dos documentos com o --help real dos helpers."""
+    """Compara citações dos documentos com o --help real dos helpers.
+
+    Scripts com comando posicional e parser único (sk_quota.py) expõem o mesmo --help para
+    qualquer comando; as flags são validadas contra esse help global, não por comando (limitação
+    declarada no docstring do módulo, junto com a exclusão de CLIs externos).
+    """
 
     def __init__(self, scripts_dir: Path):
         self.scripts_dir = Path(scripts_dir)
