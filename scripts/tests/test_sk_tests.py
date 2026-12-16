@@ -403,24 +403,126 @@ class ProofTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 2)
         self.assertIn("sk_tests:", proc.stderr)
+        for bad_sha in ("../fora", "a" * 7, "a" * 39, "g" * 40):
+            with self.subTest(bad_sha=bad_sha):
+                proc = self.run_cli(
+                    "prove",
+                    "--run",
+                    str(self.run_dir),
+                    "--sha",
+                    bad_sha,
+                    "--kind",
+                    "full",
+                    "--log",
+                    str(self.log),
+                    "--exit",
+                    "0",
+                )
+                self.assertEqual(proc.returncode, 2)
+        self.assertFalse((self.run_dir / "evidence").exists())
+
+    def test_run_cli_executes_saves_log_and_proof_with_real_exit(self):
+        flakes = self.root / "flakes.txt"
+        flakes.write_text("TestFlaky\n", encoding="utf-8")
+        cmd = f'{sys.executable} -c "print(42)"'
         proc = self.run_cli(
-            "prove",
+            "run",
             "--run",
             str(self.run_dir),
             "--sha",
-            "../fora",
+            self.sha,
+            "--kind",
+            "focused",
+            "--repo",
+            str(self.root),
+            "--cmd",
+            cmd,
+            "--flaky-file",
+            str(flakes),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        proof = payload["proof"]
+        self.assertTrue(proof["passed"])
+        self.assertEqual(proof["kind"], "focused")
+        self.assertEqual(proof["flakes"], ["TestFlaky"])
+        log = Path(proof["log"])
+        self.assertTrue(log.is_file())
+        self.assertIn("42", log.read_text(encoding="utf-8"))
+        self.assertTrue(
+            (
+                self.run_dir / "evidence" / "tests" / f"{self.sha}-focused.json"
+            ).is_file()
+        )
+        self.assertTrue(sk_tests.proven(self.run_dir, self.sha, "focused"))
+
+        fail_cmd = f'{sys.executable} -c "import sys; sys.exit(3)"'
+        failed = self.run_cli(
+            "run",
+            "--run",
+            str(self.run_dir),
+            "--sha",
+            self.other_sha,
             "--kind",
             "full",
-            "--log",
-            str(self.log),
-            "--exit",
-            "0",
+            "--repo",
+            str(self.root),
+            "--cmd",
+            fail_cmd,
         )
-        self.assertEqual(proc.returncode, 2)
-        self.assertFalse((self.run_dir / "evidence").exists())
+        self.assertEqual(failed.returncode, 3, failed.stderr)
+        failed_proof = json.loads(failed.stdout)["proof"]
+        self.assertFalse(failed_proof["passed"])
+        self.assertEqual(failed_proof["exit_code"], 3)
+        self.assertFalse(sk_tests.proven(self.run_dir, self.other_sha, "full"))
+
+    def test_proven_rejects_schema_mismatch_and_oserror_on_hash(self):
+        sk_tests.record_proof(self.run_dir, self.sha, "full", self.log, 0)
+        proof_file = self.run_dir / "evidence" / "tests" / f"{self.sha}-full.json"
+        proof = json.loads(proof_file.read_text(encoding="utf-8"))
+        proof["schema"] = 999
+        proof_file.write_text(json.dumps(proof), encoding="utf-8")
+        ok, _proof, reason = sk_tests.check_proven(
+            self.run_dir, self.sha, "full"
+        )
+        self.assertFalse(ok)
+        self.assertIn("schema", reason)
+
+        proof["schema"] = 1
+        proof_file.write_text(json.dumps(proof), encoding="utf-8")
+        with mock.patch.object(
+            sk_tests, "sha256_file", side_effect=OSError("sumiu no meio")
+        ):
+            ok, _proof, reason = sk_tests.check_proven(
+                self.run_dir, self.sha, "full"
+            )
+            self.assertFalse(ok)
+            self.assertIn("ilegível", reason)
+            self.assertFalse(sk_tests.proven(self.run_dir, self.sha, "full"))
+
+    def test_prove_uses_unique_temp_file_and_cleans_up(self):
+        sk_tests.record_proof(self.run_dir, self.sha, "full", self.log, 0)
+        evidence_dir = self.run_dir / "evidence" / "tests"
+        self.assertEqual(
+            [p.name for p in evidence_dir.iterdir()], [f"{self.sha}-full.json"]
+        )
 
 
 class StandardProfileProofTests(Base):
+    def write_verify(self, body):
+        self.write_config(
+            '[project]\nid = "demo"\nname = "Demo"\n\n[verify]\n' + body
+        )
+
+    def head_of(self, wt):
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=wt,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
     def test_candidate_gate_reuses_existing_green_proof_without_running(self):
         wt = self.opened()
         self.commit(wt)
@@ -531,27 +633,214 @@ class StandardProfileProofTests(Base):
         self.assertFalse(proof["passed"])
         self.assertNotEqual(proof["exit_code"], 0)
 
-    def test_evidence_records_proof_and_reuses_it_without_suite_file(self):
+    def test_evidence_only_copies_and_never_creates_reusable_proof(self):
         wt = self.opened()
         self.commit(wt)
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=wt,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+        head = self.head_of(wt)
         old = Path(wt, "build/validation/test-1")
         old.mkdir(parents=True)
-        (old / "run.json").write_text(json.dumps({"tag": "ok"}))
+        (old / "run.json").write_text(json.dumps({"tag": "sem-status"}))
         out = self.ok("evidence")
-        self.assertIn("prova", out["done"])
+        self.assertNotIn("prova", out["done"])
+        self.assertNotIn("proven", out.get("evidence", {}))
+        self.assertTrue(
+            (self.run_dir / "evidence-us-001-suite.json").is_file()
+        )
+        self.assertFalse(sk_tests.proven(self.run_dir, head, "full"))
+        self.assertFalse(
+            (self.run_dir / "evidence" / "tests" / f"{head}-full.json").exists()
+        )
+        seen, original = [], sk_unit.run
+
+        def spy(cmd, cwd=None, timeout=300, env=None):
+            seen.append(list(cmd))
+            return original(cmd, cwd, timeout, env)
+
+        with mock.patch.object(sk_unit, "run", spy):
+            gate = self.ok("test-gate")
+        self.assertFalse(gate["test_gate"]["reused"])
+        self.assertEqual(
+            len([cmd for cmd in seen if "test-shards" in " ".join(cmd)]), 1
+        )
+
+    def test_candidate_gate_docs_branch_runs_only_docs_checks_with_docs_proof(self):
+        self.write_verify(
+            'focused = \'make test TEST_ONLY="{tests}"\'\n'
+            'full = "make test-shards"\n'
+            'full_when = ["src/**"]\n'
+            'docs_checks = ["make docs-check"]\n\n'
+            "[verify.map]\n"
+            '"src/**" = ["UnitTests"]\n'
+        )
+        wt = self.opened()
+        self.commit(wt, "README.md", "doc\n")
+        head = self.head_of(wt)
+        seen, original = [], sk_unit.run
+
+        def spy(cmd, cwd=None, timeout=300, env=None):
+            seen.append(list(cmd))
+            return original(cmd, cwd, timeout, env)
+
+        with mock.patch.object(sk_unit, "run", spy):
+            out = self.ok("test-gate")
+        self.assertEqual(out["selection"]["class"], "docs")
+        self.assertEqual(out["test_gate"]["kind"], "docs")
+        self.assertTrue(out["test_gate"]["passed"])
+        self.assertEqual(
+            [cmd for cmd in seen if cmd[:1] == ["make"]],
+            [["make", "docs-check"]],
+        )
+        self.assertTrue(
+            (
+                self.run_dir / "evidence" / "tests" / f"{head}-docs.json"
+            ).is_file()
+        )
+        self.assertTrue(sk_tests.proven(self.run_dir, head, "docs"))
+
+    def test_candidate_gate_focused_branch_runs_focused_without_full(self):
+        self.write_verify(
+            'focused = \'make test TEST_ONLY="{tests}"\'\n'
+            'full = "make test-shards"\n'
+            'full_when = ["shared/**"]\n'
+            'docs_checks = ["make docs-check"]\n\n'
+            "[verify.map]\n"
+            '"f.txt" = ["AppTests"]\n'
+        )
+        wt = self.opened()
+        self.commit(wt)
+        head = self.head_of(wt)
+        seen, original = [], sk_unit.run
+
+        def spy(cmd, cwd=None, timeout=300, env=None):
+            seen.append(list(cmd))
+            return original(cmd, cwd, timeout, env)
+
+        with mock.patch.object(sk_unit, "run", spy):
+            out = self.ok("test-gate")
+        self.assertEqual(out["selection"]["class"], "code")
+        self.assertFalse(out["selection"]["needs_full"])
+        self.assertEqual(out["selection"]["focused_cmd"], 'make test TEST_ONLY="AppTests"')
+        self.assertEqual(out["test_gate"]["kind"], "focused")
+        self.assertTrue(out["test_gate"]["passed"])
+        self.assertEqual(
+            [cmd for cmd in seen if cmd[:1] == ["make"]],
+            [["make", "test", "TEST_ONLY=AppTests"]],
+        )
+        self.assertTrue(
+            (
+                self.run_dir / "evidence" / "tests" / f"{head}-focused.json"
+            ).is_file()
+        )
+        self.assertTrue(sk_tests.proven(self.run_dir, head, "focused"))
+
+    def test_candidate_gate_full_branch_runs_verify_full(self):
+        self.write_verify(
+            'focused = \'make test TEST_ONLY="{tests}"\'\n'
+            'full = "make test-shards"\n'
+            'full_when = ["src/**"]\n'
+            'docs_checks = ["make docs-check"]\n\n'
+            "[verify.map]\n"
+            '"src/**" = ["UnitTests"]\n'
+        )
+        wt = self.opened()
+        Path(wt, "src").mkdir()
+        self.commit(wt, "src/app.py", "x = 1\n")
+        head = self.head_of(wt)
+        seen, original = [], sk_unit.run
+
+        def spy(cmd, cwd=None, timeout=300, env=None):
+            seen.append(list(cmd))
+            return original(cmd, cwd, timeout, env)
+
+        with mock.patch.object(sk_unit, "run", spy):
+            out = self.ok("test-gate")
+        self.assertEqual(out["selection"]["class"], "code")
+        self.assertTrue(out["selection"]["needs_full"])
+        self.assertEqual(out["test_gate"]["kind"], "full")
+        self.assertEqual(
+            [cmd for cmd in seen if cmd[:1] == ["make"]],
+            [["make", "test-shards"]],
+        )
+        self.assertTrue(
+            (
+                self.run_dir / "evidence" / "tests" / f"{head}-full.json"
+            ).is_file()
+        )
         self.assertTrue(sk_tests.proven(self.run_dir, head, "full"))
 
-        Path(wt, "build/validation/test-1/run.json").unlink()
-        reused = self.ok("evidence")
-        self.assertIn("prova_reutilizada", reused["done"])
-        self.assertTrue(reused["evidence"]["proven"])
+    def test_candidate_gate_missing_command_for_branch_cites_key(self):
+        self.write_verify(
+            'focused = \'make test TEST_ONLY="{tests}"\'\n'
+            'full = "make test-shards"\n'
+            'full_when = ["src/**"]\n'
+            'docs_checks = []\n\n'
+            "[verify.map]\n"
+            '"src/**" = ["UnitTests"]\n'
+        )
+        wt = self.opened()
+        self.commit(wt, "README.md", "doc\n")
+        code, out = self.call("test-gate")
+        self.assertEqual(code, 2, out)
+        self.assertIn("verify.docs_checks", out["failed"]["detail"])
+
+    def test_candidate_gate_missing_focused_command_cites_key(self):
+        self.write_verify(
+            'focused = ""\n'
+            'full = "make test-shards"\n'
+            'full_when = ["shared/**"]\n'
+            'docs_checks = ["make docs-check"]\n\n'
+            "[verify.map]\n"
+            '"f.txt" = ["AppTests"]\n'
+        )
+        wt = self.opened()
+        self.commit(wt)
+        code, out = self.call("test-gate")
+        self.assertEqual(code, 2, out)
+        self.assertIn("verify.focused", out["failed"]["detail"])
+
+    def test_candidate_gate_missing_full_command_cites_key(self):
+        self.write_verify(
+            'focused = \'make test TEST_ONLY="{tests}"\'\n'
+            'full = ""\n'
+            'full_when = []\n'
+            'docs_checks = ["make docs-check"]\n'
+        )
+        wt = self.opened()
+        self.commit(wt)
+        code, out = self.call("test-gate")
+        self.assertEqual(code, 2, out)
+        self.assertIn("verify.full", out["failed"]["detail"])
+
+    def test_candidate_gate_discards_when_head_changes_during_run(self):
+        wt = self.opened()
+        self.commit(wt)
+        head = self.head_of(wt)
+        original = sk_unit.run
+        committed = []
+
+        def spy(cmd, cwd=None, timeout=300, env=None):
+            result = original(cmd, cwd, timeout, env)
+            if (
+                not committed
+                and cmd[:1] == ["make"]
+                and "test-shards" in " ".join(cmd)
+            ):
+                committed.append(1)
+                Path(wt, "novo.txt").write_text("x\n", encoding="utf-8")
+                original(["git", "add", "-A"], wt, 300, env)
+                original(["git", "commit", "-q", "-m", "mudou"], wt, 300, env)
+            return result
+
+        with mock.patch.object(sk_unit, "run", spy):
+            out = self.fails("test-gate", "candidate_stale")
+        self.assertTrue(committed)
+        self.assertNotEqual(self.head_of(wt), head)
+        self.assertFalse(
+            (
+                self.run_dir / "evidence" / "tests" / f"{head}-full.json"
+            ).exists()
+        )
+        self.assertIn("log", out)
 
 
 if __name__ == "__main__":

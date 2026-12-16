@@ -987,7 +987,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", required=True)
     add("integration-prepare", "prepara worktree do merge já realizado com base concorrente")
     add("integration-checks", "executa checks Android no commit efetivamente mesclado")
-    add("test-gate", "gate do candidato Android no SHA atual, com prova para o merge (D-065)")
+    add("test-gate", "gate do candidato no SHA atual, com prova vinculada (global e D-065)")
     add("integration-complete", "conclui após checks/review/D-029/QA da integração")
     p = add("qa-prepare", "prepara a QA no checkout principal (§7.5)")
     p.add_argument("--no-build", action="store_true")

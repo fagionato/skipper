@@ -3,9 +3,11 @@
 
 Uso:
   sk_tests.py select --base REF [--head REF] [--config ARQUIVO] [--repo DIR]
-  sk_tests.py prove  --run RUN_DIR --sha SHA --kind full|focused --log ARQUIVO --exit N
+  sk_tests.py run    --run RUN_DIR --sha SHA --kind full|focused|docs --cmd COMANDO
+                     [--repo DIR] [--timeout S] [--flaky-file ARQUIVO ...]
+  sk_tests.py prove  --run RUN_DIR --sha SHA --kind full|focused|docs --log ARQUIVO --exit N
                      [--flaky-file ARQUIVO ...]
-  sk_tests.py proven --run RUN_DIR --sha SHA [--kind full|focused]
+  sk_tests.py proven --run RUN_DIR --sha SHA [--kind full|focused|docs]
 
 `select` combina `sk_scope.classify` com `[verify]`:
   - diff `docs` → só `verify.docs_checks` (sem teste de código, sem suíte);
@@ -17,11 +19,16 @@ Uso:
   - `needs_full` é verdadeiro se algum arquivo do diff casar `verify.full_when`; sem
     `full_when` declarado, qualquer diff `code` exige a suíte completa.
   Saída JSON: `{class, focused_cmd|null, targets, unmapped_files, docs_checks, needs_full}`.
+  Os globs normalizam caminho e padrão para NFC e seguem a semântica de `sk_scope`.
 
-`prove` grava `<run>/evidence/tests/<sha>-<kind>.json` com SHA, código de saída, caminho
-e SHA-256 do log, lista de flakes (linhas não vazias dos `--flaky-file`) e timestamp.
-`proven` sai 0 só quando existe prova `passed=true` para o SHA/kind cujo log ainda existe
-e cujo SHA-256 confere com o gravado; caso contrário sai 1. Erros de uso/ambiente saem 2.
+Prova reutilizável é gravada só por quem executou o comando e conhece o exit real:
+`run` executa `--cmd` no `--repo`, salva o log em `<run>/evidence/tests/<sha>-<kind>.log`
+e grava a prova; `prove` registra uma execução já feita. A prova fica em
+`<run>/evidence/tests/<sha>-<kind>.json` com `schema=1`, SHA completo (40/64 hex),
+kind, `passed`, `exit_code`, `log` absoluto, `digest` SHA-256 do log, flakes e timestamp.
+`proven` sai 0 só quando existe prova `schema=1`, `passed=true` para o SHA/kind cujo log
+ainda existe e cujo SHA-256 confere com o gravado; caso contrário sai 1. Erros de
+uso/ambiente saem 2.
 """
 
 from __future__ import annotations
@@ -31,7 +38,10 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -43,15 +53,15 @@ class TestsError(Exception):
     """Erro de uso/ambiente em `sk_tests`."""
 
 
-PROOF_KINDS = ("full", "focused")
-SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
+PROOF_KINDS = ("full", "focused", "docs")
+SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
 
 def normalize_sha(sha) -> str:
     text = str(sha or "").strip().lower()
     if not SHA_RE.fullmatch(text):
         raise TestsError(
-            f"SHA inválido: {sha!r} (esperado hexadecimal de 7 a 64 caracteres)"
+            f"SHA inválido: {sha!r} (esperado hexadecimal de 40 ou 64 caracteres)"
         )
     return text
 
@@ -129,9 +139,18 @@ def record_proof(
     }
     path = proof_path(run_dir, sha_value, kind_value)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(proof, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{sha_value}-{kind_value}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(proof, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
     return proof
 
 
@@ -148,6 +167,8 @@ def check_proven(run_dir, sha, kind="full") -> tuple[bool, dict | None, str]:
         return False, None, f"prova ilegível em {path}: {exc}"
     if not isinstance(proof, dict):
         return False, None, f"prova inválida em {path}"
+    if proof.get("schema") != 1:
+        return False, proof, "prova com schema ausente ou desconhecido"
     if proof.get("sha") != sha_value or proof.get("kind") != kind_value:
         return False, proof, "prova pertence a outro SHA ou kind"
     if proof.get("passed") is not True or proof.get("exit_code") != 0:
@@ -163,7 +184,10 @@ def check_proven(run_dir, sha, kind="full") -> tuple[bool, dict | None, str]:
     expected = proof.get("digest")
     if not isinstance(expected, str) or not expected:
         return False, proof, "prova sem digest do log"
-    actual = sha256_file(log)
+    try:
+        actual = sha256_file(log)
+    except OSError as exc:
+        return False, proof, f"log da prova ilegível: {exc}"
     if actual != expected:
         return False, proof, "log adulterado: SHA-256 diverge do digest da prova"
     return True, proof, ""
@@ -172,6 +196,59 @@ def check_proven(run_dir, sha, kind="full") -> tuple[bool, dict | None, str]:
 def proven(run_dir, sha, kind="full") -> bool:
     ok, _proof, _reason = check_proven(run_dir, sha, kind)
     return ok
+
+
+def run_command(
+    run_dir,
+    sha,
+    kind,
+    command,
+    *,
+    cwd=".",
+    timeout=None,
+    flakes=None,
+) -> tuple[int, dict]:
+    """Executa o comando, salva `<sha>-<kind>.log` e grava a prova pelo exit real."""
+    sha_value = normalize_sha(sha)
+    kind_value = normalize_kind(kind)
+    if isinstance(command, str):
+        try:
+            argv = shlex.split(command)
+        except ValueError as exc:
+            raise TestsError(f"comando inválido: {exc}") from exc
+    else:
+        argv = [str(part) for part in command]
+    if not argv:
+        raise TestsError("comando vazio")
+    directory = evidence_tests_dir(run_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    log_path = directory / f"{sha_value}-{kind_value}.log"
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        exit_code = proc.returncode
+        content = (proc.stdout or "") + (proc.stderr or "")
+    except subprocess.TimeoutExpired as exc:
+        exit_code = 124
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", "replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        content = f"{stdout}{stderr}\ncomando excedeu o timeout de {timeout}s\n"
+    except OSError as exc:
+        raise TestsError(f"não foi possível executar {argv[0]!r}: {exc}") from exc
+    log_path.write_text(content, encoding="utf-8")
+    proof = record_proof(
+        run_dir, sha_value, kind_value, log_path, exit_code, flakes=flakes
+    )
+    return exit_code, proof
 
 
 def select(
@@ -248,21 +325,15 @@ def select(
 
     unmapped_mode = verify.get("unmapped") or sk_config.DEFAULT_VERIFY_UNMAPPED
     stream = stderr if stderr is not None else sys.stderr
-    if unmapped_files:
-        if unmapped_mode == "full":
-            needs_full = True
-        else:
-            print(
-                "sk_tests: aviso: código sem glob em verify.map caiu em "
-                "verify.unmapped=none_warn (sem teste focado): "
-                + ", ".join(unmapped_files),
-                file=stream,
-            )
-    if focused_cmd is None and not needs_full and unmapped_mode != "none_warn":
-        # Falha fechado: nenhuma prova de teste sem comando focado ou suíte.
+    if unmapped_files and unmapped_mode == "full":
         needs_full = True
-    if focused_cmd is None and not needs_full and not unmapped_files:
-        needs_full = True
+    elif unmapped_files:
+        print(
+            "sk_tests: aviso: código sem glob em verify.map caiu em "
+            "verify.unmapped=none_warn (sem teste focado): "
+            + ", ".join(unmapped_files),
+            file=stream,
+        )
 
     return {
         "class": "code",
@@ -286,6 +357,24 @@ def build_parser() -> argparse.ArgumentParser:
     sel.add_argument("--head", default="HEAD", help="ref/SHA head (padrão: HEAD)")
     sel.add_argument("--config", help="caminho do adaptador .skipper.toml")
     sel.add_argument("--repo", default=".", help="repositório git (padrão: cwd)")
+
+    run_cmd = sub.add_parser(
+        "run", help="executa o comando, salva o log e grava a prova pelo exit real"
+    )
+    run_cmd.add_argument("--run", required=True, help="diretório do run")
+    run_cmd.add_argument("--sha", required=True, help="SHA do commit testado")
+    run_cmd.add_argument("--kind", required=True, choices=PROOF_KINDS)
+    run_cmd.add_argument(
+        "--cmd", dest="command", required=True, help="comando a executar"
+    )
+    run_cmd.add_argument("--repo", default=".", help="diretório de trabalho (padrão: cwd)")
+    run_cmd.add_argument("--timeout", type=float, default=None)
+    run_cmd.add_argument(
+        "--flaky-file",
+        action="append",
+        default=[],
+        help="arquivo com flakes (um por linha); pode repetir",
+    )
 
     prove_cmd = sub.add_parser("prove", help="grava prova verde/vermelha vinculada ao SHA")
     prove_cmd.add_argument("--run", required=True, help="diretório do run")
@@ -319,6 +408,29 @@ def main(argv=None) -> int:
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
+        if args.cmd == "run":
+            flakes = collect_flakes(args.flaky_file)
+            exit_code, proof = run_command(
+                args.run,
+                args.sha,
+                args.kind,
+                args.command,
+                cwd=args.repo,
+                timeout=args.timeout,
+                flakes=flakes,
+            )
+            print(
+                json.dumps(
+                    {
+                        "exit_code": exit_code,
+                        "path": str(proof_path(args.run, args.sha, args.kind)),
+                        "proof": proof,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return exit_code
         if args.cmd == "prove":
             flakes = collect_flakes(args.flaky_file)
             proof = record_proof(
