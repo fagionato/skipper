@@ -114,6 +114,16 @@ echo "make $1 ok"
 def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
+class UnitIdTests(unittest.TestCase):
+    def test_aceita_ids_de_qualquer_parser(self):
+        for uid in ("US-1", "BUG-042", "CC-SPIKE-003", "CC-US-029", "TASK-7"):
+            self.assertTrue(sk_unit.UNIT_RE.match(uid), uid)
+
+    def test_recusa_ids_malformados(self):
+        for uid in ("", "123", "US", "US-", "-US-1", "US--1", "US-1-", "us 1", "US-A"):
+            self.assertFalse(sk_unit.UNIT_RE.match(uid), uid)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
