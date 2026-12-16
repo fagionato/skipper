@@ -390,6 +390,14 @@ class InitTests(unittest.TestCase):
         self.assertIn("docs.spec", paths)
         self.assertNotIn("docs.run_context", paths)
 
+    def test_check_branches_flags_invalid_pattern(self):
+        import sk_doctor
+        ok = sk_doctor._check_branches(Path("/r"), {"branches": {"story": "{harness}/feat/us-{num}-{slug}"}})
+        self.assertEqual(ok["status"], "ok")
+        bad = sk_doctor._check_branches(Path("/r"), {"branches": {"story": "feat/{slug!r}"}})
+        self.assertEqual(bad["status"], "fail")
+        self.assertIn("branches.story", bad["message"])
+
     def test_init_exact_canonical_docs_do_not_require_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -33,7 +33,7 @@ seguintes, mesmo que o adaptador mude. A escolha acontece na primeira abertura d
   pelo tipo da unidade (ou `--kind`/prefixo do ID quando o tipo não está no estado),
   com placeholders `{id}` (ID da unidade, ex. `US-001`), `{num}` (parte numérica) e
   `{slug}` (`--slug`, título ou ID). Sem padrão, valem `feat/us-{num}-{slug}` e
-  `fix/bug-{num}-{slug}`. Só os placeholders `{id}`, `{num}` e `{slug}` são aceitos; qualquer
+  `fix/bug-{num}-{slug}`. Só os placeholders `{id}`, `{num}`, `{slug}` e `{harness}` (harness do orquestrador gravado no estado) são aceitos; qualquer
   outro placeholder, conversão ou atributo falha `branch` (código 1). O resultado é validado
   com `git check-ref-format --branch` e não pode ser a branch base. Retomada de unidade com
   `branch` já gravada reutiliza a gravada, sem regerar; estado parcial (só branch ou só

@@ -497,7 +497,8 @@ def _render_branch_placeholders(pattern: str, fields: dict, *, regex=False):
 
 def branch_pattern_regex(pattern: str, unit_id: str):
     num = unit_id.rsplit("-", 1)[-1] if "-" in unit_id else unit_id
-    fields = {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+"}
+    # {harness} casa qualquer prefixo: a branch pode ter nascido noutro harness.
+    fields = {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+", "harness": "[^/]+"}
     parts, pos = [], 0
     for match in BRANCH_PLACEHOLDER_RE.finditer(pattern):
         key, literal = match.group(1), pattern[pos:match.start()]
@@ -630,14 +631,18 @@ def branch_pattern(ctx: Ctx, kind_key: str):
 def render_branch(ctx: Ctx, kind_key: str, slug: str) -> str:
     pattern, source = branch_pattern(ctx, kind_key)
     num = ctx.unit_id.rsplit("-", 1)[-1] if "-" in ctx.unit_id else ctx.unit_id
-    rendered = _render_branch_placeholders(
-        pattern, {"id": ctx.unit_id, "num": num, "slug": slug}
-    )
+    fields = {"id": ctx.unit_id, "num": num, "slug": slug}
+    if "{harness}" in pattern:
+        harness = str((ctx.state.get("orchestrator") or {}).get("harness") or "").strip()
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", harness):
+            raise Fail("branch", f"padrão {pattern!r} usa {{harness}}, mas o estado não registra o harness do orquestrador")
+        fields["harness"] = harness
+    rendered = _render_branch_placeholders(pattern, fields)
     if rendered is None:
         raise Fail(
             "branch",
             f"padrão de branch inválido em {source}: {pattern!r} "
-            "(placeholders permitidos: {id}, {num}, {slug})",
+            "(placeholders permitidos: {id}, {num}, {slug}, {harness})",
         )
     branch = rendered.strip()
     if not branch or sk_config.is_main_branch(branch, ctx.config) or branch == "HEAD":

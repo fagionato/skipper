@@ -12,7 +12,7 @@ claro quando o arquivo não existe.
 Chaves desta fase:
   [project] id, name, main_branch="main"
   [paths]   state_root, worktree_root, legacy_state_roots=[]
-  [branches] story, bug, task, spike, docs (padrões de branch; placeholders {id}, {num}, {slug})
+  [branches] story, bug, task, spike, docs (padrões de branch; placeholders {id}, {num}, {slug}, {harness})
   [docs]    agent_rules, spec, spec_read_protocol, canonical=[], quality_reuse_rule,
             stories, bugs, architecture="", development="", quality="", run_context=""
   [guardrails] source, reviewer_checks=[]
