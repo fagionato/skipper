@@ -1069,6 +1069,12 @@ def cmd_arm(args) -> int:
         parsers_dst.mkdir(exist_ok=True)
         for item in parsers_src.glob("*.py"):
             shutil.copy2(item, parsers_dst / item.name)
+    profiles_src = here / "delivery_profiles"
+    if profiles_src.is_dir():
+        profiles_dst = runtime / "delivery_profiles"
+        profiles_dst.mkdir(exist_ok=True)
+        for item in profiles_src.glob("*.py"):
+            shutil.copy2(item, profiles_dst / item.name)
     with file_lock(run_dir):
         state = load_state(run_dir)
         if state.get("status") != "running":
