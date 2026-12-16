@@ -460,7 +460,6 @@ class StandardProfile(DeliveryProfile):
         if info.get("state") == "CLOSED":
             _clear_pending(ctx)
             raise sk_unit_core.Fail("pr_closed", f"PR #{number} fechado sem merge")
-        _check_pending_timeout(ctx, pending_for, number)
         if info.get("state") == "MERGED":
             expected = _expected_head(ctx) or info.get("headRefOid")
             actual = info.get("headRefOid")
@@ -474,6 +473,7 @@ class StandardProfile(DeliveryProfile):
             return _merged_result(
                 ["pr_ja_mesclado"], number, info.get("mergedAt")
             )
+        _check_pending_timeout(ctx, pending_for, number)
         if info.get("headRefName") != ctx.branch:
             raise sk_unit_core.Fail(
                 "pr_branch_mismatch",
@@ -587,7 +587,6 @@ class StandardProfile(DeliveryProfile):
         if info.get("state") == "CLOSED":
             _clear_pending(ctx)
             raise sk_unit_core.Fail("pr_closed", f"PR #{number} fechado sem merge")
-        _check_pending_timeout(ctx, pending, number)
         if info.get("state") == "MERGED":
             expected = _expected_head(ctx) or info.get("headRefOid")
             actual = info.get("headRefOid")
@@ -601,6 +600,7 @@ class StandardProfile(DeliveryProfile):
             return _merged_result(
                 ["pr_ja_mesclado"], number, info.get("mergedAt")
             )
+        _check_pending_timeout(ctx, pending, number)
         if info.get("headRefName") != ctx.branch:
             raise sk_unit_core.Fail(
                 "pr_branch_mismatch",

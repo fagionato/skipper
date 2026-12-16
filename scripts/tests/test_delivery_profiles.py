@@ -401,6 +401,54 @@ class ReconcileCiTests(DeliveryProfilesBase):
         self.assertEqual(out["failed"]["check"], "ci_timeout")
         self.assertEqual(out["pending_ci"]["head"], head1)
 
+    def _merged_with_expired_pending_concludes(self, command):
+        self.write_delivery(
+            'merge = "label"\nmerge_label = "verde"\nci = "reconcile"\nci_timeout_min = 60'
+        )
+        wt = self.prready()
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        db = self.gh_db()
+        db[0].update(
+            state="MERGED",
+            mergedAt="2026-01-02T00:00:00Z",
+            headRefOid=head,
+        )
+        self.write_gh_db(db)
+        old_since = (
+            datetime.now().astimezone() - timedelta(minutes=61)
+        ).isoformat(timespec="seconds")
+        self.set_unit(
+            pending_ci={"pr": 1, "head": head, "since": old_since}
+        )
+        code, out = self.call(command)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.state()["status"], "merged")
+        self.assertNotIn("pending_ci", self.state())
+
+    def test_merge_merged_with_expired_pending_concludes_and_clears(self):
+        self._merged_with_expired_pending_concludes("merge")
+
+    def test_reconcile_merged_with_expired_pending_concludes_and_clears(self):
+        self._merged_with_expired_pending_concludes("reconcile")
+
+    def test_open_expired_pending_still_times_out(self):
+        self.write_delivery(
+            'merge = "label"\nmerge_label = "verde"\nci = "reconcile"\nci_timeout_min = 60'
+        )
+        wt = self.prready()
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        old_since = (
+            datetime.now().astimezone() - timedelta(minutes=61)
+        ).isoformat(timespec="seconds")
+        self.set_unit(
+            pending_ci={"pr": 1, "head": head, "since": old_since}
+        )
+        for command in ("merge", "reconcile"):
+            with self.subTest(command=command):
+                code, out = self.call(command)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out["failed"]["check"], "ci_timeout")
+
     def test_pr_closed_limpa_pending_ci(self):
         self.write_delivery('merge = "label"\nmerge_label = "verde"')
         wt = self.prready()

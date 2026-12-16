@@ -27,11 +27,6 @@ from .base import (
 )
 
 
-REVIEW_VERDICT_RE = re.compile(
-    r"(?im)^##\s*Veredito\s*$\s*(APROVAR|MUDANÇAS NECESSÁRIAS)\b"
-)
-
-
 
 
 def _android_config(source):
@@ -944,7 +939,7 @@ def _cmd_review_final(ctx, args):
             "resultado não identifica a tentativa e o candidato exatos",
         )
     expected = state["candidate"]["identity"]
-    verdict = REVIEW_VERDICT_RE.search(result.get("final_text") or "")
+    verdict = sk_unit.REVIEW_VERDICT_RE.search(result.get("final_text") or "")
     before, after = result.get("git_before") or {}, result.get("git") or {}
     unchanged = all(
         snapshot.get("head") == expected["head_sha"]
