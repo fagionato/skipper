@@ -39,13 +39,13 @@ class AndroidDeliveryRunners(Base):
         if kind == "opencode":
             agents = Path(wt) / ".opencode/agents"
             agents.mkdir(parents=True)
-            (agents / "ac-revisor.md").write_text(AGENT_FILE.with_name("ac-revisor.md").read_text())
+            (agents / "skipper-revisor.md").write_text(AGENT_FILE.with_name("skipper-revisor.md").read_text())
             sh(wt, "git", "add", ".opencode")
             sh(wt, "git", "commit", "-qm", "agente fixture")
             self.ok("publish")
-            spec.update(agent="ac-revisor", dirty=scenario == "dirty",
-                        rules=sk_opencode_runner.parse_agent_rules(AGENT_FILE.with_name("ac-revisor.md").read_text()),
-                        export={"provider": "opencode-go", "model": "deepseek-v4.1-flash", "variant": "max", "agent": "ac-revisor"})
+            spec.update(agent="skipper-revisor", dirty=scenario == "dirty",
+                        rules=sk_opencode_runner.parse_agent_rules(AGENT_FILE.with_name("skipper-revisor.md").read_text()),
+                        export={"provider": "opencode-go", "model": "deepseek-v4.1-flash", "variant": "max", "agent": "skipper-revisor"})
         (bin_dir / "spec.json").write_text(json.dumps(spec))
         home = self.root / "codex-home"
         home.mkdir()

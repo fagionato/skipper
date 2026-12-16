@@ -19,7 +19,8 @@ Chaves desta fase:
   [commit]  lang="pt-BR", trailer_template="" (precisa conter {model} quando preenchido;
             não embuta um modelo concreto no template)
   [prompt.caps] briefing_lines=40, implementer_kb=8, reviewer_kb=6, arbiter_kb=6
-  [harness.<nome>] reviewer_may_run_tests (claude=true, demais=false)
+  [harness.<nome>] reviewer_may_run_tests (claude=true, demais=false),
+            agent_prefix (só OpenCode; padrão "skipper", "ac" na convivência legada)
   [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600,
             bootstrap_timeout_s=900, qa_build_timeout_s=3600
   [hygiene] ignore_generated=[]
@@ -81,10 +82,12 @@ DEFAULT_BRANCHES = {"story": "", "bug": "", "task": "", "spike": "", "docs": ""}
 DEFAULT_HARNESSES = {
     "claude": {"reviewer_may_run_tests": True},
     "codex": {"reviewer_may_run_tests": False},
-    "opencode": {"reviewer_may_run_tests": False},
+    "opencode": {"reviewer_may_run_tests": False, "agent_prefix": "skipper"},
     "muse": {"reviewer_may_run_tests": False},
     "dsh": {"reviewer_may_run_tests": False},
 }
+HARNESS_KEYS = {"reviewer_may_run_tests", "agent_prefix"}
+AGENT_PREFIX = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 _DEFAULT_SECTIONS = {
     "branches": dict(DEFAULT_BRANCHES),
@@ -382,7 +385,7 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             raise ConfigError(f"[harness] tem nome de harness inválido em {path}")
         if not isinstance(table, dict):
             raise ConfigError(f"[harness.{name}] deve ser uma tabela em {path}")
-        _reject_unknown(table, {"reviewer_may_run_tests"}, f"harness.{name}", path)
+        _reject_unknown(table, HARNESS_KEYS, f"harness.{name}", path)
         entry = harness.setdefault(
             name, {"reviewer_may_run_tests": name == "claude"}
         )
@@ -393,6 +396,19 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
                     f"harness.{name}.reviewer_may_run_tests deve ser booleano em {path}"
                 )
             entry["reviewer_may_run_tests"] = flag
+        if "agent_prefix" in table:
+            prefix = table["agent_prefix"]
+            if not isinstance(prefix, str) or not prefix.strip():
+                raise ConfigError(
+                    f"harness.{name}.agent_prefix deve ser texto não vazio em {path}"
+                )
+            prefix = prefix.strip()
+            if not AGENT_PREFIX.fullmatch(prefix):
+                raise ConfigError(
+                    f"harness.{name}.agent_prefix deve ser um prefixo simples "
+                    f"(minúsculas, dígitos, _ ou -) em {path}: {prefix!r}"
+                )
+            entry["agent_prefix"] = prefix
 
     verify_raw = _table(raw, "verify", path)
     verify = dict(verify_raw)

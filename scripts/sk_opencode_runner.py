@@ -3,7 +3,8 @@
 
 `run` lança `opencode run` confinado, com o modelo/variante do perfil do run, guarda eventos e
 resultado como evidência e confere a sessão real exportada. Para o implementador, só é entrega o
-`completed` com árvore limpa e `## Relatório final` no texto final; o resto vira `incomplete`.
+`completed` com árvore limpa e o cabeçalho do relatório final no texto final; o resto vira
+`incomplete`.
 `verify` repete essa conferência, `probe` valida a cadeia inteira antes do `init`, `status` mostra
 implementadores ainda ativos. Somente biblioteca padrão; o OpenCode e o sandbox-exec do macOS são
 externos.
@@ -28,15 +29,17 @@ import sk_config
 import sk_delivery
 import sk_claude_profile
 import sk_codex_profile
+import sk_handoff
 import sk_state
 
-AGENT = "ac-implementador"
-AGENT_FILE = Path(".opencode/agents/ac-implementador.md")
-REVIEW_AGENT = "ac-revisor"
+AGENT_PREFIX = "skipper"
+AGENT = f"{AGENT_PREFIX}-implementador"
+AGENT_FILE = Path(f".opencode/agents/{AGENT}.md")
+REVIEW_AGENT = f"{AGENT_PREFIX}-revisor"
 REVIEW_ROLES = ("reviewer", "reviewer_risk")
 # Árbitro pelo OpenCode (Claude Code, 2026-12-06): somente leitura, uma sessão por chamada (--call).
 ARBITER = "arbiter"
-ARBITER_AGENT = "ac-arbitro"
+ARBITER_AGENT = f"{AGENT_PREFIX}-arbitro"
 READ_ONLY_ROLES = (*REVIEW_ROLES, ARBITER)
 READ_ONLY_AGENTS = (REVIEW_AGENT, ARBITER_AGENT)
 EXTERNAL_ROLES = ("implementer", "implementer_risk", *READ_ONLY_ROLES)
@@ -66,7 +69,22 @@ STATE_MACHINE_FILES = ("state.json", "RUN_LOG.md", "CONTEXTO.md")
 XCCONFIG = "OTHER_SWIFT_FLAGS = $(inherited) -disable-sandbox\n"
 PROBE_PROMPT = "Responda apenas com a palavra OK. Não use ferramentas."
 FINAL_TEXT_LIMIT = 60000
-REPORT_HEADING = re.compile(r"^##\s+Relat[óo]rio final\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def report_heading_regex(heading=None):
+    """Deriva a regex do heading único de `sk_handoff.REPORT_HEADING` (aceita acento decomposto)."""
+    text = sk_handoff.REPORT_HEADING if heading is None else heading
+    parts = []
+    for part in str(text).split():
+        escaped = re.escape(part)
+        parts.append(escaped.replace("ó", "[óo]").replace("Ó", "[ÓO]"))
+    return re.compile(
+        r"^" + r"\s+".join(parts) + r"\s*$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+
+REPORT_HEADING = report_heading_regex()
 
 def canonical_checkout(worktree, common_dir=None):
     """Checkout canônico do repositório: diretório pai do git-common-dir."""
@@ -111,7 +129,7 @@ def policy_for(config=None):
         ("read", "Scripts/.env.example", "allow"),
         ("read", "Scripts/.env", "deny"),
         ("read", "Scripts/.env.local", "deny"),
-        ("edit", ".opencode/agents/ac-implementador.md", "deny"),
+        ("edit", str(AGENT_FILE), "deny"),
         ("external_directory", "/Users/dev/outro/*", "deny"),
         ("shell", "git push origin HEAD", "deny"),
         ("shell", "git stash", "deny"),
@@ -208,9 +226,51 @@ def decide(rules, action, resource="*"):
     return result
 
 
+def agent_prefix(config=None):
+    """Prefixo dos agentes OpenCode: padrão `skipper`; `ac` na convivência com a skill antiga."""
+    harness = (config or {}).get("harness") or {}
+    opencode = harness.get("opencode") or {}
+    prefix = str(opencode.get("agent_prefix") or AGENT_PREFIX).strip()
+    return prefix or AGENT_PREFIX
+
+
+def agent_for(role, config=None):
+    prefix = agent_prefix(config)
+    if role in REVIEW_ROLES:
+        return f"{prefix}-revisor"
+    if role == ARBITER:
+        return f"{prefix}-arbitro"
+    return f"{prefix}-implementador"
+
+
+def _is_read_only_agent(agent):
+    name = str(agent or "")
+    return name in READ_ONLY_AGENTS or name.endswith("-revisor") or name.endswith("-arbitro")
+
+
+def global_agent_dir():
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "opencode" / "agents"
+
+
+def agent_file_path(worktree, agent, config=None):
+    """Primeiro a worktree, depois o diretório global do OpenCode; `None` se ausente."""
+    prefix = agent_prefix(config)
+    if isinstance(agent, str) and agent.startswith(f"{AGENT_PREFIX}-") and prefix != AGENT_PREFIX:
+        agent = prefix + agent[len(AGENT_PREFIX):]
+    local = Path(worktree) / ".opencode" / "agents" / f"{agent}.md"
+    if local.is_file():
+        return local
+    global_path = global_agent_dir() / f"{agent}.md"
+    if global_path.is_file():
+        return global_path
+    return None
+
+
 def policy_failures(rules, agent=AGENT, config=None):
     policy = policy_for(config)
-    expected_rules = review_policy_for(policy) if agent in READ_ONLY_AGENTS else policy
+    expected_rules = review_policy_for(policy) if _is_read_only_agent(agent) else policy
     return [
         f"{action} {resource}: esperado {expected}, obtido {decide(rules, action, resource)}"
         for action, resource, expected in expected_rules
@@ -218,16 +278,20 @@ def policy_failures(rules, agent=AGENT, config=None):
     ]
 
 
-def agent_file_check(worktree, agent=AGENT, config=None):
-    agent_file = Path(f".opencode/agents/{agent}.md")
-    path = Path(worktree) / agent_file
-    if not path.is_file():
-        raise Usage(
-            f"worktree sem {agent_file}: integre origin/main (a definição do agente vem de lá)"
-        )
-    rules = parse_agent_rules(path.read_text(encoding="utf-8"))
+def agent_file_check(worktree, agent=None, config=None, role=None):
     if config is None:
         config = adapter_config(worktree)
+    if agent is None:
+        agent = agent_for(role or "implementer", config)
+    path = agent_file_path(worktree, agent, config=config)
+    if path is None:
+        local = Path(worktree) / ".opencode" / "agents" / f"{agent}.md"
+        global_path = global_agent_dir() / f"{agent}.md"
+        raise Usage(
+            f"definição do agente {agent}.md ausente em {local} e em {global_path}: "
+            "integre origin/main (a definição do agente vem de lá) ou instale os agentes globais do Skipper"
+        )
+    rules = parse_agent_rules(path.read_text(encoding="utf-8"))
     return policy_failures(rules, agent, config=config)
 
 
@@ -615,7 +679,7 @@ class Context:
         validate_android_cache(self.worktree, rw, active_env)
         self.env = child_env(self.worktree, combined_env)
         self.role = role
-        self.agent = agent_for(role)
+        self.agent = agent_for(role, self.config)
         self.sandbox = sandbox
         self.state_root = state_root
         self.scratch = self.profile = None
@@ -901,9 +965,12 @@ def check_delivery(final_text, dirty):
     if dirty:
         reasons.append(f"{len(dirty)} arquivo(s) não commitado(s) na worktree")
     if not has_header:
-        reasons.append("primeira linha não vazia sem o cabeçalho '## Relatório final'")
+        reasons.append(
+            "primeira linha não vazia sem o cabeçalho "
+            f"'{sk_handoff.REPORT_HEADING}'"
+        )
     elif not body:
-        reasons.append("cabeçalho '## Relatório final' sem corpo")
+        reasons.append(f"cabeçalho '{sk_handoff.REPORT_HEADING}' sem corpo")
     return {
         "checked": True,
         "report": has_header and bool(body),
@@ -1138,10 +1205,6 @@ def absorb(line, result, parts, order):
 # ---------------------------------------------------------------- comandos
 
 
-def agent_for(role):
-    return REVIEW_AGENT if role in REVIEW_ROLES else ARBITER_AGENT if role == ARBITER else AGENT
-
-
 def make_context(args):
     role = getattr(args, "role", "implementer")
     if role in READ_ONLY_ROLES and args.no_sandbox:
@@ -1225,7 +1288,6 @@ def cmd_run(args):
         raise Usage("informe --run ou --out-dir para guardar a evidência")
     review = args.role in REVIEW_ROLES
     arbiter = args.role == ARBITER
-    agent = agent_for(args.role)
     if arbiter:
         if not args.call or not CALL_LABEL.fullmatch(args.call):
             raise Usage("árbitro exige --call <rótulo curto> (minúsculas, dígitos e hífen)")
@@ -1241,7 +1303,9 @@ def cmd_run(args):
         raise Usage("--review-round só é usado pelo revisor")
     approval = check_author_approval(args.correction_round if args.final_review else args.review_round, args.author_approved)
     model, variant = resolve_profile(args)
-    failures = agent_file_check(args.worktree, agent, config=adapter_config(args.worktree))
+    config = adapter_config(args.worktree)
+    agent = agent_for(args.role, config)
+    failures = agent_file_check(args.worktree, agent, config=config)
     if failures:
         raise Usage("política do agente fora do esperado: " + "; ".join(failures))
     branch = git(args.worktree, "branch", "--show-current")

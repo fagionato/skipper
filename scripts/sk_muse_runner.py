@@ -28,7 +28,9 @@ import uuid
 from pathlib import Path
 
 import sk_codex_profile
+import sk_handoff
 import sk_opencode_runner as oc
+import sk_preamble
 from sk_opencode_runner import Usage, alive, git, now, terminate
 
 RUNNER = "muse"
@@ -635,6 +637,9 @@ def cmd_run(args):
     label = f"{args.role}-{args.unit}" + (
         f"-r{args.review_round}" if review else ""
     )
+    config = oc.adapter_config(args.worktree)
+    preamble = sk_preamble.build(config, args.role, RUNNER, model)
+    prompt = preamble.rstrip() + "\n\n---\n\n" + prompt
     result = execute(
         ctx,
         model,
@@ -797,7 +802,7 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         result = args.handler(args)
-    except (Usage, OSError, subprocess.SubprocessError) as exc:
+    except (Usage, OSError, subprocess.SubprocessError, sk_handoff.HandoffError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
