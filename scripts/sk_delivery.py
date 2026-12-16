@@ -165,7 +165,7 @@ def finish_review(state, review_id, proof, now):
 
 def triage_review(state, review_id, findings, author_approval, now, paired=False):
     """Triagem da revisão final. `paired`: achados da rodada 1 que correu no mesmo SHA de uma revisão
-    final que aprovou (runbook §4.1); com aceitos, a correção consome o orçamento como qualquer outra."""
+    final que aprovou (runbook §4, bloco Android); com aceitos, a correção consome o orçamento como qualquer outra."""
     review = next((r for r in state["reviews"] if r["id"] == review_id), None)
     if paired:
         if (not review or review_id != state.get("active_review_id") or review["candidate_id"] != candidate_id(state)

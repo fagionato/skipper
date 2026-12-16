@@ -1,0 +1,495 @@
+# Estado, log, retomada e notificações
+
+Variáveis dos comandos: `S="$SKIPPER_DIR/scripts"` (ver `../SKILL.md` §0).
+
+O run é **stateless no agente e stateful no disco**: `state.json` + `RUN_LOG.md` +
+`CONTEXTO.md` dentro do `RUN_DIR` precisam bastar para retomar mesmo se o harness
+inteiro cair. O orquestrador é o **único escritor normal** do estado; os helpers
+(`sk_state.py`, `sk_unit.py`, `sk_done.py`) concentram as transições e as proteções. O
+watchdog do OpenCode e o `claim` de cron/heartbeat só gravam a própria tentativa/desistência
+da retomada sob lock; o guard (`sk_quota.py`) mantém apenas a avaliação de cota sob o lock
+compartilhado. As chaves/estados de cada mecanismo por harness (cron, heartbeat, watchdog,
+sentinela) ficam na referência S6d.
+
+## Layout do run
+
+```
+<RUN_DIR>/
+├── state.json                 # máquina (fonte da retomada)
+├── RUN_LOG.md                 # humano, append-only
+├── CONTEXTO.md                # o que a próxima unidade precisa saber
+├── briefing.md                # briefing por unidade escrito no pré-voo
+├── brief-<unidade>.md         # brief do pacote Android (`sk_unit.py artifacts --brief`)
+├── report-<unidade>.md        # relatório do implementador (`artifacts --report`)
+├── review-<unidade>.md        # última revisão adversarial (`artifacts --review`)
+├── queue-origin-main.json     # cópia recomendada do envelope resolvido (orquestrador)
+├── watchdog.log               # saída do watchdog (OpenCode)
+├── watchdog.lock/             # lock do watchdog (mkdir atômico; pid dentro)
+├── sentinel.log               # sentinela externa (Claude Code)
+├── sentinel.lock/             # lock da sentinela
+├── notify.log                 # auditoria dos envios de notificação (ok/falha por canal)
+├── notify-ledger.jsonl        # ledger de notificações por transição
+├── runtime/                   # cópia estável dos scripts (criada no `arm`)
+├── external-agents/           # registros de sessão dos agentes externos (runners)
+├── evidence/                  # eventos/resultados dos runners e provas
+│   ├── tests/                 # <sha>-<kind>.json + .log (sk_tests.py)
+│   ├── test-gate-<cand>-<n>.log     # prova do gate do candidato Android
+│   ├── final-<review-id>.json       # resultado imutável da revisão final nativa
+│   └── integration-<cand>-<n>-<sufixo>.log
+├── metrics/                   # <ID>.json por unidade (`sk_metrics.py collect --write`)
+├── quota-samples/             # última leitura capturada por provedor (validade 5 min)
+└── pr-<unidade>.md            # corpo de PR montado pelo orquestrador
+```
+
+`<run-id>` é gerado pelo `init`: `AAAAMMDD-HHMMSS-<slug-do-escopo>` (sufixo `-2..-10` em
+colisão sem `--run-id`). Os nomes `brief-*`, `report-*`, `review-*` usam o ID da unidade
+em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
+`evidence/`/`external-agents/` (detalhes de nomes por runner na S6d).
+
+## state.json — schema
+
+```jsonc
+{
+  "schema": 1,
+  "run_id": "<run-id>",
+  "created_at": "<ISO-8601 local>",
+  "updated_at": "<ISO-8601 local>",
+  "last_heartbeat": "<ISO-8601 local>",
+  "last_heartbeat_epoch": 1790000000,
+  "status": "running",                 // running|waiting_user|error|completed|aborted
+  "waiting": null,                     // quando waiting_user:
+                                       // {reason, questions:[...], checklist:[...], since}
+  "project": {"id": "...", "name": "...", "main_branch": "main"}, // main_branch do adaptador; o núcleo usa main literal hoje (ligação na S6e)
+  "scope": {
+    "input": "<como o autor pediu>",
+    "kind": "phase|range|single|bugs",
+    "us_ids": ["<ID>", "..."]          // IDs das unidades na ordem da fila
+  },
+  "constraints": [],                   // restrições literais do autor para o run
+  "decisions": [],                     // [{unit, question, answer, canonical}]
+  "repo": {
+    "canonical_dir": "<checkout principal>",
+    "worktrees_base": "<raiz>/<run-id>",
+    "origin_main_at_start": "<sha>"
+  },
+  "orchestrator": {
+    "harness": "opencode|claude|codex|dsh|muse",
+    "session_id": "<sessão>",
+    "model": "<modelo real>",
+    "cwd": "<diretório>"
+  },
+  "profile": {                         // JSON de `sk_profiles.py resolve` (pode ser null em run legado)
+    "harness": "...", "source": "...", "table_version": 1, "table_digest": "<sha256>",
+    "roles": {
+      "orchestrator": {"model": "...", "effort": "..."},
+      "implementer": {"model": "...", "effort": "...", "runner": "opencode|codex|claude|muse"?},
+      "reviewer": {...}, "arbiter": {...},
+      "implementer_fallback": {...},   // só no nível normal, se o perfil tiver
+      "orchestrator_risk": {...},      // papéis do nível complexo (sufixo _risk)
+      "implementer_risk": {...}, "reviewer_risk": {...}, "arbiter_risk": {...}
+    },
+    "orchestrator_scope": "run"         // opcional: orquestrador único do run
+  },
+  "queue_source": null | {
+    "parser": "stories_md|backlog_dir|cc_plan",
+    "source_sha": "<sha do ref da fila>",
+    "ordering": {"policy": "...", "digest": "<sha256>", "priority_ids": [...]}
+  },
+  "queue": [ /* item por unidade; abaixo */ ],
+  "current_us": null,                  // ID da unidade ativa (ou null)
+  "last_error": null,
+  "error": null,                       // quando status=error:
+                                       // {step, message, unit, evidence, at}
+  "reviews": {},                       // orçamento/rodadas por unidade ou "<ID>#<etapa>":
+                                       // {unit, key, cycles:[{cycle, opened_at, legacy_rounds,
+                                       //   rounds:[{round, status: reserved|bound|completed|cancelled,
+                                       //     reserved_at, reviewer_id, bound_at, report, report_sha256,
+                                       //     result: approved|changes, launched_at, launch_pid,
+                                       //     launch_runner, extra_author, author_approval, ...}],
+                                       //   diagnosis, fingerprint}], diagnoses:[...]}
+  "resume_history": [],                // [{at, from_status, answer, answer_file, error, waiting,
+                                       //   diagnosis?, fingerprint?, review_cycle?}]
+  "watchdog": {"last_resume_at": null, "resumes": 0},
+  "recovery": null | {                 // armado por `sk_state.py arm`
+    "mode": "cron|heartbeat|manual",
+    "cron_id" | "automation_id": "...",
+    "session": "...",
+    "armed_at": "<ISO>",
+    "attempts": 0, "last_attempt_epoch": null, "heartbeat_seen": <epoch>,
+    "poll_seconds": 1800, "stall_seconds": 120, "cooldown_seconds": 300,
+    "max_attempts": 3,
+    "heartbeat_cron": "<cron de 5 campos>", "timezone": "<IANA>", // opcionais do arm
+    "quota_hook": "<ticket>", "quota_pause": {...}, "restore_pending": {...}, // cota (cotas-e-pausa.md)
+    "quota_resume_seen": <epoch>, "disarmed_reason": "..."
+  },
+  "quota": {                           // ver cotas-e-pausa.md
+    "paused": false, "blocked": [], "warnings": [], "checked_at": null,
+    "resumed_at": null, "action": "...", "reason": "...", "sources": [],
+    "wait": {...}, "heartbeat_schedule": {...}, "dsh_pause": {...} // quando aplicável
+  },
+  "quota_override": null | {           // liberação pontual explícita do autor
+    "provider": "codex|claude|opencode|muse", "granted_at": <epoch>,
+    "expires_at": <epoch>, "reason": "<literal>"
+  }
+}
+```
+
+### Item de `queue[i]`
+
+Campos gravados por `init` a partir do envelope (ou do formato antigo de fila):
+
+```jsonc
+{
+  "id": "US-NNN | BUG-NNN | <ID do parser>",
+  "title": "...",
+  "phase": "...",                      // extra.phase / epic / milestone
+  "kind": "story|task|bug|spike|epic",
+  "path": "<source_path da unidade>",
+  "ready": true, "runnable": true,     // runnable=false em item de backlog não pronto
+  "platform": "ios|android",           // normalizado; vazio quando o parser não define
+  "foundation": false,                 // [fundação] (Android)
+  "opus_marker": false,                // [Opus] no texto/bloco (Android sobe os dois papéis de risco)
+  "risk": "normal|alto",               // "alto" = envelope risk.level "complexo"/marcador
+  "risk_source": "parser|pre_voo|override",
+  "risk_reasons": [],
+  "status": "pending|partial|in_progress|review|fixing|verifying|implemented|
+             qa_queued|awaiting_user_qa|merged_pending_validation|merged|skipped",
+  "open_criteria": 0,
+  "opus": false,                       // [Opus] de fase/spec quando o parser expõe
+  "depends_on": [], "decision_gates": [], "external_dependencies": [],
+  "definition_digest": "<sha256>",
+  "pr": null,                          // {number, url, state, merged_at}
+  "worktree": null, "branch": null, "base_main": null,
+  "brief_path": null, "report_path": null, "review_path": null,
+  "agents": [],                        // [{role, runner, session, model, effort, mission,
+                                       //   started_at, ended_at, result_file, call?, verified?, ...}]
+  "rounds": {"review": 0, "fix": 0},   // contador legado/apresentação; revisão regular nova vive em state.reviews
+  "user_test": null,                   // {needed, checklist:[{item, how}], awaiting, id?, approved?, ...}
+  "design_review": null,               // projeção do gate de desenho Android (fonte: delivery)
+  "notes": ""
+}
+```
+
+Campos adicionados durante o fluxo (não escreva à mão os protegidos):
+
+- `delivery_profile` — perfil de entrega escolhido/gravado no `open` (`standard` ou
+  `android_candidate`); é relido nas operações seguintes mesmo que o adaptador mude.
+- `delivery` — máquina de entrega Android (versão 1; fonte dos gates; `candidate`,
+  `reviews`, `active_review_id`, `design_requests`, `qa_requests`, `qa_required`, `merge`,
+  `test_gate`, `test_gate_required`, `integration`, `integration_history`,
+  `correction_round`, `invalidated_reason`…). `queue.status`/`design_review`/`user_test`
+  são **projeções** dessa máquina. Nunca grave/edite `delivery` com `sk_state.py set/push`:
+  use `sk_unit.py` (`references/entrega.md`).
+- `pending_ci` — `{pr, head, since}` quando `merge`/`reconcile` registra pendência de
+  CI/merge do perfil (código de saída 3); limpo ao concluir/falhar.
+- `test_gate`/`test_gate_required` — no Android vivem em `delivery`; o PR criado pelo
+  fluxo atual marca `test_gate_required` e o merge exige prova `test_gate` verde no
+  candidato.
+- `documentation_synced`, `documentation_sync`, `delivery_evidence`, `completion_notified`
+  — estratégia `post_merge_docs_branch`: a unidade só fica `merged` (e notifica
+  `unit_done`) depois de `documentation_synced = true`; `needs_review`/`pending`/`failed`
+  ficam em `documentation_sync` mantendo `implemented`.
+- `qa_green_head` — iOS: SHA do commit de "verde" do autor (retomada de `qa-green` após
+  queda antes do merge); protegido contra `set`/`push`.
+- `execution_plan` — plano opcional de etapas de bug (`references/bugs-em-etapas.md`):
+  `{current_step, steps:[{id, title, briefing, status, entry_sha, exit_sha, agents,
+  findings, rounds:{review,fix}, evidence, handoff, author_approval?,
+  pending_author_approval?}]}`.
+- `findings` — lista de triagem registrada pelo orquestrador com
+  `sk_state.py push --run "$RUN_DIR" queue.<i>.findings '<json>'` (entrada recomendada:
+  `{round, severity, ref, verdict: aceito|rejeitado, motivo, arbiter?}`). O `init` não
+  cria o campo; o primeiro `push` cria a lista. `sk_metrics.py`: lê severidade/veredito.
+
+Campos **protegidos** (recusados por `set`/`push`): `status` saindo de
+`waiting_user`/`error` (só `resume`), gravar `status = error` (só `fail`/review-limit),
+`reviews`, `resume_history`, `error`, `queue.*.rounds` e
+`queue.*.execution_plan.steps.*.rounds` (e subchaves), e no Android `delivery`,
+`design_review`, `qa_green_head`, projeções de status/PR de candidato existente e
+respostas de `user_test` (só `needed`/`checklist` antes do candidato). `set`/`push`
+também validam coerência de projeção/etapas pendentes antes de salvar. Use os comandos
+próprios (`review-*`, `step`, `sk_unit.py`, `sk_done.py`).
+
+## RUN_LOG.md (append-only)
+
+O `init` cria o cabeçalho com created/escopo/kind/canonical/base de worktrees/harness/
+sessão/modelo e a primeira linha. Cada entrada é uma linha:
+
+```
+- [HH:MM:SS] [tag] texto
+```
+
+Grave com `sk_state.py log --run "$RUN_DIR" --tag <tag> "<texto>"` (o `sk_state.py`, que
+usa `[HH:MM:SS]` e tags como `init`, `scope`, `us-nnn`, `coder`, `review`, `fix`, `verify`,
+`docs`, `pr`, `merge`, `qa`, `wait`, `resume`, `done`, `error`, `quota`, `watchdog`,
+`sentinel`; `sk_unit.py` — grava com tag = ID da unidade e prefixo do subcomando). Cada
+entrada deve responder "em que ponto estamos e o que vem agora". Ao concluir o run, o
+log termina com a seção `## Relatório final` (template §6) e a mensagem explícita de que
+a skill está livre para um novo run.
+
+## CONTEXTO.md
+
+Criado no `init` com seções fixas; mantido **só pelo orquestrador**, curto: o que a
+próxima unidade precisa saber, não o histórico (esse é o `RUN_LOG.md`).
+
+```markdown
+# Contexto acumulado — <run-id>
+
+## Toolchain e orquestração
+- <armadilha + como contornar>
+
+## Padrões reaproveitáveis
+- <unidade>: <padrão> — <arquivo/símbolo>
+
+## Achados rejeitados (o próximo revisor não reporta)
+- <tipo de achado> — <motivo da rejeição>
+
+## Fora do escopo e flakes (vão ao relatório final)
+- <unidade>: <achado/flake> — <evidência> — <ocorrências>
+
+## Por unidade
+- <ID> — PR #<n> (<estado>) — <1–2 linhas: o que mudou, desvio do briefing, revisão>
+```
+
+Ao montar prompts de implementador/revisor, cole as seções 1–3 inteiras e, das demais,
+o trecho que toca os arquivos/subsistemas da unidade. Atualize ao fechar cada unidade;
+na retomada, leia-o junto com o estado.
+
+## Heartbeat e `beat`
+
+`sk_state.py beat --run "$RUN_DIR"` grava `last_heartbeat`/`last_heartbeat_epoch` sob
+lock. Faça beat ao iniciar/encerrar todo passo e obrigatoriamente antes de operação longa
+(suíte, subagente, merge, push). `sk_unit.py` — já faz beat ao final de seus comandos e
+antes de comandos longos. `claim`/watchdog usam o heartbeat para distinguir progresso de
+estagnação (ver abaixo).
+
+## Protocolo `waiting_user`
+
+Ao parar para falar com o autor:
+
+1. Interrompa os trabalhos dependentes, **sem deixar trabalho sem commit/push**.
+2. Grave o objeto `waiting` **antes** do status (para a notificação `needs_user` já conter
+   as perguntas/checklist), e então o status:
+
+   ```bash
+   python3 "$S/sk_state.py" log --run "$RUN_DIR" --tag wait "<pergunta/checklist>"
+   python3 "$S/sk_state.py" set --run "$RUN_DIR" waiting \
+     '{"reason":"question","questions":["<pergunta objetiva>"],"checklist":[],"since":"<ISO>"}'
+   python3 "$S/sk_state.py" set --run "$RUN_DIR" status waiting_user
+   ```
+
+   Razões convencionais (texto livre, o script não valida): `question` (dúvida/caso de
+   borda/decisão), `user_qa` (QA do autor preparada), `asset_pending` (asset/áudio real
+   pendente), `preexisting_branch` (branch/PR já existente para a unidade),
+   `preexisting_failure` (falha determinística na main fora do escopo), `other`. Limite de
+   rodadas de revisão **não** é `waiting_user`: é `error` com `step = review_limit`.
+3. A transição `running → waiting_user` dispara a notificação `needs_user` automaticamente
+   (ledger abaixo) com `reason`, perguntas e checklist. Responda ao autor com perguntas
+   objetivas (com alternativas quando houver) e/ou checklist do que testar (item + como +
+   onde). No harness, desligue/pause o agendador da retomada conforme a referência S6d;
+   pausa expressa do autor é `sk_state.py disarm --run "$RUN_DIR" --reason "<pedido>"`.
+   **Encerre o turno.**
+4. Ao retomar: grave a resposta do autor em arquivo e:
+
+   ```bash
+   python3 "$S/sk_state.py" resume --run "$RUN_DIR" --answer-file "$RUN_DIR/resposta.txt"
+   ```
+
+   O arquivo precisa existir e ter texto não vazio (vazio mantém a espera, sai != 0, não
+   grava histórico). `resume` só vale para `waiting_user`/`error`; registra
+   `resume_history` (`at`, `from_status`, `answer`, `answer_file`, `error`, `waiting`),
+   volta a `status: running`, limpa `waiting`/`error`, atualiza heartbeat e zera
+   `attempts`/`last_attempt_epoch` da recuperação. Em seguida registre a resposta no
+   `RUN_LOG.md`; decisões de produto/processo viram documentação canônica
+   (`runbook-execucao.md` §6); rearme a retomada (S6d) e continue do ponto exato.
+   `set`/`push` **não** tiram o run de `waiting_user`/`error`.
+
+## Estado `error`
+
+`error` é falha operacional/gate que não é pergunta ao autor:
+
+```bash
+python3 "$S/sk_state.py" fail --run "$RUN_DIR" --step "<etapa>" --message "<texto>" \
+  [--unit "<ID>"] [--evidence '<texto ou JSON>']
+```
+
+Grava `status: error`, `error: {step, message, unit, evidence, at}` (JSON em
+`--evidence` é parseado; texto fica como texto), limpa `waiting`, registra no log e
+dispara a notificação `error` pela transição. `error` conta como run ativo em
+`sk_state.py find` (`ACTIVE_STATUSES = running, waiting_user, error`); sentinela,
+watchdog e `claim` param sem retomar enquanto o status não for `running`. Entrar em
+`error` por `set` é recusado; sai-se só por `resume`.
+
+Origens de `error`:
+- `fail` pelo orquestrador (erro de gate/ambiente/ferramenta);
+- orçamento de revisão esgotado em `review-begin`/`step` (o `sk_state.py` — grava
+  `error` com `step = "review_limit"` e a unidade/chave em `error.unit`);
+- `claim` após `max_attempts` (3) tentativas de retomada sem heartbeat novo grava
+  `error` com `step = "watchdog_timeout"`.
+
+Retomada de `error` também é explícita com `resume --answer-file <arquivo não vazio>`.
+Se `error.step == "review_limit"`, exige **também** `--diagnosis-file <JSON>`:
+
+```json
+{"unit": "<ID ou ID#ETAPA>", "cause": "...", "corrective_action": "...", "evidence": "<texto, lista ou objeto não vazio>"}
+```
+
+- `unit` deve ser a chave em erro (`<ID>` ou `<ID>#<etapa>`); `cause`,
+  `corrective_action` e `unit` são textos não vazios; `evidence` aceita texto não vazio,
+  lista não vazia ou objeto não vazio — booleano, número, `null` e contêiner vazio são
+  recusados.
+- O objeto inteiro normalizado (inclusive chaves extras) entra no fingerprint SHA-256;
+  fingerprint repetido na mesma chave é recusado (`diagnosis_repeated`). O `resume` abre
+  um **novo ciclo** de revisão para a chave (`cycles` com `diagnosis`, `fingerprint`,
+  orçamento novo) e registra `resume_history` com o diagnóstico. Não use `resume` para
+  aumentar orçamento de uma mesma rodada: o diagnóstico descreve a causa e a ação
+  corretiva para o próximo ciclo.
+
+## Plano de etapas de bug no estado
+
+`queue[i].execution_plan` só existe quando o autor opta por etapas
+(`references/bugs-em-etapas.md`). Registro e checkpoints usam
+`sk_state.py steps-plan` e `sk_state.py step`; `set`/`push` não editam checkpoints nem
+contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — nunca o
+último texto do chat. Runs sem `execution_plan` seguem o pipeline normal.
+
+## `arm`, `claim` e retomada automática (estado)
+
+- `sk_state.py arm --run "$RUN_DIR" (--cron-id <id> | --automation-id <id>) --session
+  <sessão> [--heartbeat-cron "<5 campos>"] [--timezone "<IANA>"]` só aceita run
+  `running`; valida `--cron-id` só para harness `claude`, `--automation-id` para
+  `codex`/`dsh` (no Codex a sessão precisa ser a do orquestrador), valida cron de 5
+  campos/timezone, copia os scripts para `$RUN_DIR/runtime/` e grava `recovery`
+  (`mode: cron|heartbeat`, id, sessão, armed_at, attempts 0, defaults
+  `poll_seconds=1800`, `stall_seconds=120`, `cooldown_seconds=300`, `max_attempts=3`).
+  Devolve `{"action":"armed","runtime":...}`. OpenCode não usa `arm`: usa o watchdog externo
+  (`scripts/watchdog.sh`, S6d); Muse orquestrador é S7.
+- `sk_state.py claim --run "$RUN_DIR" (--cron-id <id> | --automation-id <id>)
+  [--quota-only]` é o que o cron/heartbeat chama; devolve JSON:
+  - `{"action":"stop","reason": "<status>|recovery_disarmed|cron_mismatch|automation_mismatch|resume_limit"}`;
+  - `{"action":"skip","reason": "recent_progress|cooldown|quota|quota_hook|claim_in_progress"}`;
+  - `{"action":"continue","attempt": n, ...}` quando pode retomar.
+  Regras: só age em `running`; id/modo precisam bater; se heartbeat recente
+  (`epoch - last_heartbeat_epoch < stall_seconds=120`) → `skip recent_progress`; se
+  tentativa anterior há menos de `cooldown_seconds=300` → `skip cooldown`; pausa de cota
+  (`quota.action == wait`) não consome tentativa; depois de `max_attempts` (3) tentativas
+  sem heartbeat novo, o próximo `claim` (`attempts >= max_attempts`) grava `error`
+  `step=watchdog_timeout` e devolve `stop resume_limit`; tentativa válida incrementa `attempts`, zera watchdog resume e
+  grava o log. `--quota-only` consulta cota/limpa pendências de cota sem reservar
+  tentativa. O lock de claim impede duas retomadas simultâneas (`claim_in_progress`).
+- `sk_state.py disarm --run "$RUN_DIR" --reason "<texto>"` marca `recovery.mode =
+  "manual"` e grava o motivo no log; usa só para pausa expressa do autor. `claim`/cota
+  retornam `stop` com `recovery_disarmed`.
+- A sentinela externa (`sk_sentinel.py --run "$RUN_DIR" [--poll 300] [--stall 3600]
+  [--once] [--dry-run]`) só **observa**: sem modelo e sem rede além de `notify.sh`; nunca
+  grava `state.json` (só `sentinel.log` e `sentinel.lock/`); avisa o autor quando não há
+  sinal de vida do run por mais de `--stall`, ou quando a espera de cota deveria ter
+  acabado e a sessão não acordou; uma notificação por episódio, repetida com 2 h e 6 h de
+  estagnação contínua; após 24 h notifica uma última vez e sai; sai 0 quando o run deixa
+  de estar `running`. Mecanismo de retomada por harness em S6d.
+- `sk_wait.py` (referência em `runbook-execucao.md` §3) espera **evento** de processo
+  local/Paseo; não grava estado nem faz `beat`. O cron/heartbeat/watchdog de 30 min (1.800 s)
+  é rede de segurança para queda, não a cadência normal entre passos.
+
+## Ledger de notificações
+
+Disparo automático pela transição de estado (`sk_notify_events.emit` é chamado depois de
+toda troca de status persistida — inclusive `None → running` no `init` e transições de
+unidade feitas por `sk_unit.py`/`sk_done.py`) com deduplicação por ledger:
+
+- Eventos canônicos: `needs_user` (run entrou em `waiting_user`), `error` (run entrou em
+  `error`), `unit_done` (unidade entrou em `merged`; com
+  `queue.on_done = post_merge_docs_branch` só quando `documentation_synced` vira verdadeiro),
+  `user_story_done` (alias de `unit_done` para `kind: story`) e `run_done` (run entrou em
+  `completed`). `[notify].events` no adaptador filtra quais eventos notificam; padrão
+  todos.
+- Arquivo `$RUN_DIR/notify-ledger.jsonl`: uma linha JSON por chave
+  `{"key": "<evento>|<unidade|->|<id-da-transição>", "event": "...", "unit": "<ID>|null",
+  "transition": "...", "status": "pending"|"confirmed", "attempts": 1, "at": "<ISO>",
+  "tag": "...", "message": "..."}` (e `"error"` quando a tentativa falhou). Chave
+  confirmada nunca é reenviada. O `stage` grava `pending` com fsync no enfileiramento
+  (write-ahead); o envio atualiza a mesma chave sob `<RUN_DIR>/.notify.lock`. O aviso é
+  somente leitura do estado: nunca muda `state.json` nem conta como resposta humana.
+- Falha de envio fica `pending` e é reenviada na próxima transição (no máximo 5 por
+  transição) ou por:
+
+  ```bash
+  python3 "$S/sk_notify_events.py" flush --run "$RUN_DIR" [--config <toml>] [--dry-run]
+  ```
+
+  `--dry-run` pré-visualiza os pendentes sem chamar o sender nem tocar no ledger.
+  `SKIPPER_NOTIFY_DISABLED` e `SKIPPER_NOTIFY_DRY_RUN` nunca confirmam envio (viram
+  `pending` com erro explícito). O envio é síncrono e curto (timeout ≤10 s); erro de rede
+  não propaga ao comando de estado.
+- O envio usa `notify.sh` (prefixo `[<projeto> · skipper] <tag>`; ver
+  `runbook-execucao.md` §11). `notify.log` guarda uma linha por tentativa; `notify.sh`
+  resolve projeto/tópico pelo `state.json` do run e pela seção `[notify]` do adaptador.
+
+## Reconciliação de retomada (`continuar`, watchdog, cron ou heartbeat)
+
+Antes de agir, valide o estado contra a realidade — **nunca presuma**. Se `sk_state.py
+find` mostrar mais de um ativo em `all_active`, não toque em nenhum: reporte e pare.
+Caso contrário:
+
+1. `RUN_DIR` existe; status é `running` (ou `waiting_user`/`error` com resposta real do
+   autor pronta para `resume`, ou já retomado). Confira harness/sessão/perfil gravados
+   contra a sessão atual conforme a referência do harness (S6d); agentes ainda ativos não
+   são duplicados; agente `lost`/`incomplete` exige reconciliar commits e worktree antes de
+   relançar (S6d).
+2. `CANONICAL`: `git status --short` (esperado vazio; sujo por outro motivo →
+   `waiting_user` com o diagnóstico); branch atual (`main` ou a branch da QA do run);
+   `git fetch origin main`.
+3. `origin/main` avançou? Se a unidade atual está aberta, `sk_unit.py sync-main` (e depois
+   gates/publicação conforme o perfil).
+4. Unidade atual: worktree existe? branch local/remota registradas? `git log --oneline
+   origin/main..HEAD`? Se o estado diz `in_progress` mas há commits/testes feitos, siga
+   para o passo correspondente (review/verify/entrega); se a worktree sumiu indevidamente,
+   reconheça divergência não trivial (abaixo).
+5. PR da unidade: `gh pr view <n> --json state,mergedAt,mergeable` (iOS) ou reconcilie
+   `delivery` Android/`sk_unit.py reconcile` (o estado de entrega manda; `merged_pending_validation`
+   retoma pelo fluxo `integration-*` e bloqueia dependentes). PR já mesclado sem
+   identidade/recibo compatíveis não autoriza marcar a entrega nem limpar em silêncio.
+6. Critérios: releia a unidade na branch (ou na main, conforme o caso) e confira os `[x]`
+   já gravados contra o `state.json`.
+7. **Divergência trivial** (estado atrasado em um passo, PR já mesclado que só falta
+   limpar) → reconheça, registre no log e siga. **Divergência não trivial** (branch
+   movida, commits inesperados, PR divergente, status incoerente, agente duplicado) →
+   `waiting_user` (`question`) com o diagnóstico; não "conserte" estado/git por conta
+   própria.
+8. Idempotência: repetir a mesma invocação (`continuar`) não duplica worktree/PR/merge —
+   verifique antes de criar/aplicar. Nova chamada com o mesmo escopo de run ativo =
+   `continuar`; escopo diferente = recusa + status do ativo; run concluído com o mesmo
+   escopo = apenas reporte.
+
+## Comando `status` (e resposta ao autor)
+
+`sk_state.py status --run "$RUN_DIR"` é **somente leitura** (não altera nada, não consulta
+rede nem cota) e imprime texto com: `Run <id> — <status> — escopo <input>`; `Progresso:
+x/y US concluídas` (conta entregues de verdade, inclusive recibo Android confirmado);
+linha de pausa automática de cota com previsão de despertar quando `quota.paused`;
+`AVISO de cota: ...` para cada aviso; `Atual: <current_us>`; uma linha por unidade com ID,
+status, PR (`(PR #n)` se houver), título e `[android]` quando não for iOS; para Android,
+fase de entrega/candidato/head/base/review e pedidos de design/QA (inclusive
+`merged_pending_validation` com o merge e a worktree de integração); revisão de desenho
+pendente; `Pendências (<reason>)` com `- pergunta:` e `- testar:`; e `Erro (<step>)
+[unidade]: mensagem` + `- evidência:` quando `status == error`. Sem run ativo, mostre o
+último de `sk_state.py find` (ou "nenhum run ainda").
+
+Na conversa, responda (sem alterar nada) com o run id, escopo, status e fase atual;
+progresso `x/y` com estado/PR de cada unidade; **agentes em operação com missão ≤50
+caracteres**; e, se houver, perguntas pendentes ou checklist do que o autor precisa
+testar — nesse caso aguarde as respostas e retome depois. `status` nunca cria run nem
+retoma; `continuar` é que reconcilia e retoma.
+
+## Manutenção do estado pelos helpers
+
+- `sk_state.py get --run "$RUN_DIR" [dot.path]` lê JSON (dot path opcional; sai 1 se o
+  caminho não existe); `set --run ... <dot.path> <valor>` grava (valor JSON quando
+  parseável, senão texto); `push --run ... <dot.path> <valor>` anexa a uma lista (cria a
+  lista se ausente). Toda troca de status feita por `set`/`push` também emite a transição
+  (e suas notificações) depois de persistir.
+- `sk_state.py status` e `get` são as leituras; `sk_state.py log` só acrescenta linha;
+  `beat` só atualiza heartbeat. a rotina interna `die` do `sk_state.py` (estado ilegível/recusa de gravação/uso)
+  sai com código 2 e mensagem em stderr; erros de `argparse` também saem 2 sem JSON.
+- `sk_review.py` é a biblioteca do orçamento de revisão chamada por `sk_state.py` (não
+  tem CLI própria); o contrato de `review-begin/bind/complete/cancel` está em
+  `contrato-saida.md` e em `runbook-execucao.md` §4.

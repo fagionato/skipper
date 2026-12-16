@@ -961,7 +961,7 @@ def active_conflict(run, unit, mode, alive_fn=None):
 
     Escrita (implementador/corretor) nunca coexiste com outro agente e o mesmo modo nunca roda duas
     vezes. Papéis somente leitura de modos diferentes coexistem: rodada de correção ‖ revisão final
-    no mesmo SHA (runbook §4.1) e o árbitro enquanto um revisor ainda roda.
+    no mesmo SHA (runbook §4, bloco Android) e o árbitro enquanto um revisor ainda roda.
     """
     alive_fn = alive_fn or alive
     for path in sorted((Path(run) / "external-agents").glob(f"{unit}*.json")):
