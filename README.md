@@ -9,7 +9,71 @@ Cada repositório que usa o Skipper declara um adaptador `.skipper.toml`. O dese
 [`docs/DESIGN.md`](docs/DESIGN.md). O `[commit].trailer_template` deve conter `{model}` e não embutir
 um modelo concreto no template; o modelo real do papel vem do perfil do run.
 
-Status: em desenho.
+## Instalação
+
+Requisitos: `bash`, `python3` 3.11+ (biblioteca padrão, `tomllib`) e `git`. Os CLIs dos harnesses
+(`claude`, `codex`, `opencode`, `muse`, `paseo`, `gh`) entram conforme o uso; `doctor env` confere
+presença e versão sem gastar chamadas de modelo.
+
+Na raiz deste checkout:
+
+```bash
+bash install.sh --dry-run
+bash install.sh
+```
+
+O `install.sh` cria symlinks idempotentes:
+
+- skill: `~/.agents/skills/skipper`, `~/.claude/skills/skipper`, `~/.codex/skills/skipper` e
+  `${XDG_CONFIG_HOME:-~/.config}/opencode/skills/skipper` → `<repo>/skill`;
+- agentes globais: `~/.claude/agents/skipper-*.md` e
+  `${XDG_CONFIG_HOME:-~/.config}/opencode/agents/skipper-*.md` → `<repo>/agents/{claude,opencode}/`.
+
+Muse e DSH só são instalados quando o diretório de skills é confirmado por probe/convenção
+(`SKIPPER_MUSE_SKILLS_DIR` / `SKIPPER_DSH_SKILLS_DIR`); sem confirmação, o script imprime o que
+faltou e pula. Caminhos alheios nunca são sobrescritos (o script avisa e pula). `--uninstall` remove
+apenas symlinks que apontam para este repositório; `--dry-run` não escreve nada. O `SKILL.md` resolve
+o diretório real pelo `realpath`, então o symlink leva ao checkout clonado do Skipper. O
+detalhamento do doctor e do instalador está em
+[`skill/references/doctor.md`](skill/references/doctor.md).
+
+## Doctor
+
+O `sk_doctor.py` tem três subcomandos; todos aceitam `--json` e devolvem checklist humano com
+`✓`/`⚠`/`✗` (exit `0` sem `✗`, `1` com `✗`; avisos não falham). Todo comando de correção sai com
+caminho absoluto.
+
+```bash
+# 1) Propõe .skipper.toml detectando stack, fila, docs, CI e origin/HEAD
+python3 scripts/sk_doctor.py init --repo /caminho/absoluto/do/projeto
+python3 scripts/sk_doctor.py init --repo /caminho/absoluto/do/projeto --write
+
+# 2) Valida o adaptador (schema, caminhos, fila em queue.ref, comandos, guardrails, map, handoff)
+python3 scripts/sk_doctor.py check --repo /caminho/absoluto/do/projeto
+
+# 3) Confere skill/agentes globais, definições locais, CLIs, hook Stop, Telegram e cotas
+python3 scripts/sk_doctor.py env --repo /caminho/absoluto/do/projeto
+```
+
+`init` só imprime o TOML proposto; com `--write` grava `.skipper.toml` e recusa sobrescrever um
+arquivo existente. Campos sem certeza levam `# CONFIRMAR`. `check` não faz rede nem roda build/teste:
+confere schema via `sk_config`, resolve a fila no `queue.ref` congelado, valida comandos no
+`PATH`/Makefile, avisa diretórios de código descobertos em `verify.map` e renderiza o golden do
+handoff. `env` usa `notify.sh --dry-run`, só consulta versão dos leitores de cota e apenas aponta os
+probes do Muse, sem executá-los.
+
+## Primeiro run
+
+1. No repositório do projeto, rode `init`, revise os campos `# CONFIRMAR` e valide com `check`.
+   O único arquivo novo no projeto é `.skipper.toml`; entregue-o pelo fluxo de git do repo.
+2. Na máquina, rode `bash install.sh` (deste checkout do Skipper) e confira `env`.
+3. Abra a sessão no checkout canônico do projeto e invoque explicitamente a skill (`/skipper`,
+   `$skipper` ou `@skipper`) com o escopo desejado. O orquestrador resolve a fila, apresenta o
+   pré-voo e os perfis, pede a confirmação única e então cria o run; o estado fica em
+   `paths.state_root` (`~/Library/Developer/skipper/runs/<project.id>/` por padrão) e os logs em
+   `RUN_LOG.md`/`CONTEXTO.md` dentro do diretório do run.
+4. Use `doctor check`/`doctor env` de novo quando mudar o adaptador, atualizar o checkout do
+   Skipper ou trocar de máquina.
 
 ## Testes
 
