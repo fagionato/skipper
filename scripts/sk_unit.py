@@ -67,7 +67,8 @@ import sk_opencode_runner
 import sk_queue_stories
 from sk_unit_core import Fail, Usage, run
 
-UNIT_RE = re.compile(r"^(US|BUG)-(\d+)$")
+# ID de unidade do parser: prefixo(s) alfanuméricos + número final (US-1, BUG-2, CC-SPIKE-003).
+UNIT_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+$")
 TEMP_FILE_RE = re.compile(r"(\.orig|\.rej)$")
 PENDING_EXIT = 3
 # Compatibilidade dos nomes/constantes públicos antigos e alvos de patch desta fachada.
@@ -172,8 +173,8 @@ class Ctx:
         self.run_dir = Path(args.run).expanduser().resolve()
         match = UNIT_RE.match(args.unit.strip().upper())
         if not match:
-            raise Usage(f"unidade inválida: {args.unit!r} (esperado US-NNN ou BUG-NNN)")
-        self.unit_id = f"{match.group(1)}-{match.group(2)}"
+            raise Usage(f"unidade inválida: {args.unit!r} (esperado PREFIXO-NNN, ex.: US-NNN, BUG-NNN)")
+        self.unit_id = match.group(0)
         self.unit_l = self.unit_id.lower()
         self.state = sk_state.load_state(self.run_dir)
         self.idx = next(
