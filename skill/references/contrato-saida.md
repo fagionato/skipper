@@ -29,7 +29,9 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
 
 - `status = "error"` guarda `error = {step, message, unit, evidence, at}` e conta como
   ativo para unicidade (`ACTIVE_STATUSES`). Sentinela, watchdog e retomada automática
-  param como em `waiting_user` (não relançam).
+  param como em `waiting_user` (não relançam). Esgotar as tentativas de recuperação
+  (`claim`/heartbeat, `watchdog.sh`/24 h) grava `error` com `step = watchdog_timeout`, não
+  `waiting_user`.
 - `set`/`push` não tiram o run de `waiting_user`/`error` (só `resume`), não gravam
   `status = error` (só `fail`/review-limit) e protegem `reviews`, `resume_history`,
   `error` e `queue.*.rounds` (e subchaves). `emit_transition(state, old, new)` é chamado
