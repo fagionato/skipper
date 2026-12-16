@@ -911,8 +911,8 @@ def _declared_doc_paths(config):
     found = []
     for key in (
         "agent_rules", "spec", "stories", "bugs", "architecture",
-        "development", "quality", "run_context",
-    ):
+        "development", "quality",
+    ):  # run_context nomeia o CONTEXTO.md do run, não um arquivo do repo
         value = str(docs.get(key) or "").strip()
         if not value:
             continue
