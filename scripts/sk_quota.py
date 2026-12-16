@@ -592,10 +592,34 @@ def cron_once_for(epoch, timezone_name):
 
 
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
-CRON_CHARS = frozenset("0123456789*/,-")
+CRON_CHARS = frozenset(
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ*/,-"
+)
+MONTH_NAMES = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
+DOW_NAMES = {
+    "SUN": 0, "MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6,
+}
 
 
-def _valid_cron_field(field, low, high):
+def _cron_number(token, low, high):
+    if not token or len(token) > 2 or any(ch < "0" or ch > "9" for ch in token):
+        return None
+    value = int(token)
+    return value if low <= value <= high else None
+
+
+def _cron_atom(token, low, high, names=None):
+    if names is not None:
+        upper = token.upper()
+        if upper in names:
+            return names[upper]
+    return _cron_number(token, low, high)
+
+
+def _valid_cron_field(field, low, high, names=None):
     if not field or any(ch not in CRON_CHARS for ch in field):
         return False
     for item in field.split(","):
@@ -603,38 +627,46 @@ def _valid_cron_field(field, low, high):
             return False
         base, sep, step_text = item.partition("/")
         if sep:
-            if "/" in step_text or not step_text.isdigit():
+            if "/" in step_text:
                 return False
-            step = int(step_text)
-            if not 1 <= step <= high - low + 1:
+            step = _cron_number(step_text, 1, high - low + 1)
+            if step is None:
                 return False
         if base == "*":
             continue
         if "-" in base:
             parts = base.split("-")
-            if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            if len(parts) != 2:
                 return False
-            start, end = int(parts[0]), int(parts[1])
-            if not low <= start <= end <= high:
+            start = _cron_atom(parts[0], low, high, names)
+            end = _cron_atom(parts[1], low, high, names)
+            if names is DOW_NAMES and end == 0 and parts[1].upper() == "SUN" and start:
+                end = 7
+            if start is None or end is None or not low <= start <= end <= high:
                 return False
-        else:
-            if not base.isdigit():
-                return False
-            if not low <= int(base) <= high:
-                return False
+        elif _cron_atom(base, low, high, names) is None:
+            return False
     return True
 
 
 def valid_cron(value):
+    """Valida cron de 5 campos; aceita MON-SUN/JAN-DEC (case-insensitive).
+
+    Macros `@...` são rejeitadas: exigem exatamente os cinco campos.
+    """
     if not isinstance(value, str):
         return False
-    fields = value.split()
-    if len(fields) != 5:
+    try:
+        fields = value.split()
+        if len(fields) != 5:
+            return False
+        for index, (field, (low, high)) in enumerate(zip(fields, CRON_RANGES)):
+            names = MONTH_NAMES if index == 3 else (DOW_NAMES if index == 4 else None)
+            if not _valid_cron_field(field, low, high, names):
+                return False
+        return True
+    except (ValueError, TypeError, IndexError):
         return False
-    return all(
-        _valid_cron_field(field, low, high)
-        for field, (low, high) in zip(fields, CRON_RANGES)
-    )
 
 
 def dsh_restore_command(heartbeat_id, restore_cron, timezone_name):
@@ -651,7 +683,9 @@ def dsh_restore_plan(state, pause):
     state = state if isinstance(state, dict) else {}
     recovery = state.get("recovery") if isinstance(state.get("recovery"), dict) else {}
     pause = pause if isinstance(pause, dict) else {}
-    heartbeat_id = recovery.get("automation_id")
+    heartbeat_id = pause.get("heartbeat_id")
+    if not isinstance(heartbeat_id, str) or not heartbeat_id.strip():
+        heartbeat_id = recovery.get("automation_id")
     restore_cron = pause.get("restore_cron")
     if not valid_cron(restore_cron):
         restore_cron = next(
@@ -807,7 +841,16 @@ def _check(run_dir, collector, epoch, timezone=None):
             }
         elif not result["paused"] and harness == "dsh" and isinstance(recovery, dict):
             paused_plan = recovery.get("quota_pause")
+            pending = recovery.get("restore_pending")
             if isinstance(paused_plan, dict):
+                instruction = dsh_restore_plan(current, paused_plan)
+                # Marca durável: só o claim que devolve dsh_restore a consome.
+                recovery["restore_pending"] = {
+                    "restore_cron": instruction["restore_cron"],
+                    "timezone": instruction["timezone"],
+                    "heartbeat_id": instruction["heartbeat_id"],
+                }
+                result["dsh_restore"] = instruction
                 wake_at = paused_plan.get("wake_at")
                 if (
                     isinstance(wake_at, (int, float))
@@ -815,7 +858,8 @@ def _check(run_dir, collector, epoch, timezone=None):
                     and epoch >= wake_at
                 ):
                     recovery.pop("quota_pause", None)
-                    result["dsh_restore"] = dsh_restore_plan(current, paused_plan)
+            elif isinstance(pending, dict):
+                result["dsh_restore"] = dsh_restore_plan(current, pending)
         changed = any(
             previous.get(k) != result[k] for k in ("paused", "blocked", "warnings")
         )

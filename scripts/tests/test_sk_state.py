@@ -761,14 +761,36 @@ class ArmHeartbeatMetaTests(unittest.TestCase):
             self.assertEqual(recovery["heartbeat_cron"], "*/20 * * * *")
             self.assertEqual(recovery["timezone"], "America/New_York")
 
+    def test_arm_accepts_named_day_and_month_cron_case_insensitive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_run(tmp)
+            proc = sk_state_script(
+                "arm",
+                "--run",
+                run_dir,
+                "--automation-id",
+                "hb-1",
+                "--session",
+                "sess-1",
+                "--heartbeat-cron",
+                "0 9 * * mon-fri",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                sk_state.load_state(run_dir)["recovery"]["heartbeat_cron"],
+                "0 9 * * mon-fri",
+            )
+
     def test_arm_rejects_invalid_heartbeat_cron_and_timezone_without_writing(self):
         invalid = (
             ["--heartbeat-cron", "* * * * *';echo${IFS}PWNED;#"],
             ["--heartbeat-cron", "60 * * * *"],
+            ["--heartbeat-cron", "0 9 * * " + "9" * 5000],
+            ["--heartbeat-cron", "@daily"],
             ["--timezone", "Planeta/Invalido"],
         )
         for extra in invalid:
-            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(extra=[item[:30] for item in extra]), tempfile.TemporaryDirectory() as tmp:
                 run_dir = self.make_run(tmp)
                 original = (run_dir / "state.json").read_bytes()
                 proc = sk_state_script(
@@ -781,7 +803,8 @@ class ArmHeartbeatMetaTests(unittest.TestCase):
                     "sess-1",
                     *extra,
                 )
-                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
                 self.assertEqual((run_dir / "state.json").read_bytes(), original)
 
 

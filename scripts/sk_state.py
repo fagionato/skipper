@@ -1500,41 +1500,38 @@ def claim(
             return {"action": "skip", "reason": "quota_hook"}
         harness = (state.get("orchestrator") or {}).get("harness")
         pause = None
+        pending = None
         if harness == "dsh":
             candidate = rec.get("quota_pause")
             if isinstance(candidate, dict):
                 wake_at = candidate.get("wake_at")
                 if isinstance(wake_at, (int, float)) and not isinstance(wake_at, bool):
                     pause = candidate
-                    if epoch < wake_at:
-                        # Ainda na pausa agendada: não consulta cota nem conta tentativa.
-                        return {
-                            "action": "skip",
-                            "reason": "quota",
-                            "quota": state.get("quota") or {},
-                        }
-            if pause is None:
-                # Reconstrói o restore se a pausa sumiu mas o cron único segue no estado.
-                meta = (state.get("quota") or {}).get("dsh_pause")
-                if isinstance(meta, dict) and meta.get("cron_once"):
-                    wake_at = meta.get("wake_at")
-                    if isinstance(wake_at, (int, float)) and not isinstance(wake_at, bool):
-                        pause = {
-                            "wake_at": wake_at,
-                            "restore_cron": meta.get("restore_cron"),
-                            "timezone": meta.get("timezone"),
-                        }
-                        if epoch < wake_at:
-                            return {
-                                "action": "skip",
-                                "reason": "quota",
-                                "quota": state.get("quota") or {},
-                            }
+            candidate_pending = rec.get("restore_pending")
+            if isinstance(candidate_pending, dict):
+                pending = candidate_pending
+            quota_state = state.get("quota") or {}
+            persisted_paused = quota_state.get("paused")
+            persisted_checked = quota_state.get("checked_at")
+            persisted_release = persisted_paused is False and (
+                persisted_checked is not None
+                or quota_state.get("resumed_at") is not None
+                or "checked_at" not in quota_state
+            )
+            released = pending is not None or persisted_release
+            if pause is not None and epoch < pause["wake_at"] and not released:
+                # Sem leitura mais nova de liberação: skip barato, sem consultar cota.
+                return {
+                    "action": "skip",
+                    "reason": "quota",
+                    "quota": quota_state,
+                }
         first_rec = rec
     quota = sk_quota.check(run_dir, epoch=epoch)
     restore = None
-    if pause is not None and quota["action"] == "continue":
-        restore = sk_quota.dsh_restore_plan({"recovery": first_rec}, pause)
+    restore_source = pending if pending is not None else pause
+    if restore_source is not None and quota["action"] == "continue":
+        restore = sk_quota.dsh_restore_plan({"recovery": first_rec}, restore_source)
     if quota["action"] == "wait" and mode != "heartbeat":
         return {"action": "skip", "reason": "quota", "quota": quota}
     if quota["action"] == "stop":
@@ -1553,7 +1550,10 @@ def claim(
         if quota["action"] == "wait":
             return {"action": "skip", "reason": "quota", "quota": quota}
         cleared = False
-        if pause is not None and quota["action"] == "continue":
+        if restore_source is not None and quota["action"] == "continue":
+            if isinstance(rec.get("restore_pending"), dict):
+                rec.pop("restore_pending", None)
+                cleared = True
             if isinstance(rec.get("quota_pause"), dict):
                 rec.pop("quota_pause", None)
                 cleared = True
