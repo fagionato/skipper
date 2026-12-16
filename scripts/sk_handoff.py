@@ -240,6 +240,7 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
         "run.final_review_correction": _is_truthy(
             vars_map.get("run.final_review_correction")
         ),
+        "verify.selected": bool(str(vars_map.get("verify.selected", "")).strip()),
         "harness.reviewer_may_run_tests": reviewer_may,
     }
 
@@ -633,6 +634,9 @@ def _resolve(
             missing.append("verify.long_cmd_timeout_s")
             return ""
         return str(int(seconds) * 1000)
+    if base == "verify.selected":
+        # Opcional: o orquestrador preenche via --var com os alvos do `sk_tests.py select`.
+        return str(vars_map.get("verify.selected") or "").strip()
     if base == "verify.long_cmds":
         build = verify.get("build", "")
         focused = verify.get("focused", "")
@@ -930,6 +934,7 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "verify.long_cmd_timeout_s",
     "verify.long_cmd_timeout_ms",
     "verify.long_cmds",
+    "verify.selected",
     "delivery.review_budget",
     "review.rounds_phrase",
     "review.budget_line",
@@ -975,6 +980,7 @@ KNOWN_CONDITIONS = {
     "review_no_round3",
     "run.diagnostic",
     "run.final_review_correction",
+    "verify.selected",
     "harness.reviewer_may_run_tests",
 }
 
