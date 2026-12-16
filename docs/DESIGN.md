@@ -304,6 +304,12 @@ são lidos como alias de `complexo`. Complexo usa o implementador, revisor e ár
 complexo; o fallback do implementador só existe no normal; o árbitro verifica critérios só no
 complexo.
 
+**Carve-out dos marcadores (S2).** O parser `stories_md` eleva `[Opus]`/`[fundação]` do
+título/prosa somente no Android; no iOS só o `[Opus]` da seção de fases da spec (`opus`) eleva o
+risco, e `foundation`/`opus_marker` ficam `normal` — é o comportamento real do projeto de origem,
+mantido por decisão do orquestrador na S2. Nos parsers `backlog_dir` e `cc_plan`, o nível de risco
+vem do próprio backlog (o envelope sem marcação fica `normal`).
+
 **Orquestrador (D2):** é sempre a sessão em que o autor iniciou o run, com o modelo e o esforço que
 ele escolheu. A tabela §6.2 traz o orquestrador **recomendado** por nível. No pré-voo o Skipper confere
 o modelo/esforço efetivo da sessão e, se divergir do recomendado (inclusive quando a fila tem unidade
@@ -341,10 +347,16 @@ implementador da unidade.
 | | Implementador | Muse Ember 1.1 `max` | GPT-6.2 Sol `medium` (Codex) |
 | | Revisor | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
 | | Árbitro | GPT-6.2 Sol `high` (Codex) | GLM-5.3 `high` |
-| **Muse** (novo) | Orquestrador | Muse Ember 1.1 `high` | Muse Ember 1.1 `max` |
+| **Muse** (novo) | Orquestrador (recomendado) | Muse Ember 1.1 `high` | Muse Ember 1.1 `max` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
 | | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |
 | | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
+
+A fonte da tabela é `profiles/agents.toml`; esta tabela em `docs/DESIGN.md` é espelho e um teste
+garante que as duas não divirjam. A ordem de força de "mais fraco que o árbitro" (D2) fica em
+`[rank]` no TOML, com esforço como desempate no mesmo rank. Metadados de lançamento específicos do
+DSH (`provider`, `runtime`, `access`, `launch`, `sandbox`) pertencem à camada de harness (S6), não
+à tabela global.
 
 Override por repo: `[agents.<harness>.<nível>.<papel>] model/effort/runner` no `.skipper.toml`,
 validado no `init`; modelo indisponível nunca é trocado em silêncio. Na v1 nenhum repo sobrescreve.

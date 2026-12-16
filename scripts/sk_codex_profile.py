@@ -41,11 +41,10 @@ def default_profile(run_wide_orchestrator=False):
 
 
 def selected_roles(run, unit):
-    """Papéis da unidade: Android [fundação]/[Opus] sobem implementer_risk e reviewer_risk (D-029).
+    """Papéis da unidade: complexo sobe implementer_risk, reviewer_risk e arbiter_risk (D1).
 
-    No iOS moderno (perfil com `orchestrator_risk`), só `opus` sobe o implementador; risco alto sem
-    ele sobe só o revisor. O perfil Codex legado sem `orchestrator_risk` conserva o roteamento
-    histórico de risco alto para `implementer_risk`. Item de estado legado sem
+    Complexo = risco alto, [Opus] ou fundação Android (D-029/§6.1), em qualquer plataforma.
+    O fallback do implementador só existe no normal. Item de estado legado sem
     `platform`/`foundation` é tratado como iOS.
     """
     state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
@@ -57,27 +56,21 @@ def selected_roles(run, unit):
     opus = bool(item.get("opus", False))
     foundation = bool(item.get("foundation", False))
     opus_marker = bool(item.get("opus_marker", False))
-    # D-029: no Android, fundação/[Opus] sobem implementador e revisor; Android de risco alto sem
-    # marcador sobe só o revisor. No iOS moderno (perfil com orchestrator_risk) só [Opus] sobe o
-    # implementador; o perfil legado sem risk roles conserva o roteamento histórico de risco alto.
     android_risk = platform == "android" and (foundation or opus or opus_marker)
     high_risk = item.get("risk") == "alto" or opus or android_risk
     roles = (state.get("profile") or {}).get("roles") or {}
     per_risk = "orchestrator_risk" in roles
-    legacy_ios_high = not per_risk and platform != "android" and high_risk
-    implementation = (
-        "implementer_risk"
-        if (opus or android_risk or legacy_ios_high)
-        else "implementer"
-    )
+    # D1: unidade complexa sobe implementador E revisor (e árbitro, se houver) em qualquer
+    # plataforma; não existe mais "alto sem [Opus] sobe só o revisor".
+    implementation = "implementer_risk" if high_risk else "implementer"
     review = "reviewer_risk" if high_risk else "reviewer"
     orchestration = "orchestrator_risk" if per_risk and high_risk else "orchestrator"
     selected = {"unit": unit, "implementation_role": implementation, "review_role": review,
                 "orchestrator_role": orchestration,
                 "orchestrator": role_spec(orchestration, state),
                 "implementation": role_spec(implementation, state), "review": role_spec(review, state)}
-    if "arbiter" in roles:
-        arbiter = "arbiter_risk" if per_risk and high_risk else "arbiter"
+    if "arbiter" in roles or (high_risk and "arbiter_risk" in roles):
+        arbiter = "arbiter_risk" if high_risk and "arbiter_risk" in roles else "arbiter"
         selected.update(arbiter_role=arbiter, arbiter=role_spec(arbiter, state))
     return selected
 
@@ -89,11 +82,19 @@ def expected_for(role, run):
 
 def role_spec(role, state):
     profile = state.get("profile") or {}
-    if profile.get("harness") != "codex" or (state.get("orchestrator") or {}).get("harness") != "codex":
-        raise LookupError("estado e perfil do run devem ser do Codex")
-    spec = (profile.get("roles") or {}).get(role)
+    profile_harness = profile.get("harness")
+    orchestrator_harness = (state.get("orchestrator") or {}).get("harness")
+    if profile_harness not in ("codex", "dsh") or orchestrator_harness != profile_harness:
+        raise LookupError("estado e perfil do run devem ser do Codex/DSH")
+    roles = profile.get("roles") or {}
+    requested = role
+    if role in ("orchestrator_risk", "arbiter_risk") and role not in roles:
+        fallback = role[: -len("_risk")]
+        if fallback in roles:
+            role = fallback
+    spec = roles.get(role)
     if not isinstance(spec, dict) or not all(spec.get(k) for k in ("model", "effort")):
-        raise LookupError(f"perfil confirmado sem modelo/esforço do papel {role}")
+        raise LookupError(f"perfil confirmado sem modelo/esforço do papel {requested}")
     return spec
 
 

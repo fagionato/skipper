@@ -104,24 +104,30 @@ def expected_for(role, run):
     """Perfil confirmado no run (state.profile) quando informado; senão o documentado."""
     # Papéis opcionais do perfil do run: `reviewer_risk` (revisor de risco alto, runner Codex,
     # OpenCode ou nativo), `implementer_risk` (unidades [Opus] e fundação Android) e `implementer_fallback`
-    # (capacidade do runner nas unidades sem [Opus] e sem fundação Android).
-    base = role
+    # (capacidade do runner nas unidades sem [Opus] e sem fundação Android). `orchestrator_risk` e
+    # `arbiter_risk` do perfil por níveis usam o mesmo agente nativo do papel normal.
+    base = {"orchestrator_risk": "orchestrator", "arbiter_risk": "arbiter"}.get(role, role)
     if run is None:
-        return PROFILE[role]
+        return PROFILE[role] if role in PROFILE else PROFILE[base]
     state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
     profile = state.get("profile")
     if profile is None:
-        if role in OPTIONAL_ROLES:
+        if role in (*OPTIONAL_ROLES, "orchestrator_risk", "arbiter_risk"):
             raise LookupError(f"run sem perfil confirmado não tem {role}")
         return NATIVE_IMPLEMENTER if role == "implementer" else PROFILE[role]
     if profile.get("harness") != "claude":
         raise LookupError("perfil do run não é do Claude Code")
-    if role not in profile["roles"]:
+    roles = profile["roles"]
+    if role in ("orchestrator_risk", "arbiter_risk") and role not in roles and base in roles:
+        confirmed = roles[base]
+    elif role in roles:
+        confirmed = roles[role]
+    else:
         raise LookupError(f"perfil do run sem o papel {role}")
-    confirmed = profile["roles"][role]
     expected = {"model": confirmed["model"], "effort": confirmed["effort"]}
-    if "agent_type" in PROFILE[base]:
-        expected["agent_type"] = PROFILE[base]["agent_type"]
+    profile_base = PROFILE.get(base)
+    if profile_base and "agent_type" in profile_base:
+        expected["agent_type"] = profile_base["agent_type"]
     if confirmed.get("runner") == "opencode":
         expected["runner"] = "opencode"
     if confirmed.get("runner") == "codex":

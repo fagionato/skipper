@@ -1,0 +1,229 @@
+# Tabela global de agentes do Skipper (DESIGN §6.2).
+# Fonte da verdade dos modelos/esforços; docs/DESIGN.md espelha esta tabela.
+schema = 1
+table_version = 1
+
+# Ordem explícita de força usada por `sk_profiles.py check-orchestrator` (D2):
+# maior = mais forte. O orquestrador efetivo é "mais fraco que o árbitro do perfil"
+# (arbiter_writes_briefings = true) quando rank(efetivo) < rank(árbitro do nível);
+# no mesmo rank de modelo, o esforço desempata (low < medium < high < xhigh < max).
+# Modelo fora desta ordem é tratado como mais fraco que qualquer árbitro ranqueado;
+# árbitro fora da ordem é tratado como teto (o efetivo é mais fraco).
+[rank]
+"claude-opus-5-5" = 100
+"gpt-6.2-sol" = 95
+"claude-sonnet-5-5" = 90
+"gpt-6.1-sol" = 85
+"gpt-6-luna" = 80
+"opencode-go/glm-5.3" = 75
+"opencode-go/glm-5.3-flash" = 65
+"opencode/glm-5.3-flash" = 65
+"opencode-go/deepseek-v4.1-flash" = 60
+"muse-ember-1.1" = 55
+
+# Rótulos humanos usados na tabela do DESIGN (não são IDs de modelo):
+#   claude-opus-5-5                  = "Opus 5.5"
+#   claude-sonnet-5-5                = "Sonnet 5.5"
+#   opencode-go/deepseek-v4.1-flash  = "DeepSeek V4.1 Flash"
+#   opencode-go/glm-5.3              = "GLM-5.3"
+#   opencode-go/glm-5.3-flash        = "GLM-5.3 Flash"
+#   opencode/glm-5.3-flash           = "GLM-5.3 Flash (provider opencode)"
+#   gpt-6.1-sol                      = "GPT-6.1 Sol"
+#   gpt-6.2-sol                      = "GPT-6.2 Sol"
+#   gpt-6-luna                       = "GPT-6 Luna"
+#   muse-ember-1.1                   = "Muse Ember 1.1"
+#
+# `runner` só aparece quando o papel roda fora do harness orquestrador.
+# O fallback do implementador só existe no nível normal (complexo = waiting_user).
+
+# ---------------------------------------------------------------- Claude Code
+[agents.claude.normal.orchestrator]
+model = "claude-opus-5-5"
+effort = "medium"
+
+[agents.claude.normal.implementer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.claude.normal.reviewer]
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[agents.claude.normal.arbiter]
+model = "claude-opus-5-5"
+effort = "high"
+
+[agents.claude.normal.implementer_fallback]
+# Fallback pré-autorizado do normal.
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[agents.claude.complexo.orchestrator]
+model = "claude-opus-5-5"
+effort = "medium"
+
+[agents.claude.complexo.implementer]
+model = "claude-opus-5-5"
+effort = "xhigh"
+
+[agents.claude.complexo.reviewer]
+model = "gpt-6.1-sol"
+effort = "xhigh"
+runner = "codex"
+
+[agents.claude.complexo.arbiter]
+model = "claude-opus-5-5"
+effort = "high"
+
+# ---------------------------------------------------------------- Codex
+[agents.codex.normal.orchestrator]
+model = "gpt-6-luna"
+effort = "high"
+
+[agents.codex.normal.implementer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.codex.normal.reviewer]
+model = "opencode-go/glm-5.3-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.codex.normal.arbiter]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[agents.codex.complexo.orchestrator]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[agents.codex.complexo.implementer]
+model = "opencode-go/glm-5.3"
+effort = "high"
+runner = "opencode"
+
+[agents.codex.complexo.reviewer]
+model = "gpt-6.2-sol"
+effort = "high"
+
+[agents.codex.complexo.arbiter]
+model = "gpt-6.2-sol"
+effort = "high"
+
+# ---------------------------------------------------------------- OpenCode
+[agents.opencode.normal.orchestrator]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "high"
+
+[agents.opencode.normal.implementer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+
+[agents.opencode.normal.reviewer]
+model = "opencode-go/glm-5.3-flash"
+effort = "max"
+
+[agents.opencode.normal.arbiter]
+model = "claude-sonnet-5-5"
+effort = "high"
+runner = "claude"
+
+[agents.opencode.normal.implementer_fallback]
+# Provider `opencode` (diferente do primário `opencode-go`), sem runner externo.
+model = "opencode/glm-5.3-flash"
+effort = "max"
+
+[agents.opencode.complexo.orchestrator]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+
+[agents.opencode.complexo.implementer]
+model = "opencode-go/glm-5.3"
+effort = "high"
+
+[agents.opencode.complexo.reviewer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "high"
+
+[agents.opencode.complexo.arbiter]
+model = "claude-opus-5-5"
+effort = "high"
+runner = "claude"
+
+# ---------------------------------------------------------------- DSH
+# Metadados de lançamento do DSH (provider/runtime/access/launch/sandbox) pertencem à
+# camada de harness (S6), não a esta tabela.
+[agents.dsh.normal.orchestrator]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+
+[agents.dsh.normal.implementer]
+model = "muse-ember-1.1"
+effort = "max"
+
+[agents.dsh.normal.reviewer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+
+[agents.dsh.normal.arbiter]
+model = "gpt-6.2-sol"
+effort = "high"
+runner = "codex"
+
+[agents.dsh.complexo.orchestrator]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+
+[agents.dsh.complexo.implementer]
+model = "gpt-6.2-sol"
+effort = "medium"
+runner = "codex"
+
+[agents.dsh.complexo.reviewer]
+model = "opencode-go/glm-5.3"
+effort = "high"
+
+[agents.dsh.complexo.arbiter]
+model = "opencode-go/glm-5.3"
+effort = "high"
+
+# ---------------------------------------------------------------- Muse
+[agents.muse.normal.orchestrator]
+model = "muse-ember-1.1"
+effort = "high"
+
+[agents.muse.normal.implementer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.muse.normal.reviewer]
+model = "opencode-go/glm-5.3-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.muse.normal.arbiter]
+model = "gpt-6.2-sol"
+effort = "medium"
+runner = "codex"
+
+[agents.muse.complexo.orchestrator]
+model = "muse-ember-1.1"
+effort = "max"
+
+[agents.muse.complexo.implementer]
+model = "gpt-6.2-sol"
+effort = "medium"
+runner = "codex"
+
+[agents.muse.complexo.reviewer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.muse.complexo.arbiter]
+model = "opencode-go/glm-5.3"
+effort = "high"
+runner = "opencode"
