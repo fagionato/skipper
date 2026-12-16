@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -56,14 +56,21 @@ def sources_for(state):
     for role in ((state.get("profile") or {}).get("roles") or {}).values():
         if not isinstance(role, dict):
             continue
-        model = str(role.get("model", ""))
-        declared = {role.get("runner"), role.get("provider"), role.get("runtime")}
+        raw_model = role.get("model")
+        model = raw_model if isinstance(raw_model, str) else ""
+        declared = {
+            value
+            for value in (role.get("runner"), role.get("provider"), role.get("runtime"))
+            if isinstance(value, str)
+        }
         if "opencode" in declared or model.startswith("opencode-go/"):
             sources.add("opencode")
         if "codex" in declared:
             sources.add("codex")
         if "claude" in declared:
             sources.add("claude")
+        # Prefixo de modelo vale para todo papel do perfil, inclusive fallback/risk e
+        # papéis que não rodam nesta unidade/run (regra do desenho).
         if "muse" in declared or model.startswith("muse-"):
             sources.add("muse")
     return sorted(sources)
@@ -368,8 +375,8 @@ def collect(run_dir, provider, state, epoch):
         try:
             data = muse_usage()
             readings, warnings = normalize("muse", data, epoch)
-            if not readings:
-                raise ValueError("nenhuma janela de cota")
+            if warnings or len(readings) != len(WINDOWS):
+                raise ValueError("leitura de cota incompleta ou inválida")
             return readings, warnings
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             # Não propagar stderr/saída do CLI: podem conter dados de autenticação.
@@ -529,22 +536,104 @@ def resolve_timezone(state, explicit=None):
     return DEFAULT_TIMEZONE
 
 
+def _minute_ceil(epoch):
+    return int(math.ceil(number(epoch) / 60) * 60)
+
+
+def _wall_candidates(wall, tz):
+    """Epochs que representam exatamente o horário local ingênuo `wall`."""
+    candidates = set()
+    for fold in (0, 1):
+        aware = wall.replace(tzinfo=tz, fold=fold)
+        stamp = aware.timestamp()
+        back = datetime.fromtimestamp(stamp, tz).replace(tzinfo=None)
+        if back == wall:
+            candidates.add(int(stamp))
+    return sorted(candidates)
+
+
+def _first_unambiguous_after_wall(wall, tz):
+    current = wall.replace(second=0, microsecond=0)
+    for _ in range(4 * 24 * 60):
+        candidates = _wall_candidates(current, tz)
+        if len(candidates) == 1:
+            return candidates[0]
+        current += timedelta(minutes=1)
+    raise ValueError("sem minuto inequívoco próximo na timezone")
+
+
+def resolve_local_minute(wall, timezone_name):
+    """Resolve um minuto local ingênuo para o primeiro minuto inequívoco a partir dele."""
+    if not isinstance(wall, datetime) or wall.tzinfo is not None:
+        raise ValueError("horário local ingênuo esperado")
+    tz = ZoneInfo(validate_timezone(timezone_name))
+    return _first_unambiguous_after_wall(wall, tz)
+
+
+def dst_safe_wake(epoch, timezone_name):
+    """Arredonda o wake para cima no minuto e desloca folds/lacunas DST ambíguos."""
+    tz = ZoneInfo(validate_timezone(timezone_name))
+    rounded = _minute_ceil(epoch)
+    wall = datetime.fromtimestamp(rounded, tz).replace(tzinfo=None)
+    return _first_unambiguous_after_wall(wall, tz)
+
+
 def cron_once_for(epoch, timezone_name):
     """Cron de 5 campos que dispara no minuto de `epoch` na timezone indicada.
 
+    Arredonda para cima ao minuto e evita horários DST ambíguos/inexistentes.
     O cron de 5 campos com dia e mês fixos só repete no mesmo dia/mês do ano seguinte;
     por isso o claim no `wake_at` devolve a instrução de restaurar `restore_cron`.
     """
     tz = ZoneInfo(validate_timezone(timezone_name))
-    when = datetime.fromtimestamp(int(epoch), tz)
+    wake = dst_safe_wake(epoch, timezone_name)
+    when = datetime.fromtimestamp(wake, tz)
     return f"{when.minute} {when.hour} {when.day} {when.month} *"
 
 
+CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+CRON_CHARS = frozenset("0123456789*/,-")
+
+
+def _valid_cron_field(field, low, high):
+    if not field or any(ch not in CRON_CHARS for ch in field):
+        return False
+    for item in field.split(","):
+        if not item:
+            return False
+        base, sep, step_text = item.partition("/")
+        if sep:
+            if "/" in step_text or not step_text.isdigit():
+                return False
+            step = int(step_text)
+            if not 1 <= step <= high - low + 1:
+                return False
+        if base == "*":
+            continue
+        if "-" in base:
+            parts = base.split("-")
+            if len(parts) != 2 or not all(part.isdigit() for part in parts):
+                return False
+            start, end = int(parts[0]), int(parts[1])
+            if not low <= start <= end <= high:
+                return False
+        else:
+            if not base.isdigit():
+                return False
+            if not low <= int(base) <= high:
+                return False
+    return True
+
+
 def valid_cron(value):
-    return (
-        isinstance(value, str)
-        and len(value.split()) == 5
-        and all(field.strip() for field in value.split())
+    if not isinstance(value, str):
+        return False
+    fields = value.split()
+    if len(fields) != 5:
+        return False
+    return all(
+        _valid_cron_field(field, low, high)
+        for field, (low, high) in zip(fields, CRON_RANGES)
     )
 
 
@@ -553,7 +642,7 @@ def dsh_restore_command(heartbeat_id, restore_cron, timezone_name):
         return None
     return (
         f"paseo heartbeat update {shlex.quote(heartbeat_id)} "
-        f"--cron '{restore_cron}' --timezone {shlex.quote(timezone_name)}"
+        f"--cron {shlex.quote(restore_cron)} --timezone {shlex.quote(timezone_name)}"
     )
 
 
@@ -609,7 +698,7 @@ def dsh_pause_plan(state, schedule, explicit_timezone=None):
             DEFAULT_RESTORE_CRON,
         )
     timezone_name = resolve_timezone(state, explicit_timezone)
-    wake_at = int(schedule["wake_at"])
+    wake_at = dst_safe_wake(schedule["wake_at"], timezone_name)
     cron_once = cron_once_for(wake_at, timezone_name)
     heartbeat_id = recovery.get("automation_id")
     payload = {
@@ -622,12 +711,24 @@ def dsh_pause_plan(state, schedule, explicit_timezone=None):
     if isinstance(heartbeat_id, str) and heartbeat_id.strip():
         payload["update_command"] = (
             f"paseo heartbeat update {shlex.quote(heartbeat_id)} "
-            f"--cron '{cron_once}' --timezone {shlex.quote(timezone_name)}"
+            f"--cron {shlex.quote(cron_once)} --timezone {shlex.quote(timezone_name)}"
         )
         payload["restore_command"] = dsh_restore_command(
             heartbeat_id, restore_cron, timezone_name
         )
     return payload
+
+
+def reschedule_for_wake(schedule, wake_at):
+    start = datetime.fromtimestamp(wake_at, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return {
+        **schedule,
+        "wake_at": wake_at,
+        "rrule": (
+            f"DTSTART:{start}\nRRULE:FREQ=MINUTELY;"
+            f"INTERVAL={schedule['retry_minutes']};BYSECOND=0"
+        ),
+    }
 
 
 def check(run_dir, collector=collect, epoch=None, timezone=None):
@@ -691,15 +792,30 @@ def _check(run_dir, collector, epoch, timezone=None):
                 recovery = {}
                 current["recovery"] = recovery
             result["dsh_pause"] = dsh_pause_plan(current, schedule, timezone)
+            if (
+                isinstance(result.get("heartbeat_schedule"), dict)
+                and result["heartbeat_schedule"].get("wake_at")
+                != result["dsh_pause"]["wake_at"]
+            ):
+                result["heartbeat_schedule"] = reschedule_for_wake(
+                    result["heartbeat_schedule"], result["dsh_pause"]["wake_at"]
+                )
             recovery["quota_pause"] = {
                 "wake_at": result["dsh_pause"]["wake_at"],
                 "restore_cron": result["dsh_pause"]["restore_cron"],
                 "timezone": result["dsh_pause"]["timezone"],
             }
-        elif not result["paused"] and isinstance(recovery, dict):
-            paused_plan = recovery.pop("quota_pause", None)
+        elif not result["paused"] and harness == "dsh" and isinstance(recovery, dict):
+            paused_plan = recovery.get("quota_pause")
             if isinstance(paused_plan, dict):
-                result["dsh_restore"] = dsh_restore_plan(current, paused_plan)
+                wake_at = paused_plan.get("wake_at")
+                if (
+                    isinstance(wake_at, (int, float))
+                    and not isinstance(wake_at, bool)
+                    and epoch >= wake_at
+                ):
+                    recovery.pop("quota_pause", None)
+                    result["dsh_restore"] = dsh_restore_plan(current, paused_plan)
         changed = any(
             previous.get(k) != result[k] for k in ("paused", "blocked", "warnings")
         )

@@ -1409,8 +1409,17 @@ def notify(
 
 
 def cmd_arm(args) -> int:
-    """Registra um cron Claude ou heartbeat Codex já criado pelo harness."""
+    """Registra um cron Claude ou heartbeat Codex/DSH já criado pelo harness."""
     run_dir = resolve_run_dir(args)
+    heartbeat_cron = getattr(args, "heartbeat_cron", None)
+    timezone_name = getattr(args, "timezone", None)
+    if heartbeat_cron is not None and not sk_quota.valid_cron(heartbeat_cron):
+        die("--heartbeat-cron inválido: use 5 campos (min hora dia mês dow)")
+    if timezone_name is not None:
+        try:
+            timezone_name = sk_quota.validate_timezone(timezone_name)
+        except ValueError as exc:
+            die(f"--timezone inválida: {exc}")
     runtime = run_dir / "runtime"
     runtime.mkdir(exist_ok=True)
     here = Path(__file__).resolve().parent
@@ -1440,13 +1449,16 @@ def cmd_arm(args) -> int:
         cron_id = getattr(args, "cron_id", None)
         if not (
             (harness == "claude" and cron_id and not automation_id)
-            or (harness == "codex" and automation_id and not cron_id)
+            or (harness in ("codex", "dsh") and automation_id and not cron_id)
         ):
-            die("arm exige --cron-id no Claude ou --automation-id no Codex; OpenCode usa watchdog")
+            die(
+                "arm exige --cron-id no Claude ou --automation-id no Codex/DSH; "
+                "OpenCode usa watchdog"
+            )
         if harness == "codex" and args.session != state["orchestrator"]["session_id"]:
             die("heartbeat Codex deve pertencer à sessão do orquestrador do run")
         state["orchestrator"]["session_id"] = args.session
-        state["recovery"] = {
+        recovery = {
             "mode": "heartbeat" if automation_id else "cron",
             "automation_id" if automation_id else "cron_id": automation_id or cron_id,
             "session": args.session,
@@ -1456,6 +1468,11 @@ def cmd_arm(args) -> int:
             "heartbeat_seen": state.get("last_heartbeat_epoch"),
             **RECOVERY_DEFAULTS,
         }
+        if heartbeat_cron is not None:
+            recovery["heartbeat_cron"] = heartbeat_cron
+        if timezone_name is not None:
+            recovery["timezone"] = timezone_name
+        state["recovery"] = recovery
         save_state(run_dir, state)
     log_line(
         run_dir,
@@ -1483,14 +1500,36 @@ def claim(
             return {"action": "skip", "reason": "quota_hook"}
         harness = (state.get("orchestrator") or {}).get("harness")
         pause = None
-        if harness == "dsh" and isinstance(rec.get("quota_pause"), dict):
-            pause = rec["quota_pause"]
-            wake_at = pause.get("wake_at")
-            if not isinstance(wake_at, (int, float)) or isinstance(wake_at, bool):
-                pause = None
-            elif epoch < wake_at:
-                # Ainda na pausa agendada: não consulta cota nem conta tentativa.
-                return {"action": "skip", "reason": "quota", "quota": state.get("quota") or {}}
+        if harness == "dsh":
+            candidate = rec.get("quota_pause")
+            if isinstance(candidate, dict):
+                wake_at = candidate.get("wake_at")
+                if isinstance(wake_at, (int, float)) and not isinstance(wake_at, bool):
+                    pause = candidate
+                    if epoch < wake_at:
+                        # Ainda na pausa agendada: não consulta cota nem conta tentativa.
+                        return {
+                            "action": "skip",
+                            "reason": "quota",
+                            "quota": state.get("quota") or {},
+                        }
+            if pause is None:
+                # Reconstrói o restore se a pausa sumiu mas o cron único segue no estado.
+                meta = (state.get("quota") or {}).get("dsh_pause")
+                if isinstance(meta, dict) and meta.get("cron_once"):
+                    wake_at = meta.get("wake_at")
+                    if isinstance(wake_at, (int, float)) and not isinstance(wake_at, bool):
+                        pause = {
+                            "wake_at": wake_at,
+                            "restore_cron": meta.get("restore_cron"),
+                            "timezone": meta.get("timezone"),
+                        }
+                        if epoch < wake_at:
+                            return {
+                                "action": "skip",
+                                "reason": "quota",
+                                "quota": state.get("quota") or {},
+                            }
         first_rec = rec
     quota = sk_quota.check(run_dir, epoch=epoch)
     restore = None
@@ -1517,6 +1556,10 @@ def claim(
         if pause is not None and quota["action"] == "continue":
             if isinstance(rec.get("quota_pause"), dict):
                 rec.pop("quota_pause", None)
+                cleared = True
+            quota_state = state.get("quota")
+            if isinstance(quota_state, dict) and "dsh_pause" in quota_state:
+                quota_state.pop("dsh_pause", None)
                 cleared = True
         restored = {"dsh_restore": restore} if restore is not None else {}
         if quota_only:
@@ -1569,7 +1612,7 @@ def claim(
             gave_up = None
     if gave_up:
         log_line(run_dir, "error", f"watchdog_timeout: {gave_up}")
-        return {"action": "stop", "reason": "resume_limit"}
+        return {"action": "stop", "reason": "resume_limit", **restored}
     log_line(
         run_dir,
         "resume",
@@ -1966,12 +2009,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--run", required=True)
     p_status.set_defaults(func=cmd_status)
 
-    p_arm = sub.add_parser("arm", help="registra cron Claude ou heartbeat Codex já criado")
+    p_arm = sub.add_parser("arm", help="registra cron Claude ou heartbeat Codex/DSH já criado")
     p_arm.add_argument("--run", required=True)
     arm_id = p_arm.add_mutually_exclusive_group(required=True)
     arm_id.add_argument("--cron-id")
     arm_id.add_argument("--automation-id")
     p_arm.add_argument("--session", required=True)
+    p_arm.add_argument("--heartbeat-cron", help="cadência normal do heartbeat (5 campos)")
+    p_arm.add_argument("--timezone", help="timezone IANA do heartbeat")
     p_arm.set_defaults(func=cmd_arm)
 
     p_claim = sub.add_parser(

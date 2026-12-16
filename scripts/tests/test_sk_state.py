@@ -722,5 +722,68 @@ class ErrorStateTests(unittest.TestCase):
             self.assertEqual(init_seen, [(None, "running", "running")])
 
 
+class ArmHeartbeatMetaTests(unittest.TestCase):
+    def make_run(self, tmp):
+        run_dir = Path(tmp) / "run"
+        run_dir.mkdir()
+        sk_state.save_state(
+            run_dir,
+            {
+                "schema": 1,
+                "run_id": "run",
+                "status": "running",
+                "orchestrator": {"harness": "dsh", "session_id": "sess-1"},
+                "last_heartbeat_epoch": 100,
+            },
+        )
+        return run_dir
+
+    def test_arm_dsh_records_validated_heartbeat_cron_and_timezone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_run(tmp)
+            proc = sk_state_script(
+                "arm",
+                "--run",
+                run_dir,
+                "--automation-id",
+                "hb-1",
+                "--session",
+                "sess-1",
+                "--heartbeat-cron",
+                "*/20 * * * *",
+                "--timezone",
+                "America/New_York",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            recovery = sk_state.load_state(run_dir)["recovery"]
+            self.assertEqual(recovery["mode"], "heartbeat")
+            self.assertEqual(recovery["automation_id"], "hb-1")
+            self.assertEqual(recovery["heartbeat_cron"], "*/20 * * * *")
+            self.assertEqual(recovery["timezone"], "America/New_York")
+
+    def test_arm_rejects_invalid_heartbeat_cron_and_timezone_without_writing(self):
+        invalid = (
+            ["--heartbeat-cron", "* * * * *';echo${IFS}PWNED;#"],
+            ["--heartbeat-cron", "60 * * * *"],
+            ["--timezone", "Planeta/Invalido"],
+        )
+        for extra in invalid:
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                run_dir = self.make_run(tmp)
+                original = (run_dir / "state.json").read_bytes()
+                proc = sk_state_script(
+                    "arm",
+                    "--run",
+                    run_dir,
+                    "--automation-id",
+                    "hb-1",
+                    "--session",
+                    "sess-1",
+                    *extra,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual((run_dir / "state.json").read_bytes(), original)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -809,6 +809,32 @@ class MuseSourceTests(unittest.TestCase):
         data = dsh_state()
         self.assertEqual(quota.sources_for(data), ["muse", "opencode"])
 
+    def test_sources_for_ignores_non_string_fields_and_is_hashable(self):
+        malformed = {
+            "orchestrator": {"harness": "codex"},
+            "profile": {
+                "roles": {
+                    "implementer": {
+                        "model": ["muse-ember-1.1"],
+                        "runner": 3,
+                        "provider": {"nome": "muse"},
+                        "runtime": ["muse"],
+                    }
+                }
+            },
+        }
+        self.assertEqual(quota.sources_for(malformed), ["codex"])
+        mixed = {
+            "orchestrator": {"harness": "dsh"},
+            "profile": {
+                "roles": {
+                    "a": {"model": None, "runner": ["opencode"], "provider": 1},
+                    "b": {"model": "muse-ember-1.1", "provider": "muse"},
+                }
+            },
+        }
+        self.assertEqual(quota.sources_for(mixed), ["muse"])
+
 
 class MuseUsageTests(unittest.TestCase):
     def setUp(self):
@@ -910,6 +936,27 @@ class MuseUsageTests(unittest.TestCase):
         result = quota.evaluate({}, rows, warnings)
         self.assertEqual((result["action"], result["reason"]), ("continue", "unavailable"))
 
+    def test_invalid_or_expired_muse_window_falls_back_to_native_sample(self):
+        quota.capture(
+            self.run_dir, "muse", muse_payload(short=95, weekly=20), EPOCH - 10
+        )
+        null_percent = muse_payload(short=10, weekly=20)
+        null_percent["allowance"]["window"]["usedPercent"] = None
+        expired_reset = muse_payload(short=10, weekly=20, reset=EPOCH - 60)
+        for name, payload in (("null", null_percent), ("expired", expired_reset)):
+            with self.subTest(name=name):
+                completed = subprocess.CompletedProcess(
+                    [], 0, json.dumps(payload), ""
+                )
+                with patch.object(
+                    quota.subprocess, "run", return_value=completed
+                ):
+                    rows, warnings = quota.collect(self.run_dir, "muse", {}, EPOCH)
+                self.assertEqual([r["used_percent"] for r in rows], [95, 20])
+                self.assertIn("muse: consulta direta indisponível", warnings)
+                result = quota.evaluate({}, rows, warnings)
+                self.assertEqual(result["action"], "wait")
+
     def test_muse_is_in_provider_choices_and_capture_accepts_it(self):
         self.assertIn("muse", quota.PROVIDERS)
         out = io.StringIO()
@@ -931,6 +978,138 @@ class DshPauseTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.run_dir = Path(self.temporary.name)
         sk_state.save_state(self.run_dir, dsh_state())
+
+    def test_valid_cron_enforces_charset_ranges_and_rejects_injection_payload(self):
+        for valid in (
+            "*/30 * * * *",
+            "0 2 7 11 *",
+            "1,2 5-10/2 1 12 0-7",
+        ):
+            with self.subTest(valid=valid):
+                self.assertTrue(quota.valid_cron(valid))
+        payload = "* * * * *';echo${IFS}PWNED;#"
+        for invalid in (
+            payload,
+            "a b c d e",
+            "60 * * * *",
+            "* 24 * * *",
+            "* * 0 * *",
+            "* * * 13 *",
+            "* * * * 8",
+            "*/0 * * * *",
+            "*/30 * * * * #",
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(quota.valid_cron(invalid))
+        data = dsh_state()
+        data["recovery"]["heartbeat_cron"] = payload
+        data["recovery"]["quota_pause"] = {
+            "wake_at": EPOCH + 1000,
+            "restore_cron": payload,
+            "timezone": "America/Sao_Paulo",
+        }
+        schedule = {"wake_at": EPOCH + 60, "retry_minutes": 15}
+        pause = quota.dsh_pause_plan(data, schedule)
+        restore = quota.dsh_restore_plan(data, data["recovery"]["quota_pause"])
+        for plan in (pause, restore):
+            self.assertEqual(plan["restore_cron"], "*/30 * * * *")
+            self.assertNotIn("PWNED", plan.get("restore_command", ""))
+            self.assertNotIn(";", plan.get("restore_command", ""))
+        self.assertEqual(
+            pause["update_command"],
+            "paseo heartbeat update hb-1 --cron '1 5 15 1 *' --timezone America/Sao_Paulo",
+        )
+        self.assertEqual(
+            restore["command"],
+            "paseo heartbeat update hb-1 --cron '*/30 * * * *' --timezone America/Sao_Paulo",
+        )
+
+    def test_dst_ambiguous_wake_shifts_to_first_unambiguous_minute_both_folds(self):
+        tz = ZoneInfo("America/New_York")
+        fold0 = int(datetime(2027, 11, 7, 1, 30, tzinfo=tz, fold=0).timestamp())
+        fold1 = int(datetime(2027, 11, 7, 1, 30, tzinfo=tz, fold=1).timestamp())
+        shifted = int(datetime(2027, 11, 7, 2, 0, tzinfo=tz).timestamp())
+        self.assertNotEqual(fold0, fold1)
+        for fold_epoch in (fold0, fold1):
+            with self.subTest(epoch=fold_epoch):
+                self.assertEqual(
+                    quota.dst_safe_wake(fold_epoch, "America/New_York"), shifted
+                )
+                self.assertEqual(
+                    quota.cron_once_for(fold_epoch, "America/New_York"),
+                    "0 2 7 11 *",
+                )
+                run_dir = self.run_dir / f"fold-{fold_epoch}"
+                run_dir.mkdir()
+                sk_state.save_state(run_dir, dsh_state())
+
+                def collect(_run, provider, _state, epoch):
+                    target = fold_epoch - 60
+                    if provider == "muse":
+                        return quota.normalize(
+                            "muse",
+                            muse_payload(
+                                short=10,
+                                weekly=95,
+                                reset=target,
+                                weekly_reset=target,
+                            ),
+                            epoch,
+                        )
+                    return quota.normalize(
+                        "opencode",
+                        native("opencode", short=10, weekly=10, reset=epoch + 3600),
+                        epoch,
+                    )
+
+                result = quota.check(
+                    run_dir,
+                    collect,
+                    fold_epoch - 120,
+                    timezone="America/New_York",
+                )
+                self.assertEqual(result["action"], "wait")
+                self.assertEqual(result["dsh_pause"]["wake_at"], shifted)
+                self.assertEqual(result["dsh_pause"]["cron_once"], "0 2 7 11 *")
+                self.assertEqual(result["heartbeat_schedule"]["wake_at"], shifted)
+                saved = sk_state.load_state(run_dir)
+                self.assertEqual(
+                    saved["recovery"]["quota_pause"]["wake_at"], shifted
+                )
+
+    def test_dst_spring_gap_resolves_to_first_unambiguous_minute_after(self):
+        tz = ZoneInfo("America/New_York")
+        expected = int(datetime(2027, 3, 14, 3, 0, tzinfo=tz).timestamp())
+        for wall in (
+            datetime(2027, 3, 14, 2, 0),
+            datetime(2027, 3, 14, 2, 30),
+            datetime(2027, 3, 14, 2, 59),
+        ):
+            with self.subTest(wall=wall):
+                self.assertEqual(
+                    quota.resolve_local_minute(wall, "America/New_York"), expected
+                )
+        # Um epoch real nunca cai na lacuna; a conversão direta segue inequívoca.
+        real = int(datetime(2027, 3, 14, 2, 30, tzinfo=tz).timestamp())
+        self.assertEqual(quota.cron_once_for(real, "America/New_York"), "30 3 14 3 *")
+
+    def test_cron_once_rounds_up_to_next_minute(self):
+        self.assertEqual(quota.cron_once_for(EPOCH, "UTC"), "0 8 15 1 *")
+        self.assertEqual(quota.cron_once_for(EPOCH + 1, "UTC"), "1 8 15 1 *")
+        self.assertEqual(quota.cron_once_for(EPOCH + 45, "UTC"), "1 8 15 1 *")
+        self.assertEqual(
+            quota.cron_once_for(EPOCH + 60, "UTC"), "1 8 15 1 *"
+        )
+
+    def test_check_uses_recorded_heartbeat_cron_and_timezone(self):
+        data = dsh_state()
+        data["recovery"]["heartbeat_cron"] = "*/20 * * * *"
+        data["recovery"]["timezone"] = "America/New_York"
+        sk_state.save_state(self.run_dir, data)
+        result = quota.check(self.run_dir, dsh_collector(True), EPOCH)
+        pause = result["dsh_pause"]
+        self.assertEqual(pause["restore_cron"], "*/20 * * * *")
+        self.assertEqual(pause["timezone"], "America/New_York")
 
     def test_cron_once_formats_day_month_rollover_in_timezone(self):
         sao_paulo = ZoneInfo("America/Sao_Paulo")
@@ -1128,6 +1307,134 @@ class DshPauseTests(unittest.TestCase):
         self.assertEqual(result["action"], "continue")
         self.assertIn("dsh_restore", result)
         self.assertNotIn("quota_pause", sk_state.load_state(self.run_dir)["recovery"])
+
+    def test_check_release_before_wake_keeps_pause_and_claim_at_wake_restores(self):
+        first = quota.check(self.run_dir, dsh_collector(True), EPOCH)
+        wake = first["dsh_pause"]["wake_at"]
+        early = quota.check(self.run_dir, dsh_collector(False), EPOCH + 60)
+        self.assertEqual(early["action"], "continue")
+        self.assertNotIn("dsh_restore", early)
+        saved = sk_state.load_state(self.run_dir)
+        self.assertEqual(saved["recovery"]["quota_pause"]["wake_at"], wake)
+        check = quota.check
+
+        def recheck(run_dir, *, epoch):
+            return check(run_dir, dsh_collector(False), epoch)
+
+        with patch.object(sk_state.sk_quota, "check", side_effect=recheck):
+            result = sk_state.claim(
+                self.run_dir, "hb-1", wake, mode="heartbeat", quota_only=True
+            )
+        self.assertEqual(result["action"], "continue")
+        self.assertEqual(result["dsh_restore"]["restore_cron"], "*/30 * * * *")
+        self.assertEqual(
+            result["dsh_restore"]["command"],
+            "paseo heartbeat update hb-1 --cron '*/30 * * * *' "
+            "--timezone America/Sao_Paulo",
+        )
+        self.assertNotIn("quota_pause", sk_state.load_state(self.run_dir)["recovery"])
+
+    def test_claim_reconstructs_restore_from_quota_dsh_pause_when_pause_missing(self):
+        wake = EPOCH + 60
+        data = dsh_state()
+        data["recovery"].pop("quota_pause", None)
+        data["quota"] = {
+            "action": "wait",
+            "paused": True,
+            "blocked": [],
+            "warnings": [],
+            "dsh_pause": {
+                "heartbeat_id": "hb-1",
+                "wake_at": wake,
+                "timezone": "America/New_York",
+                "cron_once": quota.cron_once_for(wake, "America/New_York"),
+                "restore_cron": "*/20 * * * *",
+                "update_command": "paseo heartbeat update hb-1 --cron x --timezone America/New_York",
+                "restore_command": (
+                    "paseo heartbeat update hb-1 --cron '*/20 * * * *' "
+                    "--timezone America/New_York"
+                ),
+            },
+        }
+        sk_state.save_state(self.run_dir, data)
+        with patch.object(
+            sk_state.sk_quota,
+            "check",
+            return_value={"action": "continue", "warnings": []},
+        ):
+            result = sk_state.claim(
+                self.run_dir, "hb-1", wake, mode="heartbeat", quota_only=True
+            )
+        self.assertEqual(result["action"], "continue")
+        self.assertEqual(
+            result["dsh_restore"],
+            {
+                "heartbeat_id": "hb-1",
+                "restore_cron": "*/20 * * * *",
+                "timezone": "America/New_York",
+                "command": (
+                    "paseo heartbeat update hb-1 --cron '*/20 * * * *' "
+                    "--timezone America/New_York"
+                ),
+            },
+        )
+        saved = sk_state.load_state(self.run_dir)
+        self.assertNotIn("quota_pause", saved["recovery"])
+        self.assertNotIn("dsh_pause", saved["quota"])
+
+    def test_claim_resume_limit_keeps_restored_instruction(self):
+        wake = EPOCH + 60
+        data = dsh_state()
+        data["last_heartbeat_epoch"] = EPOCH - 3600
+        data["recovery"].update(
+            quota_pause={
+                "wake_at": wake,
+                "restore_cron": "*/30 * * * *",
+                "timezone": "America/Sao_Paulo",
+            },
+            attempts=3,
+            heartbeat_seen=EPOCH - 3600,
+            last_attempt_epoch=None,
+        )
+        sk_state.save_state(self.run_dir, data)
+        with patch.object(
+            sk_state.sk_quota,
+            "check",
+            return_value={"action": "continue", "warnings": []},
+        ):
+            result = sk_state.claim(
+                self.run_dir, "hb-1", wake, mode="heartbeat", quota_only=False
+            )
+        self.assertEqual(result["action"], "stop")
+        self.assertEqual(result["reason"], "resume_limit")
+        self.assertEqual(result["dsh_restore"]["restore_cron"], "*/30 * * * *")
+        self.assertIn("paseo heartbeat update hb-1", result["dsh_restore"]["command"])
+        saved = sk_state.load_state(self.run_dir)
+        self.assertEqual(saved["status"], "error")
+        self.assertEqual(saved["error"]["step"], "watchdog_timeout")
+        self.assertNotIn("quota_pause", saved["recovery"])
+
+    def test_check_release_restore_branch_requires_dsh_harness(self):
+        data = state("codex")
+        data["recovery"]["quota_pause"] = {
+            "wake_at": EPOCH + 60,
+            "restore_cron": "*/30 * * * *",
+            "timezone": "America/Sao_Paulo",
+        }
+        sk_state.save_state(self.run_dir, data)
+
+        def low_collect(_run, provider, _state, epoch):
+            return quota.normalize(
+                provider,
+                native(provider, short=10, weekly=10, reset=epoch + 3600),
+                epoch,
+            )
+
+        released = quota.check(self.run_dir, low_collect, EPOCH + 120)
+        self.assertEqual(released["action"], "continue")
+        self.assertNotIn("dsh_restore", released)
+        saved = sk_state.load_state(self.run_dir)
+        self.assertEqual(saved["recovery"]["quota_pause"]["wake_at"], EPOCH + 60)
 
 
 if __name__ == "__main__":
