@@ -384,6 +384,12 @@ class InitTests(unittest.TestCase):
             self.assertIn("# CONFIRMAR", line)
             self.assertIn("prefixo spec*", line)
 
+    def test_check_does_not_require_run_context_in_repo(self):
+        import sk_doctor
+        paths = dict(sk_doctor._declared_doc_paths({"docs": {"spec": "SPEC.md", "run_context": "CONTEXTO.md"}}))
+        self.assertIn("docs.spec", paths)
+        self.assertNotIn("docs.run_context", paths)
+
     def test_init_exact_canonical_docs_do_not_require_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
