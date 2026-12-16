@@ -361,57 +361,79 @@ def load_state(run_dir: Path) -> dict:
         return json.load(fh)
 
 
-def hydrate_agent_transcripts(state: dict, run_dir: Path | None = None) -> None:
-    """Copia `verification.transcript` do `result.json` do runner para `queue[i].agents`.
+def hydrate_agent_transcript(agent: dict, run_dir: Path) -> None:
+    """Copia `verification.transcript` do `result.json` contido no run ao registrar o agente.
 
-    Best-effort: entradas sem `result_file` legível ou sem transcript no resultado ficam
-    como estão. Assim o registro do agente via `push`/`set` não depende de o orquestrador
-    transcrever o caminho da transcrição para as métricas.
+    Só é chamado no caminho de registro (`push`/`set` de `queue[i].agents`), nunca em saves
+    genéricos; `result_file` é resolvido pelo caminho real e precisa ficar dentro de `run_dir`.
+    Best-effort: sem transcript legível, a entrada fica como está.
     """
-    for unit in state.get("queue") or []:
-        if not isinstance(unit, dict):
-            continue
-        agents = unit.get("agents")
-        if not isinstance(agents, list):
-            continue
-        for agent in agents:
-            if not isinstance(agent, dict):
-                continue
-            verification = agent.get("verification")
-            if isinstance(verification, dict) and str(
-                verification.get("transcript") or ""
-            ).strip():
-                continue
-            result_file = agent.get("result_file")
-            if not isinstance(result_file, str) or not result_file.strip():
-                continue
-            path = Path(result_file).expanduser()
-            if not path.is_absolute() and run_dir is not None:
-                path = Path(run_dir) / path
-            try:
-                result = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(result, dict):
-                continue
-            runner_verification = result.get("verification")
-            transcript = (
-                runner_verification.get("transcript")
-                if isinstance(runner_verification, dict)
-                else None
-            )
-            if not isinstance(transcript, str) or not transcript.strip():
-                continue
-            if not isinstance(verification, dict):
-                verification = {}
-                agent["verification"] = verification
-            verification["transcript"] = transcript.strip()
+    if not isinstance(agent, dict):
+        return
+    verification = agent.get("verification")
+    if isinstance(verification, dict) and str(
+        verification.get("transcript") or ""
+    ).strip():
+        return
+    result_file = agent.get("result_file")
+    if not isinstance(result_file, str) or not result_file.strip():
+        return
+    run_real = Path(run_dir).expanduser().resolve()
+    raw_path = Path(result_file).expanduser()
+    candidate = raw_path if raw_path.is_absolute() else run_real / raw_path
+    try:
+        real = candidate.resolve()
+    except (OSError, ValueError):
+        return
+    if real == run_real:
+        return
+    try:
+        real.relative_to(run_real)
+    except ValueError:
+        return
+    try:
+        result = json.loads(real.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(result, dict):
+        return
+    runner_verification = result.get("verification")
+    transcript = (
+        runner_verification.get("transcript")
+        if isinstance(runner_verification, dict)
+        else None
+    )
+    if not isinstance(transcript, str) or not transcript.strip():
+        return
+    if not isinstance(verification, dict):
+        verification = {}
+        agent["verification"] = verification
+    verification["transcript"] = transcript.strip()
+
+
+def hydrate_agents_path(state: dict, dotpath: str, run_dir: Path, *, last_only=False) -> None:
+    """Hidrata os agentes recém-registrados em `queue.<i>.agents` (push/set)."""
+    parts = str(dotpath or "").split(".")
+    if len(parts) != 3 or parts[0] != "queue" or parts[2] != "agents":
+        return
+    try:
+        index = int(parts[1])
+    except ValueError:
+        return
+    queue = state.get("queue")
+    if not isinstance(queue, list) or not 0 <= index < len(queue):
+        return
+    agents = queue[index].get("agents") if isinstance(queue[index], dict) else None
+    if not isinstance(agents, list):
+        return
+    targets = agents[-1:] if last_only else agents
+    for agent in targets:
+        hydrate_agent_transcript(agent, run_dir)
 
 
 def save_state(run_dir: Path, state: dict):
     validate_step_closure(state)
     sk_delivery.validate_projection(state)
-    hydrate_agent_transcripts(state, run_dir)
     state["updated_at"] = now_local()
     fd, tmp_name = tempfile.mkstemp(prefix=".state.", dir=run_dir, text=True)
     try:
@@ -833,21 +855,33 @@ CLAUDE_CODEX_ROLES = ("implementer", "implementer_risk", "implementer_fallback",
 CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
 
 
-def validate_profile(profile: dict):
+def validate_profile(
+    profile: dict, *, require_codex_roles: bool = True, strict_family: bool | None = None
+):
     """Runner OpenCode: implementador, revisores e árbitro no Claude Code; papéis externos do Codex.
     Runner Codex: qualquer papel do Claude Code menos o orquestrador, ou o árbitro no OpenCode.
     Runner Claude: árbitro do OpenCode. DSH/Muse aceitam os runners externos dos papéis do perfil.
     Perfis novos (com `table_version`) revalidam a regra de família; perfis antigos sem
-    `table_version` não são revalidados, para compatibilidade dos runs gravados."""
+    `table_version` não são revalidados, para compatibilidade dos runs gravados, salvo quando
+    `strict_family=True` (resolução do perfil gravado nos runners, que nunca relaxa a família).
+    `require_codex_roles=False` valida formato/regras dos papéis sem exigir a matriz completa do
+    perfil Codex (usado na leitura de perfis gravados legados/minimais)."""
     roles = profile.get("roles")
     if not isinstance(roles, dict):
         raise ValueError("perfil sem roles")
-    if profile.get("harness") != "codex":
+    harness = profile.get("harness")
+    if harness != "codex":
         for role, spec in roles.items():
             if not isinstance(spec, dict) or not all(
                 isinstance(spec.get(k), str) and spec[k].strip() for k in ("model", "effort")
             ):
                 raise ValueError(f"perfil sem modelo/esforço em {role}")
+    else:
+        for role, spec in roles.items():
+            if not isinstance(spec, dict) or not all(
+                isinstance(spec.get(k), str) and spec[k].strip() for k in ("model", "effort")
+            ):
+                raise ValueError(f"perfil Codex sem modelo/esforço em {role}")
     # Orquestrador único do run (harness-e-modelos.md § Orquestrador único do run): a fila pedia mais
     # de um orquestrador e o autor confirmou o mais forte para o run inteiro, sem troca por unidade.
     if "orchestrator_scope" in profile:
@@ -857,15 +891,10 @@ def validate_profile(profile: dict):
             raise ValueError("orchestrator_scope: run exige o papel orchestrator")
         if "orchestrator_risk" in roles and roles["orchestrator_risk"] != roles["orchestrator"]:
             raise ValueError("orchestrator_scope: run exige orchestrator_risk igual a orchestrator")
-    if profile.get("harness") == "codex":
+    if harness == "codex" and require_codex_roles:
         for role in ("orchestrator", "implementer", "reviewer"):
             if not isinstance(roles.get(role), dict):
                 raise ValueError(f"perfil Codex sem o papel {role}")
-        for role, spec in roles.items():
-            if not isinstance(spec, dict) or not all(
-                isinstance(spec.get(k), str) and spec[k].strip() for k in ("model", "effort")
-            ):
-                raise ValueError(f"perfil Codex sem modelo/esforço em {role}")
         if "orchestrator_risk" in roles:
             required = {"implementer_risk", "reviewer_risk"}
             if "arbiter" in roles:
@@ -878,14 +907,13 @@ def validate_profile(profile: dict):
     # Perfis novos (resolvidos da tabela) carregam `table_version` e revalidam a regra
     # de família §6.2, com a mesma exceção pinada de sk_profiles. Perfis antigos sem
     # `table_version` seguem sem revalidação para não quebrar runs já gravados.
-    if "table_version" in profile:
+    if strict_family is True or (strict_family is None and "table_version" in profile):
         try:
             import sk_profiles
             sk_profiles.validate_profile_families(profile)
         except sk_profiles.ProfileError as exc:
             raise ValueError(str(exc)) from exc
     for role, spec in roles.items():
-        harness = profile.get("harness")
         model = str((spec or {}).get("model"))
         if (harness == "opencode" and "runner" not in (spec or {})
                 and OPENAI_MODEL.fullmatch(model)):
@@ -1286,6 +1314,7 @@ def cmd_set(args) -> int:
         before = copy.deepcopy(state)
         before_units = unit_snapshots(state)
         set_path(state, args.path, value)
+        hydrate_agents_path(state, args.path, run_dir)
         try:
             sk_delivery.guard_manual_update(before, state)
             _guard_manual_state_update(before, state)
@@ -1312,6 +1341,7 @@ def cmd_push(args) -> int:
         if not isinstance(arr, list):
             die(f"{args.path} não é uma lista")
         arr.append(value)
+        hydrate_agents_path(state, args.path, run_dir, last_only=True)
         try:
             sk_delivery.guard_manual_update(before, state)
             _guard_manual_state_update(before, state)

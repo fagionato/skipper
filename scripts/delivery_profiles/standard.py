@@ -409,6 +409,12 @@ class StandardProfile(DeliveryProfile):
                     files=dirty_can,
                 )
             ctx.done.append("canonical_livre")
+            if not ctx.worktree_owned():
+                raise sk_unit_core.Fail(
+                    "worktree_provenance",
+                    f"worktree registrada {wt} não comprova criação deste run "
+                    "(proveniência/base/branch); recuso remover",
+                )
             rm = sk_unit.git(can, "worktree", "remove", wt)
             if rm.returncode != 0:
                 raise sk_unit_core.Fail(
@@ -873,13 +879,20 @@ def cleanup(ctx, switch_canonical=False) -> bool:
     if not can_pull:
         return pending
     if ctx.wt and Path(ctx.wt).exists() and sk_unit.worktree_listed(can, ctx.wt):
-        rm = sk_unit.git(can, "worktree", "remove", ctx.wt)
-        if rm.returncode != 0:
+        if not ctx.worktree_owned():
             ctx.warnings.append(
-                f"git worktree remove recusou (sem --force): {sk_unit.tail(rm, 3)}"
+                "worktree registrada não comprova criação deste run "
+                "(proveniência/base/branch): remoção pulada"
             )
-            return True
-        ctx.done.append("worktree_removida")
+            pending = True
+        else:
+            rm = sk_unit.git(can, "worktree", "remove", ctx.wt)
+            if rm.returncode != 0:
+                ctx.warnings.append(
+                    f"git worktree remove recusou (sem --force): {sk_unit.tail(rm, 3)}"
+                )
+                return True
+            ctx.done.append("worktree_removida")
     local = sk_unit.rev(can, f"refs/heads/{branch}")
     if local:
         if not sk_unit.is_ancestor(can, local, ctx.origin_main):

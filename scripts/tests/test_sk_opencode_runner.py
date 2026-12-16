@@ -191,13 +191,15 @@ class Runner(unittest.TestCase):
 
     def set_profile(self, implementer):
         roles = {
-            role: {"model": "claude-opus-5-5", "effort": "xhigh"} for role in ROLES
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "xhigh"},
+            "implementer": implementer,
+            "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "xhigh"},
         }
-        roles["implementer"] = implementer
         (self.run_dir / "state.json").write_text(
             json.dumps(
                 {
                     "profile": {"harness": "claude", "roles": roles, "source": "Teste"},
+                    "orchestrator": {"harness": "claude"},
                     "reviews": reserved_reviews(),
                 }
             ),

@@ -107,7 +107,7 @@ harness disponível, não invente o mecanismo de retomada de um harness.
    pré-condições: `gh auth status` ok; checkout canônico limpo; `git -C "$CANONICAL" fetch
    --prune origin main`.
 2. **Fila:** `python3 "$SKIPPER_DIR/scripts/sk_queue.py" resolve --repo "$CANONICAL"
-   [--config <toml>] [--ref origin/main] <seletor>`. Os seletores disponíveis são os do
+   [--config <toml>] [--ref origin/<main_branch>] <seletor>`. Os seletores disponíveis são os do
    parser do adaptador (`--phase`, `--milestone`, `--epic`, `--workstream`, `--us`,
    `--unit`, `--units`, `--bugs`, `--from`/`--to`, `--include-deps`/`--no-include-deps`,
    `--without-phase-bugs`; confira `--help`). A saída é o envelope `schema: 1` com a fila,
@@ -150,7 +150,7 @@ harness disponível, não invente o mecanismo de retomada de um harness.
    pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. Faça **uma
    pergunta** e **encerre o turno**, sem criar run ainda. Decisão que só aparecer durante a
    implementação segue o `waiting_user` normal. Na resposta, valide as alterações, faça
-   `fetch` de novo e, se `origin/main` avançou, resolva a fila outra vez; se a fila mudou,
+   `fetch` de novo e, se `origin/<main_branch>` avançou, resolva a fila outra vez; se a fila mudou,
    reapresente antes do `init`. Grave o perfil confirmado em `$TMPD/profile.json`, as
    decisões literais e as restrições do run.
 6. **Crie o run:** siga `references/runbook-execucao.md` §0 (comandos reais de

@@ -15,16 +15,19 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sk_codex_runner
+import sk_done
 import sk_metrics
 import sk_opencode_runner
 import sk_profiles
 import sk_state
 import sk_unit
+from queue_parsers import stories_md
 from test_sk_unit import Base, sh
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -124,6 +127,10 @@ class AdapterLigadoTests(Base):
         out = self.ok("open")
         self.assertEqual(out["branch"], "feat/us-001-titulo-legal")
         self.assertEqual(Path(out["worktree"]), base / "US-001")
+        prov = self.state()["worktree_provenance"]
+        self.assertEqual(prov["created_by"], "open")
+        self.assertEqual(prov["branch"], out["branch"])
+        self.assertEqual(prov["worktree"], str(Path(out["worktree"]).resolve()))
 
     def test_main_branch_trunk_open_pr_merge_and_post_merge(self):
         self.configure_repo(main="trunk")
@@ -190,7 +197,7 @@ class AdapterLigadoTests(Base):
         self.configure_repo(extra='\n[branches]\nstory = "bad branch/{slug}"\n')
         self.fails("open", "branch")
         self.assertIsNone(self.state()["branch"])
-        for pattern in ("main", "x/{desconhecido}", ""):
+        for pattern in ("main", "x/{desconhecido}", "feat/{slug!r}", "feat/{slug.__class__}", ""):
             with self.subTest(pattern=pattern):
                 self.configure_repo(
                     extra=f'\n[branches]\nstory = "{pattern}"\n' if pattern else ""
@@ -216,6 +223,107 @@ class AdapterLigadoTests(Base):
         self.assertEqual(found["branch"], "feature/001-velha")
         self.assertEqual(found["ahead_of_main"], 1)
         self.assertIsNone(self.state()["worktree"])
+
+    def test_partial_recorded_branch_or_worktree_is_never_regenerated(self):
+        self.configure_repo()
+        self.set_unit(branch="custom/antiga-registrada", worktree=None)
+        out = self.fails("open", "worktree_missing")
+        self.assertIn("custom/antiga-registrada", out["failed"]["detail"])
+        self.assertEqual(self.state()["branch"], "custom/antiga-registrada")
+        self.assertIsNone(self.state()["worktree"])
+        self.assertFalse((self.root / "wts" / "run" / "US-001").exists())
+
+        self.configure_repo()
+        wt_only = str(self.root / "wts" / "run" / "US-001")
+        self.set_unit(branch=None, worktree=wt_only)
+        out = self.fails("open", "reconciliation")
+        self.assertIn(wt_only, out["failed"]["detail"])
+        self.assertIsNone(self.state()["branch"])
+        self.assertEqual(self.state()["worktree"], wt_only)
+        self.assertFalse((self.root / "wts" / "run" / "US-001").exists())
+
+    def test_fixed_branch_pattern_still_detects_preexisting_remote_branch(self):
+        self.configure_repo(extra='\n[branches]\nstory = "feature/fixa"\n')
+        sh(self.can, "git", "switch", "-q", "-c", "feature/fixa")
+        self.commit(self.can, "velha.txt")
+        sh(self.can, "git", "push", "-q", "origin", "feature/fixa")
+        sh(self.can, "git", "switch", "-q", "main")
+        sh(self.can, "git", "branch", "-q", "-D", "feature/fixa")
+        out = self.fails("open", "preexisting")
+        self.assertEqual(out["preexisting"][0]["branch"], "feature/fixa")
+
+    def test_cleanup_only_removes_worktree_created_by_run(self):
+        self.configure_repo()
+        base = self.root / "wts" / "run"
+        manual = base / "US-001"
+        manual.parent.mkdir(parents=True, exist_ok=True)
+        sh(self.can, "git", "worktree", "add", "-q", "--no-track",
+           "-b", "feat/us-001-manual", str(manual), "main")
+        self.set_unit(branch="feat/us-001-manual", worktree=str(manual),
+                      status="in_progress")
+        ctx = sk_unit.Ctx(SimpleNamespace(cmd="merge", run=str(self.run_dir), unit="US-001"))
+        with mock.patch.object(sk_unit, "run", wraps=sk_unit.run):
+            pending = sk_unit.cleanup(ctx, switch_canonical=False)
+        self.assertTrue(pending)
+        self.assertTrue(manual.is_dir())
+        self.assertTrue(any("proveniência" in w for w in ctx.warnings))
+        self.assertEqual(sh(manual, "git", "branch", "--show-current"), "feat/us-001-manual")
+
+    def test_qa_prepare_refuses_to_remove_unprovenanced_worktree(self):
+        self.configure_repo()
+        base = self.root / "wts" / "run"
+        manual = base / "US-001"
+        manual.parent.mkdir(parents=True, exist_ok=True)
+        sh(self.can, "git", "worktree", "add", "-q", "--no-track",
+           "-b", "feat/us-001-manual", str(manual), "main")
+        self.set_unit(branch="feat/us-001-manual", worktree=str(manual),
+                      status="in_progress")
+        self.commit(manual, "entrega.txt")
+        self.ok("publish")
+        out = self.fails("qa-prepare", "worktree_provenance")
+        self.assertIn("proveniência", out["failed"]["detail"])
+        self.assertTrue(manual.is_dir())
+
+    def test_parser_default_ref_comes_from_adapter_or_requires_ref(self):
+        self.configure_repo(main="trunk")
+        (self.can / "STORIES.md").write_text(
+            "## US-001 — Unidade\n\n**Fase 1**\n\n**Plataformas:** ios\n- [ ] critério\n",
+            encoding="utf-8",
+        )
+        sh(self.can, "git", "add", "STORIES.md")
+        sh(self.can, "git", "commit", "-q", "-m", "historia")
+        sh(self.can, "git", "push", "-q", "origin", "HEAD:trunk")
+        sh(self.can, "git", "fetch", "-q", "origin", "trunk")
+        options = {"stories_file": "STORIES.md", "spec_file": ""}
+        envelope = stories_md.resolve(
+            str(self.can), None, options, {"kind": "phase", "phase": "1"}
+        )
+        self.assertEqual(envelope["source_ref"], "origin/trunk")
+        (self.can / ".skipper.toml").unlink()
+        with self.assertRaises(ValueError) as caught:
+            stories_md.resolve(str(self.can), None, options, {"kind": "phase", "phase": "1"})
+        self.assertIn("--ref", str(caught.exception))
+
+    def test_state_project_main_branch_is_used_without_adapter(self):
+        self.configure_repo(main="trunk")
+        self.init_run()
+        (self.can / ".skipper.toml").unlink()
+        sh(self.can, "git", "add", "-A")
+        sh(self.can, "git", "commit", "-q", "-m", "remove adaptador")
+        sh(self.can, "git", "push", "-q", "origin", "HEAD:trunk")
+        self.full_flow(main_branch="trunk")
+
+    def test_sk_done_does_not_remove_docs_worktree_outside_derived_path(self):
+        self.configure_repo()
+        manual = self.root / "manual-docs"
+        sh(self.can, "git", "worktree", "add", "-q", "--no-track",
+           "-b", "docs/forged", str(manual), "main")
+        warnings = sk_done._cleanup_docs_worktree(
+            self.can, manual, "docs/forged", "main",
+            expected_wt=self.root / "wts" / "run" / "US-001-docs",
+        )
+        self.assertTrue(manual.is_dir())
+        self.assertTrue(any("derivado" in w for w in warnings))
 
     def test_worktree_root_relative_flows_through_merge_cleanup(self):
         self.configure_repo(extra='\n[paths]\nworktree_root = "wts/{run_id}"\n')
@@ -247,36 +355,40 @@ class AdapterLigadoTests(Base):
 
 
 class ProfileRunnerResolutionTests(unittest.TestCase):
-    def run_with_profile(self, profile):
+    def run_with_profile(self, profile, *, queue=True):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         run = root / "run"
         run.mkdir()
-        (run / "state.json").write_text(
-            json.dumps({
-                "profile": profile,
-                "orchestrator": {"harness": profile["harness"]},
-            }),
-            encoding="utf-8",
-        )
+        state = {
+            "profile": profile,
+            "orchestrator": {"harness": profile["harness"]},
+        }
+        if queue:
+            state["queue"] = [
+                {"id": "US-001", "platform": "ios", "risk": "normal"},
+                {"id": "US-002", "platform": "ios", "risk": "alto"},
+            ]
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
         return run
 
-    def test_resolved_profiles_work_for_each_harness_and_external_runner(self):
+    def test_resolved_profiles_work_for_each_harness_external_runner_and_unit(self):
         seen = []
         for harness in sk_profiles.HARNESSES:
             profile = sk_profiles.resolve(harness, {})
             run = self.run_with_profile(profile)
             for role, spec in profile["roles"].items():
                 runner = spec.get("runner")
+                unit = "US-002" if role.endswith("_risk") else "US-001"
                 if runner == "codex":
                     model, effort = sk_codex_runner.resolve_profile(
-                        SimpleNamespace(run=str(run), model=None, role=role)
+                        SimpleNamespace(run=str(run), model=None, role=role, unit=unit)
                     )
                     self.assertEqual((model, effort), (spec["model"], spec["effort"]))
                     seen.append((harness, "codex", role))
                 elif runner == "opencode":
                     model, variant = sk_opencode_runner.resolve_profile(
-                        SimpleNamespace(run=str(run), model=None, role=role, variant=None, unit=None)
+                        SimpleNamespace(run=str(run), model=None, role=role, variant=None, unit=unit)
                     )
                     self.assertEqual((model, variant), (spec["model"], spec["effort"]))
                     seen.append((harness, "opencode", role))
@@ -292,6 +404,18 @@ class ProfileRunnerResolutionTests(unittest.TestCase):
             ("codex", "opencode", "implementer"),
         ):
             self.assertIn(expected, seen)
+        # Regressão do BLOCKER: perfil resolvido de Claude com --unit (o caminho normal do
+        # implementador via OpenCode) não pode cair na seleção Codex/DSH/Muse.
+        claude = sk_profiles.resolve("claude", {})
+        run = self.run_with_profile(claude)
+        spec = claude["roles"]["implementer"]
+        self.assertEqual(
+            sk_opencode_runner.resolve_profile(
+                SimpleNamespace(run=str(run), model=None, role="implementer",
+                                variant=None, unit="US-001")
+            ),
+            (spec["model"], spec["effort"]),
+        )
 
     def test_harness_dsh_and_muse_accept_override_runner_opencode(self):
         for harness in ("dsh", "muse"):
@@ -345,18 +469,47 @@ class ProfileRunnerResolutionTests(unittest.TestCase):
             sk_codex_runner.resolve_profile(
                 SimpleNamespace(run=str(run), model=None, role="implementer")
             )
-        tampered = json.loads(json.dumps(sk_profiles.resolve("claude", {})))
-        tampered["roles"]["reviewer"] = {
-            "model": "opencode-go/deepseek-v4.1-flash",
-            "effort": "high",
-            "runner": "opencode",
-        }
-        tampered_run = self.run_with_profile(tampered)
-        with self.assertRaises(sk_opencode_runner.Usage) as caught:
-            sk_opencode_runner.resolve_profile(
-                SimpleNamespace(run=str(tampered_run), model=None, role="reviewer", variant=None, unit=None)
+        for with_table_version in (True, False):
+            with self.subTest(table_version=with_table_version):
+                tampered = json.loads(json.dumps(sk_profiles.resolve("claude", {})))
+                if not with_table_version:
+                    tampered.pop("table_version", None)
+                    tampered.pop("table_digest", None)
+                tampered["roles"]["reviewer"] = {
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "effort": "high",
+                    "runner": "opencode",
+                }
+                tampered_run = self.run_with_profile(tampered)
+                with self.assertRaises(sk_opencode_runner.Usage) as caught:
+                    sk_opencode_runner.resolve_profile(
+                        SimpleNamespace(run=str(tampered_run), model=None,
+                                        role="reviewer", variant=None, unit=None)
+                    )
+                self.assertIn("família", str(caught.exception))
+
+    def test_state_role_spec_requires_orchestrator_harness(self):
+        profile = sk_profiles.resolve("dsh", {})
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        run = root / "run"
+        run.mkdir()
+        (run / "state.json").write_text(
+            json.dumps({"profile": profile, "orchestrator": {}}), encoding="utf-8"
+        )
+        with self.assertRaises(sk_codex_runner.Usage) as caught:
+            sk_codex_runner.resolve_profile(
+                SimpleNamespace(run=str(run), model=None, role="arbiter", unit=None)
             )
-        self.assertIn("família", str(caught.exception))
+        self.assertIn("orquestrador", str(caught.exception))
+        (run / "state.json").write_text(
+            json.dumps({"profile": profile, "orchestrator": {"harness": "claude"}}),
+            encoding="utf-8",
+        )
+        with self.assertRaises(sk_codex_runner.Usage):
+            sk_codex_runner.resolve_profile(
+                SimpleNamespace(run=str(run), model=None, role="arbiter", unit=None)
+            )
 
 
 class AgentTranscriptMetricsTests(unittest.TestCase):
@@ -386,7 +539,8 @@ class AgentTranscriptMetricsTests(unittest.TestCase):
                 }) + "\n",
                 encoding="utf-8",
             )
-            result_file = root / "result.json"
+            result_file = run / "evidence" / "result.json"
+            result_file.parent.mkdir(parents=True)
             result_file.write_text(
                 json.dumps({"verification": {"match": True, "transcript": str(transcript)}}),
                 encoding="utf-8",
@@ -434,6 +588,47 @@ class AgentTranscriptMetricsTests(unittest.TestCase):
             self.assertIsNotNone(agent_entry["tokens"])
             self.assertEqual(agent_entry["tokens"]["output"], 10)
             self.assertEqual(agent_entry["tokens"]["input"], 2)
+            # Alterar o result.json depois do registro não muda o transcript já copiado
+            # em saves genéricos (heartbeat/beat).
+            result_file.write_text(
+                json.dumps({"verification": {"match": True, "transcript": "/fora/outra.jsonl"}}),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "sk_state.py"), "beat", "--run", str(run)],
+                capture_output=True, text=True, env=dict(os.environ),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            after_save = sk_state.load_state(run)["queue"][0]["agents"][0]
+            self.assertEqual(after_save["verification"]["transcript"], str(transcript))
+
+    def test_push_ignores_result_file_outside_run_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / "run"
+            run.mkdir()
+            outside = root / "outside.json"
+            outside.write_text(
+                json.dumps({"verification": {"transcript": "/outside/transcript.jsonl"}}),
+                encoding="utf-8",
+            )
+            state = {
+                "schema": 1, "run_id": "containment", "status": "running",
+                "queue": [{"id": "US-001", "title": "x", "status": "pending", "agents": []}],
+            }
+            (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+            agent = {
+                "role": "arbiter", "runner": "claude", "session": "x",
+                "result_file": "../outside.json",
+            }
+            proc = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "sk_state.py"), "push",
+                 "--run", str(run), "queue.0.agents", json.dumps(agent)],
+                capture_output=True, text=True, env=dict(os.environ),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            saved = sk_state.load_state(run)["queue"][0]["agents"][0]
+            self.assertNotIn("verification", saved)
 
 
 if __name__ == "__main__":

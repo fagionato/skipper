@@ -39,7 +39,7 @@ diretório global do OpenCode (`~/.config/opencode/agents/<agente>.md`, ou
 `$XDG_CONFIG_HOME/opencode/agents` quando `XDG_CONFIG_HOME` estiver definido). Uma definição na
 worktree **sombreia** a global, a mesma precedência do próprio OpenCode; a política é validada
 contra o arquivo encontrado (o corpo do arquivo do projeto é confiável). Arquivo ausente nos dois
-lugares falha fechado com instrução para integrar `origin/main` ou instalar os agentes globais do
+lugares falha fechado com instrução para integrar `origin/<main_branch>` ou instalar os agentes globais do
 Skipper. O prefixo dos agentes é `[harness.opencode].agent_prefix` do adaptador: `skipper` por
 padrão, ou `ac` para convivência com a skill legada (o runner mapeia os nomes nesse prefixo).
 

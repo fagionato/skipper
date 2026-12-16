@@ -191,7 +191,13 @@ class Ctx:
             loaded = sk_config.try_load(self.canonical)
         except sk_config.ConfigError as exc:
             raise Usage(str(exc)) from exc
-        self.config = loaded if loaded is not None else sk_config.default_sections()
+        if loaded is not None:
+            self.config = loaded
+        else:
+            self.config = sk_config.default_sections()
+            project = self.state.get("project")
+            if isinstance(project, dict) and project:
+                self.config["project"] = dict(project)
         _refresh_context(self)
         self.author_green = False
         self.done: list[str] = []
@@ -259,6 +265,42 @@ class Ctx:
         self.need_open()
         if not Path(self.wt).is_dir():
             raise Fail("worktree_missing", f"worktree registrada não existe: {self.wt}")
+
+    def worktree_owned(self) -> bool:
+        """A worktree registrada foi criada por este run no `open` (proveniência + base + branch)."""
+        prov = self.unit.get("worktree_provenance")
+        if not isinstance(prov, dict) or prov.get("created_by") != "open":
+            return False
+        wt = self.wt
+        branch = self.branch
+        if not wt or not branch:
+            return False
+        if str(prov.get("branch") or "") != str(branch):
+            return False
+        try:
+            proven = Path(str(prov.get("worktree") or "")).resolve()
+            wt_path = Path(str(wt)).resolve()
+        except (OSError, ValueError):
+            return False
+        if proven != wt_path:
+            return False
+        state_repo = self.state.get("repo") if isinstance(self.state, dict) else None
+        base = state_repo.get("worktrees_base") if isinstance(state_repo, dict) else None
+        if not isinstance(base, str) or not base.strip():
+            return False
+        try:
+            base_path = Path(base).expanduser().resolve()
+        except (OSError, ValueError):
+            return False
+        if wt_path == base_path:
+            return False
+        try:
+            wt_path.relative_to(base_path)
+        except ValueError:
+            return False
+        if wt_path.is_dir() and branch_of(wt_path) != branch:
+            return False
+        return True
 
     def out(self, **extra):
         self.data.update(extra)
@@ -433,17 +475,34 @@ def open_prs(cwd, branch, repository=None, base=None) -> list[dict]:
 # ---------------------------------------------------------------- 1. open
 
 
+BRANCH_PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
+
+
+def _render_branch_placeholders(pattern: str, fields: dict, *, regex=False):
+    invalid = []
+
+    def replace(match):
+        key = match.group(1)
+        if key not in fields:
+            invalid.append(key)
+            return ""
+        value = fields[key]
+        return value if regex else str(value)
+
+    rendered = BRANCH_PLACEHOLDER_RE.sub(replace, pattern)
+    if invalid or "{" in rendered or "}" in rendered:
+        return None
+    return rendered
+
+
 def branch_pattern_regex(pattern: str, unit_id: str):
     num = unit_id.rsplit("-", 1)[-1] if "-" in unit_id else unit_id
-    values = {
-        "{id}": re.escape(unit_id),
-        "{num}": re.escape(num),
-        "{slug}": "[^/]+",
-        "{harness}": "[^/]+",
-    }
-    parts = re.split(r"(\{id\}|\{num\}|\{slug\}|\{harness\})", pattern)
-    rendered = "".join(values.get(part, re.escape(part)) for part in parts)
-    if rendered == re.escape(pattern):
+    rendered = _render_branch_placeholders(
+        pattern,
+        {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+"},
+        regex=True,
+    )
+    if rendered is None:
         return None
     return re.compile(rf"^{rendered}$", re.IGNORECASE)
 
@@ -566,13 +625,16 @@ def branch_pattern(ctx: Ctx, kind_key: str):
 def render_branch(ctx: Ctx, kind_key: str, slug: str) -> str:
     pattern, source = branch_pattern(ctx, kind_key)
     num = ctx.unit_id.rsplit("-", 1)[-1] if "-" in ctx.unit_id else ctx.unit_id
-    try:
-        branch = pattern.format(id=ctx.unit_id, num=num, slug=slug).strip()
-    except (KeyError, IndexError, ValueError) as exc:
+    rendered = _render_branch_placeholders(
+        pattern, {"id": ctx.unit_id, "num": num, "slug": slug}
+    )
+    if rendered is None:
         raise Fail(
             "branch",
-            f"padrão de branch inválido em {source}: {pattern!r} ({exc})",
+            f"padrão de branch inválido em {source}: {pattern!r} "
+            "(placeholders permitidos: {id}, {num}, {slug})",
         )
+    branch = rendered.strip()
     if not branch or sk_config.is_main_branch(branch, ctx.config) or branch == "HEAD":
         raise Fail("branch", f"padrão de branch gerou branch inválida: {branch!r}")
     check = git(ctx.canonical, "check-ref-format", "--branch", branch)
@@ -586,11 +648,24 @@ def render_branch(ctx: Ctx, kind_key: str, slug: str) -> str:
 
 def cmd_open(ctx: Ctx, args):
     _run_hook(ctx, "pre_open", args)
+    recorded_branch, recorded_wt = ctx.branch, ctx.wt
+    if recorded_branch and not recorded_wt:
+        raise Fail(
+            "worktree_missing",
+            f"estado registra a branch {recorded_branch} sem worktree; "
+            "reconcilie o estado antes de reabrir a unidade",
+        )
+    if recorded_wt and not recorded_branch:
+        raise Fail(
+            "reconciliation",
+            f"estado registra a worktree {recorded_wt} sem branch; "
+            "reconcilie o estado antes de reabrir a unidade",
+        )
     fetch = git(ctx.canonical, "fetch", "--prune", "origin", ctx.main_branch)
     if fetch.returncode != 0:
         raise Usage(f"git fetch origin {ctx.main_branch} falhou: {tail(fetch, 5)}")
     ctx.done.append("fetch")
-    registered = ctx.branch if (ctx.branch and ctx.wt) else None
+    registered = recorded_branch if recorded_branch else None
     slug = sk_queue_stories.slugify(args.slug or ctx.unit.get("title") or ctx.unit_id)
     kind_key = branch_kind(ctx, args)
     if registered:
@@ -615,6 +690,19 @@ def cmd_open(ctx: Ctx, args):
     if registered and not reuse:
         raise Fail("worktree_missing", f"estado registra {registered} em {ctx.wt}, mas a worktree não existe")
     if reuse:
+        current_branch = branch_of(ctx.wt)
+        if current_branch != registered:
+            raise Fail(
+                "branch",
+                f"worktree registrada {ctx.wt} está na branch {current_branch!r}, "
+                f"não na registrada {registered!r}",
+            )
+        prov = ctx.unit.get("worktree_provenance")
+        if prov is not None and not ctx.worktree_owned():
+            raise Fail(
+                "reconciliation",
+                f"proveniência da worktree registrada {ctx.wt} diverge do estado",
+            )
         wt, base_main = ctx.wt, ctx.unit.get("base_main")
         ctx.done.append("worktree_reutilizada")
     else:
@@ -627,6 +715,12 @@ def cmd_open(ctx: Ctx, args):
         ctx.done.append("worktree_add")
 
     def record(state, unit):
+        if not reuse:
+            unit["worktree_provenance"] = {
+                "created_by": "open",
+                "worktree": str(Path(wt).resolve()),
+                "branch": branch,
+            }
         unit["worktree"], unit["branch"], unit["base_main"] = wt, branch, base_main
         unit["status"] = "in_progress"
         unit["delivery_profile"] = ctx.profile.name

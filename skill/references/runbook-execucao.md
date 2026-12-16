@@ -58,7 +58,9 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 
    Seletores reais (`sk_queue.py resolve --help`): `--phase <f>` (aceita prefixo de fase), `--milestone <m>`, `--epic <e>`, `--workstream <w>`, `--us <id>`, `--unit <id>`,
    `--units <lista>`, `--bugs <lista>`, `--from <id> --to <id>`, `--include-deps`/
-   `--no-include-deps`, `--without-phase-bugs` (só por pedido explícito do autor). O
+   `--no-include-deps`, `--without-phase-bugs` (só por pedido explícito do autor). Sem
+   `--ref`, as CLIs dos parsers derivam o ref de `[queue].ref` do adaptador; sem adaptador
+   exigem `--ref` explícito. O
    parser (`queue.parser` e `queue.options` do adaptador) decide quais seletores existem e
    qual é o formato do arquivo-fonte (`stories_md`, `backlog_dir` ou `cc_plan`); chave
    desconhecida em `queue.options` é erro citando a chave. A saída é o envelope `schema: 1`
@@ -72,7 +74,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    - Fila vazia / escopo inexistente / unidade não pronta / `ambos` no escopo → erro claro,
      **sem criar run**. Antes de responder, procure motivo em PRs abertos:
      `gh pr list --search "<escopo> in:title" --state open --json number,title`. Unidade
-     já entregue na `origin/main` entra como `merged` (ou `skipped` se descartada/retirada)
+     já entregue na `origin/<main_branch>` entra como `merged` (ou `skipped` se descartada/retirada)
      e será pulada; `runnable: false` (item de backlog não pronto) vira pergunta no pré-voo.
    - O parser lê o ref Git congelado no SHA; `--ref ""` lê o diretório (testes). No
      `cc_plan`, o plano versionado tem frontmatter JSON estrito e DAG validada; a
@@ -128,7 +130,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    esforço por papel normal e complexo, fallback (se houver), decisões do pré-voo e
    restrições do run; **faça uma pergunta e encerre o turno**. Decisão que só surgir na
    implementação vai ao `waiting_user` normal. Na resposta, valide as escolhas, faça
-   `fetch` de novo; se `origin/main` avançou, re-resolva a fila e reapresente se mudou.
+   `fetch` de novo; se `origin/<main_branch>` avançou, re-resolva a fila e reapresente se mudou.
    Grave o perfil aceito em `$TMPD/profile.json` (formato `resolve`) e as decisões/
    restrições literais para gravar logo após o `init`.
 
@@ -358,7 +360,7 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   `Co-Authored-By:` em todo commit e arquivos temporários/gerados adicionados (avisos pelo
   gancho `hygiene_extra`). `publish` exige os portões básicos, faz `fetch`, push com
   refspec explícito `HEAD:refs/heads/<branch>` (dry-run antes; se o remoto já está no HEAD,
-  registra `push_ja_feito`) e confere que `origin/main` não mudou durante o comando;
+  registra `push_ja_feito`) e confere que `origin/<main_branch>` não mudou durante o comando;
   `failed.check: "main_moved"` → pare e reporte. O orquestrador é quem publica; se o
   implementador externo não tem `git push`, remova o passo 4 do prompt e confie no
   `publish` (S6d).
@@ -396,8 +398,8 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   resultado é idempotente, mudar é `review_immutable`.
 - **Prompt do revisor:** `handoff-templates.md` §2, renderizado com `sk_handoff.py render
   --role reviewer|reviewer_round ...`; ele recebe worktree, branch, diff
-  (`git -C "$WT" log --oneline origin/main..HEAD` e `git -C "$WT" diff
-  origin/main...HEAD`), bloco da unidade, decisões/não-objetivos/restrições, achados
+  (`git -C "$WT" log --oneline origin/<main_branch>..HEAD` e `git -C "$WT" diff
+  origin/<main_branch>...HEAD`), bloco da unidade, decisões/não-objetivos/restrições, achados
   rejeitados do `CONTEXTO.md`, campo 9 do briefing e evidência do orquestrador. Em
   Android, o brief §0.3 é o contexto (cole-o) e o revisor não exige ler a especificação
   inteira. Revisor não edita nada; correções voltam ao implementador. A capacidade
@@ -654,7 +656,7 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
    preservando o comportamento novo da main e a intenção da unidade, teste o que mudou e
    commite o merge. Conflito complexo/ambíguo → `waiting_user`. `sk_unit.py sync-main`
    recusa `merge_in_progress` (merge aberto sem conflito pendente) e `integration_pending`;
-   `merge-base origin/main..HEAD` já atualizado devolve `merged: false` (no-op).
+   `merge-base origin/<main_branch>..HEAD` já atualizado devolve `merged: false` (no-op).
 2. **Portão de identidade e publicação**: `sk_unit.py publish` (já exigido após o coder;
    refaça após cada commit de correção/fechamento).
 3. **Portão de completude + PR**:

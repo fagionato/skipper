@@ -168,7 +168,6 @@ def review_policy_for(policy, main_branch="main"):
 
 
 POLICY = policy_for()
-REVIEW_POLICY = review_policy_for(POLICY)
 RULE = re.compile(
     r'^\s*-\s*\{action:\s*(?P<action>"[^"]*"|[^,\s]+),\s*resource:\s*(?P<resource>"[^"]*"|[^,\s]+),'
     r"\s*effect:\s*(?P<effect>allow|deny|ask)\s*\}\s*$"
@@ -836,12 +835,17 @@ def resolve_profile(args):
             if profile is None:
                 expected = sk_claude_profile.expected_for(role, args.run)
             else:
+                profile_harness = profile.get("harness")
                 roles = profile.get("roles") or {}
-                if getattr(args, "unit", None) and "orchestrator_risk" in roles:
+                if (
+                    profile_harness in ("codex", "dsh", "muse")
+                    and getattr(args, "unit", None)
+                    and "orchestrator_risk" in roles
+                ):
                     selection = sk_codex_profile.selected_roles(args.run, args.unit)
                     key = (
                         "review_role" if role in REVIEW_ROLES
-                        else "arbiter_role" if role == ARBITER
+                        else "arbiter_role" if role in (ARBITER, "arbiter_risk")
                         else "implementation_role"
                     )
                     if key in selection and role != selection[key]:

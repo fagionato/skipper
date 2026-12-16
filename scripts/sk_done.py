@@ -630,7 +630,12 @@ def _unit_closed_at(config, repo, ref: str, unit_id: str) -> bool:
 
 
 def _cleanup_docs_worktree(
-    canonical_path: Path, docs_wt: Path | None, branch: str | None, main_branch: str
+    canonical_path: Path,
+    docs_wt: Path | None,
+    branch: str | None,
+    main_branch: str,
+    *,
+    expected_wt: Path | None = None,
 ) -> list[str]:
     warnings: list[str] = []
     fetch = _run(
@@ -639,6 +644,25 @@ def _cleanup_docs_worktree(
     )
     if fetch.returncode != 0:
         warnings.append(f"fetch da main após sync-docs falhou: {_tail(fetch)}")
+    if docs_wt is not None and expected_wt is not None:
+        try:
+            same_path = Path(docs_wt).expanduser().resolve() == Path(expected_wt).expanduser().resolve()
+        except (OSError, ValueError):
+            same_path = False
+        if not same_path:
+            warnings.append(
+                f"worktree documental registrada fora do caminho derivado ({expected_wt}): "
+                "remoção pulada"
+            )
+            docs_wt = None
+    if docs_wt and Path(docs_wt).is_dir() and branch:
+        current = _branch_of(Path(docs_wt))
+        if current and current != branch:
+            warnings.append(
+                f"worktree documental {docs_wt} está na branch {current!r}, não {branch!r}: "
+                "remoção pulada"
+            )
+            docs_wt = None
     if docs_wt and _worktree_listed(canonical_path, docs_wt):
         removed = _run(
             ["git", "-C", str(canonical_path), "worktree", "remove", str(docs_wt)],
@@ -711,7 +735,13 @@ def _sync_docs_impl(
                 loaded = sk_config.try_load(canonical_path)
             except sk_config.ConfigError as exc:
                 raise DoneError("sync_config", str(exc)) from exc
-            config = loaded if loaded is not None else sk_config.default_sections()
+            if loaded is not None:
+                config = loaded
+            else:
+                config = sk_config.default_sections()
+                project = state.get("project")
+                if isinstance(project, dict) and project:
+                    config["project"] = dict(project)
         if strategy(config) != POST_MERGE_STRATEGY:
             raise DoneError(
                 "sync_strategy",
@@ -792,7 +822,11 @@ def _sync_docs_impl(
             )
             warnings = (
                 _cleanup_docs_worktree(
-                    canonical_path, pending_wt, pending_branch, main_branch
+                    canonical_path,
+                    pending_wt,
+                    pending_branch,
+                    main_branch,
+                    expected_wt=docs_wt,
                 )
                 if pending_branch
                 else []
@@ -1157,7 +1191,7 @@ def _sync_docs_after_start(
 
     _mutate_state(run_dir, finish)
     warnings = _cleanup_docs_worktree(
-        canonical_path, docs_wt, branch, main_branch
+        canonical_path, docs_wt, branch, main_branch, expected_wt=docs_wt
     )
     return {
         "ok": True,

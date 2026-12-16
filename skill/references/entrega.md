@@ -33,16 +33,21 @@ seguintes, mesmo que o adaptador mude. A escolha acontece na primeira abertura d
   pelo tipo da unidade (ou `--kind`/prefixo do ID quando o tipo não está no estado),
   com placeholders `{id}` (ID da unidade, ex. `US-001`), `{num}` (parte numérica) e
   `{slug}` (`--slug`, título ou ID). Sem padrão, valem `feat/us-{num}-{slug}` e
-  `fix/bug-{num}-{slug}`. O resultado é validado com `git check-ref-format --branch` e não
-  pode ser a branch base; padrão inválido falha `branch` (código 1). Retomada de unidade
-  com `branch` já gravada no estado reutiliza a gravada, sem regerar. `[branches].docs`
-  segue usado pelo `sk_done.py`, na estratégia `post_merge_docs_branch`.
+  `fix/bug-{num}-{slug}`. Só os placeholders `{id}`, `{num}` e `{slug}` são aceitos; qualquer
+  outro placeholder, conversão ou atributo falha `branch` (código 1). O resultado é validado
+  com `git check-ref-format --branch` e não pode ser a branch base. Retomada de unidade com
+  `branch` já gravada reutiliza a gravada, sem regerar; estado parcial (só branch ou só
+  worktree) falha reconciliação em vez de criar outra. `[branches].docs` segue usado pelo
+  `sk_done.py`, na estratégia `post_merge_docs_branch`.
 - `paths.worktree_root` (padrão `{repo_parent}/{repo}-worktrees/{run_id}`, com
   `{repo_parent}`, `{repo}` e `{run_id}`) define a raiz de worktrees no `sk_state.py
   init`: `--worktrees-base` explícito vence; depois vale `paths.worktree_root` (relativo
   ao checkout canônico ou absoluto, expandido e registrado em `state.repo.worktrees_base`);
   sem configuração, a fórmula padrão. Runs antigos com `worktrees_base` nulo mantêm a
-  fórmula padrão. A limpeza só remove a worktree registrada no estado da própria unidade.
+  fórmula padrão. O `open` grava a proveniência da worktree (`worktree_provenance`); a
+  limpeza (e o `qa-prepare`) só removem worktree comprovadamente criada pelo run, sob
+  `state.repo.worktrees_base` e na branch registrada; worktree manual preservada vira aviso
+  e `pending`. Sem adaptador, o motor usa o `state.project.main_branch` gravado.
 
 ## Ganchos por comando
 
@@ -82,11 +87,11 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
   `[hygiene].ignore_generated`; falha de bootstrap vira `Fail("gen", ...)`. Sem
   `verify.bootstrap`, nada roda.
 - `hygiene` (somente leitura): `gate_basic` exige branch registrada (não `main`/`master`),
-  árvore limpa, ≥1 commit em `origin/main..HEAD` e, com `--trailer`, `Co-Authored-By:` em
+  árvore limpa, ≥1 commit em `origin/<main_branch>..HEAD` e, com `--trailer`, `Co-Authored-By:` em
   todo commit não-merge (commit sem trailer falha `missing_coauthor`; trailer divergente
   gera aviso). `hygiene_extra` avisa sobre arquivo temporário (`.orig`/`.rej`,
   `.DS_Store`) ou gerado ignorado adicionado no diff.
-- `publish`: exige `gate_basic`; faz `fetch`, compara `origin/main` antes/depois, faz
+- `publish`: exige `gate_basic`; faz `fetch`, compara `origin/<main_branch>` antes/depois, faz
   `git push --dry-run` e depois `git push -u origin HEAD:refs/heads/<branch>` (refspec
   explícito); se o remoto já está no HEAD registra `push_ja_feito`. `main_moved` = pare e
   reporte; falhas de push são `push_dry_run`/`push`.
@@ -98,7 +103,7 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
   `steps_pending`. `pr_extra_checks` roda:
   - `[gate].pr_checks`: para cada caminho relativo, se o script existe na branch roda
     `python3 <script>` com cwd na worktree; exit 1 → falha `<label>`; outro exit ≠ 0 →
-    `<label>_erro`; script ausente na branch mas presente em `origin/main` →
+    `<label>_erro`; script ausente na branch mas presente em `origin/<main_branch>` →
     `<label>_ausente`;
   - `sk_done.check` quando `queue.on_done` é `markdown_before_pr` ou
     `frontmatter_before_pr` (falha `on_done` com `missing`).

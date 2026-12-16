@@ -42,6 +42,28 @@ def ordering_digest_for(priority_ids, units) -> str:
     return ordering_digest(ordering_facts(priority_ids, units))
 
 
+def default_ref(repo) -> str:
+    """Ref padrão do parser: `[queue].ref` do `.skipper.toml` do repo.
+
+    Sem adaptador, exige `--ref` explícito (não presume `origin/main`).
+    """
+    import sk_config
+
+    try:
+        config = sk_config.try_load(repo)
+    except sk_config.ConfigError as exc:
+        raise ValueError(f"não foi possível derivar o ref padrão: {exc}") from exc
+    if config is None:
+        raise ValueError(
+            "informe --ref explicitamente: .skipper.toml ausente para derivar o ref padrão"
+        )
+    queue = config.get("queue") or {}
+    ref = queue.get("ref")
+    if not isinstance(ref, str):
+        ref = ""
+    return ref.strip()
+
+
 def run_git(repo: Path, *args: str, check: bool = True) -> str:
     proc = subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -57,8 +79,10 @@ def run_git(repo: Path, *args: str, check: bool = True) -> str:
 class RepoSource:
     """Lê arquivos de um ref Git congelado no SHA; `ref == ""` lê o diretório (testes)."""
 
-    def __init__(self, repo, ref: str = "origin/main"):
+    def __init__(self, repo, ref: str | None = None):
         self.repo = Path(repo).expanduser().resolve()
+        if ref is None:
+            ref = default_ref(self.repo)
         self.ref = "" if ref is None else str(ref)
         self.sha = ""
         if self.ref:

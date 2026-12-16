@@ -334,13 +334,13 @@ RISK_ROLE_FALLBACKS = {"orchestrator_risk": "orchestrator", "arbiter_risk": "arb
 
 
 def state_role_spec(state: dict, role: str) -> dict:
-    """Papel do perfil gravado no estado (`state.profile.roles`), com validação das regras.
+    """Papel do perfil gravado no estado (`state.profile.roles`), com validação estrita.
 
-    Aceita qualquer harness declarado em `state.profile.harness`; exige que o harness do
-    orquestrador (quando gravado) coincida e revalida o perfil com
-    `sk_state.validate_profile` (política de família e runners por papel). Papéis `_risk`
-    de orquestrador/árbitro caem no papel base em perfis antigos, como em
-    `sk_claude_profile.expected_for`.
+    Aceita qualquer harness declarado em `state.profile.harness`, exige que o harness do
+    orquestrador exista no estado e seja igual ao do perfil, revalida as regras de
+    papel/runner com `sk_state.validate_profile` e valida a política de família sempre
+    (mesmo em perfis antigos sem `table_version`). Papéis `_risk` de orquestrador/árbitro
+    caem no papel base em perfis antigos, como em `sk_claude_profile.expected_for`.
     """
     if not isinstance(state, dict):
         raise ProfileError("estado do run inválido")
@@ -353,17 +353,19 @@ def state_role_spec(state: dict, role: str) -> dict:
     if harness not in HARNESSES:
         raise ProfileError(f"harness inválido no perfil do run: {harness!r}")
     orchestrator = state.get("orchestrator")
-    orchestrator_harness = (
-        orchestrator.get("harness") if isinstance(orchestrator, dict) else None
-    )
-    if orchestrator_harness and orchestrator_harness != harness:
+    if not isinstance(orchestrator, dict) or not orchestrator.get("harness"):
+        raise ProfileError("estado sem harness do orquestrador")
+    orchestrator_harness = orchestrator.get("harness")
+    if orchestrator_harness != harness:
         raise ProfileError(
             f"harness do estado ({orchestrator_harness}) diverge do perfil ({harness})"
         )
     import sk_state
 
     try:
-        sk_state.validate_profile(profile)
+        sk_state.validate_profile(
+            profile, require_codex_roles=False, strict_family=True
+        )
     except ValueError as exc:
         raise ProfileError(f"perfil do run inválido: {exc}") from exc
     roles = profile.get("roles")
