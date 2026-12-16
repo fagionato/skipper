@@ -18,9 +18,9 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from queue_parsers.common import RepoSource, git_blob_hash_bytes, ordering_digest_for, sha256_text
+    from queue_parsers.common import RepoSource, default_ref, git_blob_hash_bytes, ordering_digest_for, sha256_text
 else:
-    from .common import RepoSource, git_blob_hash_bytes, ordering_digest_for, sha256_text
+    from .common import RepoSource, default_ref, git_blob_hash_bytes, ordering_digest_for, sha256_text
 
 STATUSES = {
     "proposed",
@@ -649,11 +649,15 @@ def resolve(repo, ref=None, options=None, selector=None):
         args = repo
         opts = parser_options(options)
         selector = _selector_from_namespace(args)
-        return _resolve_envelope(
-            args.repo, args.ref if ref is None else ref, opts, selector
-        )
+        repo_path = args.repo
+        chosen_ref = args.ref if ref is None else ref
+    else:
+        repo_path = repo
+        chosen_ref = ref
     opts = parser_options(options)
-    return _resolve_envelope(repo, "origin/main" if ref is None else ref, opts, selector)
+    if chosen_ref is None:
+        chosen_ref = default_ref(repo_path)
+    return _resolve_envelope(repo_path, chosen_ref, opts, selector)
 
 
 def delivery_proven(repo, source, ident, proof, require_documentation=True):
@@ -726,9 +730,14 @@ def _review_blocked(item):
 
 def next_unit(state, repo, ref, assessment=None, options=None):
     """Somente leitura: nenhuma decisão humana/prova é inferida de um status."""
-    if ref not in {"origin/main", "main"}:
+    project = state.get("project") if isinstance(state, dict) else None
+    main_branch = "main"
+    if isinstance(project, dict) and isinstance(project.get("main_branch"), str):
+        main_branch = project["main_branch"].strip() or "main"
+    if ref not in {f"origin/{main_branch}", main_branch}:
         raise ValueError(
-            "elegibilidade exige origin/main ou main local; não use a feature"
+            f"elegibilidade exige origin/{main_branch} ou {main_branch} local; "
+            "não use a feature"
         )
     source = catalog(repo, ref, options)
     state_repo = state.get("repo") or {}
@@ -1003,8 +1012,10 @@ def mark_delivered(repo, unit_id, options=None, ref="") -> str:
     return unit["path"]
 
 
-def show(repo, ref="origin/main", options=None, unit_id="") -> str:
+def show(repo, ref=None, options=None, unit_id="") -> str:
     opts = parser_options(options)
+    if ref is None:
+        ref = default_ref(repo)
     ident = normalize(str(unit_id or ""), opts)
     source = catalog(repo, ref, opts)
     if ident not in source["units"]:
@@ -1018,7 +1029,7 @@ def _build_cli():
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("resolve")
     p.add_argument("--repo", required=True)
-    p.add_argument("--ref", default="origin/main")
+    p.add_argument("--ref", default=None)
     p.add_argument("--config")
     select = p.add_mutually_exclusive_group(required=True)
     select.add_argument("--phase")
@@ -1030,7 +1041,7 @@ def _build_cli():
     p.add_argument("--include-deps", action="store_true")
     p = sub.add_parser("show")
     p.add_argument("--repo", required=True)
-    p.add_argument("--ref", default="origin/main")
+    p.add_argument("--ref", default=None)
     p.add_argument("--config")
     p.add_argument("--unit", required=True)
     return parser
@@ -1071,10 +1082,12 @@ def main(argv=None) -> int:
                     "to": args.to_unit,
                     "include_deps": args.include_deps,
                 }
-            out = resolve(args.repo, args.ref, options, selector)
+            ref = args.ref if args.ref is not None else loaded["queue"].get("ref", "")
+            out = resolve(args.repo, ref, options, selector)
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
-            sys.stdout.write(show(args.repo, args.ref, options, args.unit))
+            ref = args.ref if args.ref is not None else loaded["queue"].get("ref", "")
+            sys.stdout.write(show(args.repo, ref, options, args.unit))
     except (ValueError, OSError, KeyError, TypeError) as exc:
         print(f"cc_plan: {exc}", file=sys.stderr)
         return 2

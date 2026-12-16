@@ -330,6 +330,61 @@ def resolve(harness: str, config=None) -> dict:
         raise
 
 
+RISK_ROLE_FALLBACKS = {"orchestrator_risk": "orchestrator", "arbiter_risk": "arbiter"}
+
+
+def state_role_spec(state: dict, role: str) -> dict:
+    """Papel do perfil gravado no estado (`state.profile.roles`), com validação estrita.
+
+    Aceita qualquer harness declarado em `state.profile.harness`, exige que o harness do
+    orquestrador exista no estado e seja igual ao do perfil, revalida as regras de
+    papel/runner com `sk_state.validate_profile` e valida a política de família sempre
+    (mesmo em perfis antigos sem `table_version`). Papéis `_risk` de orquestrador/árbitro
+    caem no papel base em perfis antigos, como em `sk_claude_profile.expected_for`.
+    """
+    if not isinstance(state, dict):
+        raise ProfileError("estado do run inválido")
+    profile = state.get("profile")
+    if profile is None:
+        raise KeyError("run sem perfil confirmado")
+    if not isinstance(profile, dict):
+        raise ProfileError("perfil do run inválido")
+    harness = profile.get("harness")
+    if harness not in HARNESSES:
+        raise ProfileError(f"harness inválido no perfil do run: {harness!r}")
+    orchestrator = state.get("orchestrator")
+    if not isinstance(orchestrator, dict) or not orchestrator.get("harness"):
+        raise ProfileError("estado sem harness do orquestrador")
+    orchestrator_harness = orchestrator.get("harness")
+    if orchestrator_harness != harness:
+        raise ProfileError(
+            f"harness do estado ({orchestrator_harness}) diverge do perfil ({harness})"
+        )
+    import sk_state
+
+    try:
+        sk_state.validate_profile(
+            profile, require_codex_roles=False, strict_family=True
+        )
+    except ValueError as exc:
+        raise ProfileError(f"perfil do run inválido: {exc}") from exc
+    roles = profile.get("roles")
+    if not isinstance(roles, dict):
+        raise ProfileError("perfil sem roles")
+    requested = role
+    if role not in roles and role in RISK_ROLE_FALLBACKS:
+        role = RISK_ROLE_FALLBACKS[role]
+    spec = roles.get(role)
+    if not isinstance(spec, dict):
+        raise KeyError(f"perfil do run sem o papel {requested}")
+    if not all(
+        isinstance(spec.get(key), str) and spec[key].strip()
+        for key in ("model", "effort")
+    ):
+        raise ProfileError(f"perfil do run sem modelo/esforço em {role}")
+    return spec
+
+
 def validate_config_agents(raw_agents) -> dict:
     """Valida a seção `[agents]` do adaptador contra a tabela e devolve a forma normalizada."""
     if not raw_agents:

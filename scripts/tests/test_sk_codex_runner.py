@@ -189,13 +189,20 @@ class CodexRunnerBase(unittest.TestCase):
         path.write_text(json.dumps({**current, **fields}), encoding="utf-8")
 
     def set_profile(self, reviewer_risk):
-        roles = {role: {"model": "claude-opus-5-5", "effort": "xhigh"}
-                 for role in ("orchestrator", "implementer", "reviewer")}
+        roles = {
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "xhigh"},
+            "implementer": {
+                "model": "opencode-go/deepseek-v4.1-flash", "effort": "max",
+                "runner": "opencode",
+            },
+            "reviewer": {"model": "claude-sonnet-5-5", "effort": "high"},
+        }
         roles["reviewer_risk"] = reviewer_risk
         (self.run_dir / "state.json").write_text(
             json.dumps(
                 {
                     "profile": {"harness": "claude", "roles": roles, "source": "Teste"},
+                    "orchestrator": {"harness": "claude"},
                     "reviews": reserved_reviews(),
                 }
             ),
@@ -413,12 +420,16 @@ class CodexRunner(CodexRunnerBase):
     # ------------------------------------------------------------ árbitro (OpenCode)
 
     def set_arbiter_profile(self, arbiter=None, harness="opencode"):
-        roles = {role: {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"}
-                 for role in ("orchestrator", "implementer", "reviewer")}
+        roles = {
+            "orchestrator": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
+            "implementer": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
+            "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "max"},
+        }
         if arbiter is not None:
             roles["arbiter"] = arbiter
         (self.run_dir / "state.json").write_text(
             json.dumps({"profile": {"harness": harness, "roles": roles, "source": "Teste"},
+                        "orchestrator": {"harness": harness},
                         "reviews": reserved_reviews()}),
             encoding="utf-8")
 
@@ -550,11 +561,18 @@ class CodexRunner(CodexRunnerBase):
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("sandbox-exec"), "exige sandbox-exec")
 class CodexImplementer(CodexRunnerBase):
     def set_role(self, role="implementer", model="gpt-6-luna", effort="high"):
-        roles = {name: {"model": "claude-opus-5-5", "effort": "xhigh"}
-                 for name in ("orchestrator", "implementer", "reviewer")}
+        roles = {
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "xhigh"},
+            "implementer": {
+                "model": "opencode-go/deepseek-v4.1-flash", "effort": "max",
+                "runner": "opencode",
+            },
+            "reviewer": {"model": "claude-sonnet-5-5", "effort": "high"},
+        }
         roles[role] = {"model": model, "effort": effort, "runner": "codex"}
         (self.run_dir / "state.json").write_text(
             json.dumps({"profile": {"harness": "claude", "roles": roles, "source": "Teste"},
+                        "orchestrator": {"harness": "claude"},
                         "reviews": reserved_reviews()}),
             encoding="utf-8")
 
@@ -572,6 +590,13 @@ class CodexImplementer(CodexRunnerBase):
         super().setUp()
         self.set_role()
         self.spec(scenario="deliver", text="## Relatório final\nEntreguei.")
+
+    def test_scratch_uses_skipper_prefix(self):
+        ctx = runner.Context(self.repo, write=True)
+        try:
+            self.assertTrue(ctx.scratch.name.startswith("skipper-codex-"))
+        finally:
+            ctx.close()
 
     def test_full_access_runs_inside_the_skill_sandbox_and_delivers(self):
         code, result = self.implement()

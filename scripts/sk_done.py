@@ -187,16 +187,8 @@ def _diff_files(repo, base_sha: str, head_sha: str) -> list[str]:
 
 
 def _main_branch(config) -> str:
-    """Branch base derivada de `queue.ref` (ex.: origin/main -> main), com fallback."""
-    queue_ref = str(((config or {}).get("queue") or {}).get("ref") or "").strip()
-    if queue_ref and queue_ref != "HEAD":
-        name = queue_ref.rstrip("/").split("/")[-1]
-        if name and name != "HEAD":
-            return name
-    project = str(
-        ((config or {}).get("project") or {}).get("main_branch") or ""
-    ).strip()
-    return project or "main"
+    """Branch base do `project.main_branch` (default `main`)."""
+    return sk_config.main_branch(config)
 
 
 def _file_at(repo, sha: str, path: str):
@@ -243,7 +235,11 @@ def check_unit(
         )
     ref_name = ref or "HEAD"
     queue = (config or {}).get("queue") or {}
-    base_name = base or str(queue.get("ref") or "").strip() or "origin/main"
+    base_name = (
+        base
+        or str(queue.get("ref") or "").strip()
+        or f"origin/{sk_config.main_branch(config)}"
+    )
     head_sha = _rev(repo, ref_name)
     if not head_sha:
         raise DoneError(
@@ -634,7 +630,12 @@ def _unit_closed_at(config, repo, ref: str, unit_id: str) -> bool:
 
 
 def _cleanup_docs_worktree(
-    canonical_path: Path, docs_wt: Path | None, branch: str | None, main_branch: str
+    canonical_path: Path,
+    docs_wt: Path | None,
+    branch: str | None,
+    main_branch: str,
+    *,
+    expected_wt: Path | None = None,
 ) -> list[str]:
     warnings: list[str] = []
     fetch = _run(
@@ -643,6 +644,25 @@ def _cleanup_docs_worktree(
     )
     if fetch.returncode != 0:
         warnings.append(f"fetch da main após sync-docs falhou: {_tail(fetch)}")
+    if docs_wt is not None and expected_wt is not None:
+        try:
+            same_path = Path(docs_wt).expanduser().resolve() == Path(expected_wt).expanduser().resolve()
+        except (OSError, ValueError):
+            same_path = False
+        if not same_path:
+            warnings.append(
+                f"worktree documental registrada fora do caminho derivado ({expected_wt}): "
+                "remoção pulada"
+            )
+            docs_wt = None
+    if docs_wt and Path(docs_wt).is_dir() and branch:
+        current = _branch_of(Path(docs_wt))
+        if current and current != branch:
+            warnings.append(
+                f"worktree documental {docs_wt} está na branch {current!r}, não {branch!r}: "
+                "remoção pulada"
+            )
+            docs_wt = None
     if docs_wt and _worktree_listed(canonical_path, docs_wt):
         removed = _run(
             ["git", "-C", str(canonical_path), "worktree", "remove", str(docs_wt)],
@@ -715,7 +735,13 @@ def _sync_docs_impl(
                 loaded = sk_config.try_load(canonical_path)
             except sk_config.ConfigError as exc:
                 raise DoneError("sync_config", str(exc)) from exc
-            config = loaded if loaded is not None else sk_config.default_sections()
+            if loaded is not None:
+                config = loaded
+            else:
+                config = sk_config.default_sections()
+                project = state.get("project")
+                if isinstance(project, dict) and project:
+                    config["project"] = dict(project)
         if strategy(config) != POST_MERGE_STRATEGY:
             raise DoneError(
                 "sync_strategy",
@@ -763,7 +789,7 @@ def _sync_docs_impl(
         branch = (
             _render_branch(template, unit_id, title, harness) if template else ""
         )
-        if branch and branch in {"main", "master"}:
+        if branch and sk_config.is_main_branch(branch, config):
             raise DoneError(
                 "sync_branch", f"branches.docs rendeu branch inválida: {branch!r}"
             )
@@ -796,7 +822,11 @@ def _sync_docs_impl(
             )
             warnings = (
                 _cleanup_docs_worktree(
-                    canonical_path, pending_wt, pending_branch, main_branch
+                    canonical_path,
+                    pending_wt,
+                    pending_branch,
+                    main_branch,
+                    expected_wt=docs_wt,
                 )
                 if pending_branch
                 else []
@@ -863,7 +893,7 @@ def _sync_docs_impl(
             raise DoneError(
                 "sync_branch", "branches.docs ausente no adaptador para post_merge_docs_branch"
             )
-        if branch in {"main", "master"} or not branch:
+        if sk_config.is_main_branch(branch, config) or not branch:
             raise DoneError(
                 "sync_branch", f"branches.docs rendeu branch inválida: {branch!r}"
             )
@@ -1161,7 +1191,7 @@ def _sync_docs_after_start(
 
     _mutate_state(run_dir, finish)
     warnings = _cleanup_docs_worktree(
-        canonical_path, docs_wt, branch, main_branch
+        canonical_path, docs_wt, branch, main_branch, expected_wt=docs_wt
     )
     return {
         "ok": True,
@@ -1191,7 +1221,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--unit", required=True)
     p_check.add_argument("--worktree", required=True)
     p_check.add_argument("--ref", help="ref Git a verificar (default HEAD)")
-    p_check.add_argument("--base", help="ref base para diff (default queue.ref/origin/main)")
+    p_check.add_argument("--base", help="ref base para diff (default queue.ref/origin/<main_branch>)")
     p_check.add_argument("--config", help="caminho explícito do adaptador .skipper.toml")
     p_sync = sub.add_parser("sync-docs", help="sincroniza a documentação pós-merge da unidade")
     p_sync.add_argument("--run", required=True)

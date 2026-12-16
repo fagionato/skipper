@@ -191,13 +191,15 @@ class Runner(unittest.TestCase):
 
     def set_profile(self, implementer):
         roles = {
-            role: {"model": "claude-opus-5-5", "effort": "xhigh"} for role in ROLES
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "xhigh"},
+            "implementer": implementer,
+            "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "xhigh"},
         }
-        roles["implementer"] = implementer
         (self.run_dir / "state.json").write_text(
             json.dumps(
                 {
                     "profile": {"harness": "claude", "roles": roles, "source": "Teste"},
+                    "orchestrator": {"harness": "claude"},
                     "reviews": reserved_reviews(),
                 }
             ),
@@ -641,6 +643,7 @@ class Runner(unittest.TestCase):
     def test_sandboxed_context_disables_the_nested_swift_macro_sandbox(self):
         ctx = runner.Context(self.repo)
         try:
+            self.assertTrue(ctx.scratch.name.startswith("skipper-opencode-"))
             xcconfig = Path(ctx.env["XCODE_XCCONFIG_FILE"])
             self.assertIn("-disable-sandbox", xcconfig.read_text(encoding="utf-8"))
             self.assertEqual(ctx.argv("run")[:2], ["sandbox-exec", "-f"])
@@ -1292,11 +1295,16 @@ print(json.dumps(result))
                 "agent": "ac-implementador",
             },
         )
+        self.assertEqual(
+            runner.session_title(config, "implementer", "US-999"),
+            "ac-implementer-US-999",
+        )
         code, result = self.run_unit()
         self.assertEqual(code, 0, result)
         self.assertEqual(result["agent"], "ac-implementador")
         args = [c for c in self.calls() if c["args"][:1] == ["run"]][-1]["args"]
         self.assertEqual(args[args.index("--agent") + 1], "ac-implementador")
+        self.assertEqual(args[args.index("--title") + 1], "ac-implementer-US-999")
 
     def test_refusals_main_branch_native_profile_missing_agent_and_duplicate_launch(
         self,
@@ -1376,6 +1384,11 @@ print(json.dumps(result))
         self.assertIn(f"{MODEL}#{VARIANT}", out["argv"])
         self.assertNotIn("GITHUB_TOKEN", out["env"])
         self.assertEqual([c for c in self.calls() if c["args"][:1] == ["run"]], [])
+        temp_out = runner.out_dir_for(mock.Mock(run=None, out_dir=None))
+        try:
+            self.assertTrue(temp_out.name.startswith("skipper-opencode-out-"))
+        finally:
+            shutil.rmtree(temp_out, ignore_errors=True)
 
     def test_unit_accepts_more_than_three_digits(self):
         code, result = self.run_unit(unit="US-1000")

@@ -7,7 +7,7 @@ Uso:
 
 O parser e as opções vêm de `[queue] parser`, `[queue] ref` e `[queue.options]` do
 `.skipper.toml` do checkout canônico (ou do arquivo passado em `--config`). A leitura sempre usa
-o ref Git congelado no SHA (default `origin/main`), nunca a árvore de trabalho; `--ref ""` lê o
+o ref Git congelado no SHA (default `[queue].ref` / `origin/<main_branch>`), nunca a árvore de trabalho; `--ref ""` lê o
 diretório para testes.
 
 `resolve` imprime o envelope `schema: 1` validado por `validate_envelope`; `show` imprime o
@@ -304,7 +304,9 @@ def _queue_settings(repo=None, config=None):
     options = queue.get("options") or {}
     if not isinstance(options, dict):
         raise ValueError("queue.options deve ser uma tabela")
-    ref_default = queue.get("ref", "origin/main")
+    ref_default = queue.get("ref")
+    if not isinstance(ref_default, str):
+        ref_default = f"origin/{sk_config.main_branch(loaded)}"
     return canonical, options, ref_default
 
 
@@ -358,7 +360,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_resolve.add_argument("--repo", help="checkout canônico (default: diretório atual)")
     p_resolve.add_argument("--config", help="caminho explícito do adaptador .skipper.toml")
     p_resolve.add_argument(
-        "--ref", help='ref Git (default: [queue] ref = "origin/main"; "" lê o diretório)'
+        "--ref", help='ref Git (default: [queue] ref = "origin/<main_branch>"; "" lê o diretório)'
     )
     p_resolve.add_argument("--phase")
     p_resolve.add_argument("--milestone")

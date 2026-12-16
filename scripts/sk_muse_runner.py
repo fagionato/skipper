@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 
 import sk_codex_profile
+import sk_config
 import sk_handoff
 import sk_opencode_runner as oc
 import sk_preamble
@@ -253,7 +254,7 @@ def verify_session(session, model, effort, worktree, out_dir=None):
     tmp = None
     try:
         if out_dir is None:
-            fd, name = tempfile.mkstemp(prefix="ac-muse-export-", suffix=".json")
+            fd, name = tempfile.mkstemp(prefix="skipper-muse-export-", suffix=".json")
             os.close(fd)
             tmp = Path(name)
         else:
@@ -588,7 +589,7 @@ def cmd_run(args):
     )
     model, effort = resolve_profile(args)
     branch = git(args.worktree, "branch", "--show-current")
-    if branch in ("", "main", "master"):
+    if not branch or sk_config.is_main_branch(branch, config):
         raise Usage(
             f"worktree em {branch or 'HEAD destacado'}: o papel só trabalha em branch de escopo"
         )

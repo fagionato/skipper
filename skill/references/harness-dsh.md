@@ -276,17 +276,3 @@ lançamento) e os três campos em `queue[i].agents`; o helper `sk_metrics.py col
 --unit <ID> --write` lê só `assistant/message usage` do `.zstd` (`zstd -dc`; sem o binário, `n/d`).
 O Muse headless normal resolvido por UUID no estado usa `session.jsonl` do Muse; sem UUID cai na
 atribuição por fim da worktree.
-
-### Divergência conhecida do motor (S6d)
-
-O validador aceita `runner: codex`/`runner: opencode` em papéis de um run DSH (e a tabela default
-declara `runner: codex` em `implementer_risk` e `arbiter`), mas os runners externos, com `--run`,
-resolvem o perfil por helpers que hoje só aceitam `state.profile.harness` `claude`/`opencode`:
-`sk_codex_runner.py`, usa `sk_claude_profile.expected_for` (só `claude`) nos demais papéis e
-`arbiter_expected` (só `opencode`/`claude` no árbitro), e `sk_opencode_runner.py`, usa
-`sk_claude_profile.expected_for` quando o harness do perfil não é `codex`. Num perfil `dsh`, esses
-comandos com `--run` saem `2` (`perfil do run ilegível`/`perfil não é do Claude Code`). Trate como
-divergência operacional: pare em `waiting_user` (`other`) com o diagnóstico e reporte; não contorne
-com `--model`/`--effort` explícitos para descartar o perfil nem troque de modelo em silêncio. Os
-probes sem `--run` (com modelo/esforço explícitos), o Muse headless e os agentes Paseo nativos não
-passam por essa resolução e seguem o fluxo deste arquivo.

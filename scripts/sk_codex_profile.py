@@ -84,8 +84,8 @@ def role_spec(role, state):
     profile = state.get("profile") or {}
     profile_harness = profile.get("harness")
     orchestrator_harness = (state.get("orchestrator") or {}).get("harness")
-    if profile_harness not in ("codex", "dsh") or orchestrator_harness != profile_harness:
-        raise LookupError("estado e perfil do run devem ser do Codex/DSH")
+    if profile_harness not in ("codex", "dsh", "muse") or orchestrator_harness != profile_harness:
+        raise LookupError("estado e perfil do run devem ser do Codex/DSH/Muse")
     roles = profile.get("roles") or {}
     requested = role
     if role in ("orchestrator_risk", "arbiter_risk") and role not in roles:

@@ -22,10 +22,32 @@ seguintes, mesmo que o adaptador mude. A escolha acontece na primeira abertura d
 - unidade aberta antes desta fase (sem perfil gravado) usa o mapa apenas para operações
   novas; o perfil gravado vence.
 
-Nota S6e: o núcleo e os perfis usam `main` literal em fetch/PR/merge; `project.main_branch`
-do adaptador é lido por `sk_done.py`/`sk_handoff.py`, e sua ligação ao núcleo vem na S6e.
-Os padrões `[branches]` de história/bug/spike/task ainda não movem o `open` (ligação na
-S6e); `[branches].docs` é usado pelo `sk_done.py`, na estratégia `post_merge_docs_branch`.
+## Branch base, padrões de branch e raiz de worktrees
+
+- `project.main_branch` (padrão `main`) é a base usada pelo motor e pelos perfis em
+  `fetch`, `sync-main`, diff/`rev-list`, `--base` do PR, checagem de base no merge,
+  `sk_merge_lock.py`, limpeza pós-merge e `sk_done.py` (`origin/<main_branch>`). Sem
+  `queue.ref` explícito, o ref padrão da fila acompanha `origin/<main_branch>`; runs
+  antigos já gravados continuam com o comportamento registrado.
+- `[branches]` `story`/`bug`/`task`/`spike` definem a branch gerada pelo `sk_unit.py open`
+  pelo tipo da unidade (ou `--kind`/prefixo do ID quando o tipo não está no estado),
+  com placeholders `{id}` (ID da unidade, ex. `US-001`), `{num}` (parte numérica) e
+  `{slug}` (`--slug`, título ou ID). Sem padrão, valem `feat/us-{num}-{slug}` e
+  `fix/bug-{num}-{slug}`. Só os placeholders `{id}`, `{num}` e `{slug}` são aceitos; qualquer
+  outro placeholder, conversão ou atributo falha `branch` (código 1). O resultado é validado
+  com `git check-ref-format --branch` e não pode ser a branch base. Retomada de unidade com
+  `branch` já gravada reutiliza a gravada, sem regerar; estado parcial (só branch ou só
+  worktree) falha reconciliação em vez de criar outra. `[branches].docs` segue usado pelo
+  `sk_done.py`, na estratégia `post_merge_docs_branch`.
+- `paths.worktree_root` (padrão `{repo_parent}/{repo}-worktrees/{run_id}`, com
+  `{repo_parent}`, `{repo}` e `{run_id}`) define a raiz de worktrees no `sk_state.py
+  init`: `--worktrees-base` explícito vence; depois vale `paths.worktree_root` (relativo
+  ao checkout canônico ou absoluto, expandido e registrado em `state.repo.worktrees_base`);
+  sem configuração, a fórmula padrão. Runs antigos com `worktrees_base` nulo mantêm a
+  fórmula padrão. O `open` grava a proveniência da worktree (`worktree_provenance`); a
+  limpeza (e o `qa-prepare`) só removem worktree comprovadamente criada pelo run, sob
+  `state.repo.worktrees_base` e na branch registrada; worktree manual preservada vira aviso
+  e `pending`. Sem adaptador, o motor usa o `state.project.main_branch` gravado.
 
 ## Ganchos por comando
 
@@ -34,7 +56,7 @@ S6e); `[branches].docs` é usado pelo `sk_done.py`, na estratégia `post_merge_d
 | `open` | `pre_open`, `prepare_worktree` | pré-checagem (brief/each_sha no Android), worktree, bootstrap quando o perfil pede, grava perfil |
 | `hygiene` | `hygiene_extra` (mais `gate_basic`) | temporários/gerados adicionados; somente leitura |
 | `publish` | `publish_after` | push explícito; recusa `integration_pending`; observa entrega Android |
-| `sync-main` | `on_base_advanced` | merge de `origin/main`; Android invalida delivery `sync_required` |
+| `sync-main` | `on_base_advanced` | merge de `origin/<main_branch>`; Android invalida delivery `sync_required` |
 | `pr` | `pr_extra_checks`, `pr_identity`, `pr_event` | portões de PR, identidade/PR aberto, evento `created/adopted/reused/updated`; Android marca `test_gate_required` e registra candidato |
 | `artifacts` | `validate_artifact` | valida brief (teto) e copia brief/report/review para o run |
 | `evidence` | `evidence_collect` | copia `run.json`/`flakes.txt` (standard); Android recusa `android_evidence` |
@@ -65,11 +87,11 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
   `[hygiene].ignore_generated`; falha de bootstrap vira `Fail("gen", ...)`. Sem
   `verify.bootstrap`, nada roda.
 - `hygiene` (somente leitura): `gate_basic` exige branch registrada (não `main`/`master`),
-  árvore limpa, ≥1 commit em `origin/main..HEAD` e, com `--trailer`, `Co-Authored-By:` em
+  árvore limpa, ≥1 commit em `origin/<main_branch>..HEAD` e, com `--trailer`, `Co-Authored-By:` em
   todo commit não-merge (commit sem trailer falha `missing_coauthor`; trailer divergente
   gera aviso). `hygiene_extra` avisa sobre arquivo temporário (`.orig`/`.rej`,
   `.DS_Store`) ou gerado ignorado adicionado no diff.
-- `publish`: exige `gate_basic`; faz `fetch`, compara `origin/main` antes/depois, faz
+- `publish`: exige `gate_basic`; faz `fetch`, compara `origin/<main_branch>` antes/depois, faz
   `git push --dry-run` e depois `git push -u origin HEAD:refs/heads/<branch>` (refspec
   explícito); se o remoto já está no HEAD registra `push_ja_feito`. `main_moved` = pare e
   reporte; falhas de push são `push_dry_run`/`push`.
@@ -81,17 +103,20 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
   `steps_pending`. `pr_extra_checks` roda:
   - `[gate].pr_checks`: para cada caminho relativo, se o script existe na branch roda
     `python3 <script>` com cwd na worktree; exit 1 → falha `<label>`; outro exit ≠ 0 →
-    `<label>_erro`; script ausente na branch mas presente em `origin/main` →
+    `<label>_erro`; script ausente na branch mas presente em `origin/<main_branch>` →
     `<label>_ausente`;
   - `sk_done.check` quando `queue.on_done` é `markdown_before_pr` ou
     `frontmatter_before_pr` (falha `on_done` com `missing`).
 - Identidade do PR (standard): usa `gh pr list --head <branch> --state open --json
   number,url,headRefName`; se já existe PR aberto da branch, reutiliza (`pr_existente`);
   com `--update-body`, exige PR aberto e substitui o corpo (`gh pr edit --body-file`);
-  senão cria `gh pr create --base main --head <branch> --title ... --body-file ...` e
-  grava `{number, url, state: "OPEN"}` em `queue[i].pr`. A saída traz `commits` e `files`
-  (`origin/main..HEAD`) para conferência. `--replace-closed` não é implementado no
-  `standard` (falha `pr_replacement`).
+  senão cria `gh pr create --base <main_branch> --head <branch> --title ... --body-file ...`
+  e grava `{number, url, state: "OPEN"}` em `queue[i].pr`. A saída traz `commits` e
+  `files` (`origin/<main_branch>..HEAD`) para conferência. `--replace-closed` é recusado
+  no `standard` com `pr_replacement` e mensagem do que fazer: abra um PR novo para a
+  branch (ex. `gh pr create --base <main_branch> --head <branch>`) e rode `sk_unit.py pr`
+  sem a flag para adotá-lo; arquivamento/invalidação automática só no
+  `android_candidate`.
 - `evidence` (`evidence_collect`): copia o `run.json` mais recente de
   `build/validation/test-*/` para `$RUN_DIR/evidence-<unidade>-suite.json` e o
   `flakes.txt` irmão para `evidence-<unidade>-flakes.txt`; sem `run.json`, falha
@@ -111,7 +136,8 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
   teste que o orquestrador usa para não rodar a suíte sem necessidade. `verify.docs_checks`,
   `verify.map`, `unmapped` (`full` padrão / `none_warn`) e `full_when` estão no
   `runbook-execucao.md` §5 e `docs/DESIGN.md` §5 (raiz do repo skipper).
-- `merge`/`reconcile` (abaixo) usam `gh pr view` e o estado registrado.
+- `merge`/`reconcile` (abaixo) usam `gh pr view` e o estado registrado; a base esperada
+  do PR é `project.main_branch`.
 
 ### Merge, CI e QA do autor (`standard`)
 
@@ -145,9 +171,10 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
   - `sk_unit.py qa-prepare --run "$RUN_DIR" --unit <ID> [--no-build]`: exige branch/HEAD
     publicado; se a worktree já não existe e o checkout principal está na branch da
     unidade, valida o remoto e (se `status == awaiting_user_qa`) devolve `already: true`;
-    senão exige worktree registrada, branch correta, árvore limpa, `fetch origin main`,
-    `origin/main` ancestral de HEAD (`main_not_synced`), checkout principal na `main` e
-    limpo (se a `main`/checkout estiver ocupado pela QA de outra unidade deste run →
+    senão exige worktree registrada, branch correta, árvore limpa, `fetch origin
+    <main_branch>`, `origin/<main_branch>` ancestral de HEAD (`main_not_synced`),
+    checkout principal na `<main_branch>` e limpo (se a main/checkout estiver ocupado
+    pela QA de outra unidade deste run →
     grava `qa_queued`, saída `queued: true, behind: <ID>`; outro motivo → falha
     `canonical_busy`). remove a worktree **sem `--force`** (`worktree_remove`), faz `git
     switch <branch>` no principal, confere HEAD e árvore limpa; sem `--no-build` roda
@@ -168,13 +195,14 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
     (`not_on_branch`), trata como retomada após push e segue para o merge.
   - A promoção de `qa_queued` é manual: rode `qa-prepare` da próxima unidade depois de
     sincronizar a `main` com a branch dela.
-- **Limpeza pós-merge (`post_merge_cleanup`):** `fetch origin main`; se `switch_canonical`
-  e o principal estiver na branch da unidade, exige árvore limpa e faz `git switch main`;
-  se principal está na `main` limpa, `git pull --ff-only origin main`; apaga a branch
-  remota (`git push origin --delete`), remove a worktree (sem force, se listada) e apaga a
-  branch local somente se for ancestral de `origin/main` e não estiver em uso. Qualquer
+- **Limpeza pós-merge (`post_merge_cleanup`):** `fetch origin <main_branch>`; se
+  `switch_canonical` e o principal estiver na branch da unidade, exige árvore limpa e faz
+  `git switch <main_branch>`; se principal está na `<main_branch>` limpa, `git pull
+  --ff-only origin <main_branch>`; apaga a branch remota (`git push origin --delete`),
+  remove a worktree (sem force, se listada e registrada no estado) e apaga a branch local
+  somente se for ancestral de `origin/<main_branch>` e não estiver em uso. Qualquer
   impossibilidade vira aviso e `pending: true`/`cleanup_pending` (não falha o merge);
-  rode `merge` de novo quando o principal voltar à `main`. Em `queue.on_done =
+  rode `merge` de novo quando o principal voltar à `<main_branch>`. Em `queue.on_done =
   post_merge_docs_branch`, a limpeza também executa `sk_done.sync-docs` (abaixo).
 
 ## Perfil `android_candidate`
@@ -223,7 +251,7 @@ caches preservando worktree/branch; integração concorrente via `integration-*`
   evidências, zera o PR registrado e cria/adota o novo PR aberto; PR aberto/mesclado é
   recusado (`pr_replacement`); retomar a criação sem a flag completa o registro.
 - `delivery` guarda `candidate {id, identity: {host, repo/base/head, pr, pr_id, branch,
-  head_sha, base_ref: "main", base_sha}, created_at}` e histórico; mudar identidade
+  head_sha, base_ref: <main_branch>, base_sha}, created_at}` e histórico; mudar identidade
   invalida o candidato (novo id). `publish_after`/`pr`/`merge` observam a realidade
   (`observe_delivery`): branch/HEAD/árvore/publicação/PR-HEAD/base precisam bater; main
   avançou ou HEAD local/remoto diverge → invalida (`sync_required`/`editing`). Não use
@@ -489,7 +517,7 @@ inventa escrita): `sk_done.py check --unit <ID> --worktree <WT> [--ref HEAD] [--
 A fonte dos gates Android é `delivery`; `queue.status`, `design_review` e `user_test` são
 projeções após existir candidato. Não marque entrega nem limpe PR com `set`/`push`: use
 `sk_unit.py`. PR fechado sem merge só é substituído com `pr --replace-closed --reason`
-(quando o perfil Android o implementa); falha real na integração após outro PR corretivo
+(perfil Android); falha real na integração após outro PR corretivo
 usa `integration-supersede` com ID/PR/SHA exatos; evidências históricas nunca são
 promovidas implicitamente. Na retomada, leia `sk_state.py status` e reconcilie branch,
 worktree, PR, candidato, provas e intenção sob lock antes de repetir qualquer comando.

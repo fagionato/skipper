@@ -30,6 +30,7 @@ import json, os, subprocess, sys, tempfile
 db_path = os.environ["FAKE_GH_DB"]
 db = json.load(open(db_path)) if os.path.exists(db_path) else []
 a = sys.argv[1:]
+main = os.environ.get("FAKE_GH_MAIN", "main")
 def save(): json.dump(db, open(db_path, "w"))
 def opt(name): return a[a.index(name) + 1] if name in a else None
 def head_sha(p):
@@ -45,11 +46,15 @@ elif a[:1] == ["api"]:
         print("branch protection unavailable on Free private repository", file=sys.stderr); sys.exit(1)
     else:
         p = next(p for p in db if p["number"] == int(a[1].split("/")[-1]))
-        main = subprocess.check_output(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", "main"], text=True).strip()
+        base_name = p.get("baseRefName", main)
+        check = subprocess.run(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", base_name], capture_output=True, text=True)
+        if check.returncode:
+            check = subprocess.run(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", main], capture_output=True, text=True)
+        base_sha = check.stdout.strip()
         print(json.dumps({"number": p["number"], "node_id": p.get("node_id", "PR_" + str(p["number"])),
               "state": p["state"].lower(), "merged": p["state"] == "MERGED", "merged_at": p["mergedAt"],
               "merge_commit_sha": p.get("merge_commit_sha"),
-              "base": {"ref": p.get("baseRefName", "main"), "sha": main,
+              "base": {"ref": p.get("baseRefName", main), "sha": base_sha,
                        "repo": {"node_id": p.get("baseRepoId", "R_fixture"), "full_name": "test/demo"}},
               "head": {"ref": p["headRefName"], "sha": head_sha(p),
                        "repo": {"node_id": p.get("headRepoId", "R_fixture"), "full_name": "test/demo"}}}))
@@ -60,7 +65,7 @@ elif a[:2] == ["pr", "list"]:
 elif a[:2] == ["pr", "create"]:
     n = len(db) + 1
     db.append({"number": n, "url": f"https://example.test/pr/{n}", "headRefName": opt("--head"),
-               "baseRefName": "main", "state": "OPEN", "mergedAt": None,
+               "baseRefName": opt("--base") or main, "state": "OPEN", "mergedAt": None,
                "mergeable": "MERGEABLE", "title": opt("--title")})
     save(); print(db[-1]["url"])
 elif a[:2] == ["pr", "edit"]:
@@ -71,7 +76,7 @@ elif a[:2] == ["pr", "view"]:
     p = next(p for p in db if p["number"] == int(a[2]))
     print(json.dumps({"state": p["state"], "mergedAt": p["mergedAt"],
                       "mergeable": p["mergeable"], "headRefName": p["headRefName"],
-                      "baseRefName": p.get("baseRefName", "main"),
+                      "baseRefName": p.get("baseRefName", main),
                       "headRefOid": head_sha(p), "mergeCommit": {"oid": p.get("merge_commit_sha")}}))
 elif a[:2] == ["pr", "merge"]:
     p = next(p for p in db if p["number"] == int(a[2]))
@@ -81,7 +86,8 @@ elif a[:2] == ["pr", "merge"]:
     matched = opt("--match-head-commit")
     if matched and matched != actual:
         print("head changed", file=sys.stderr); sys.exit(1)
-    main = subprocess.check_output(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", "main"], text=True).strip()
+    base_name = p.get("baseRefName", main)
+    subprocess.check_output(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", base_name], text=True).strip()
     p["headRefOid"] = actual
     tmp = tempfile.mkdtemp()
     env = dict(os.environ, GIT_AUTHOR_NAME="gh", GIT_AUTHOR_EMAIL="g@x", GIT_COMMITTER_NAME="gh", GIT_COMMITTER_EMAIL="g@x")
@@ -89,7 +95,7 @@ elif a[:2] == ["pr", "merge"]:
         subprocess.run(["git", *cmd], check=True, env=env)
     for cmd in (["fetch", "-q", "origin", p["headRefName"]],
                 ["merge", "--no-ff", "-q", "-m", "Merge pull request", "FETCH_HEAD"],
-                ["push", "-q", "origin", "HEAD:main"]):
+                ["push", "-q", "origin", f"HEAD:{base_name}"]):
         subprocess.run(["git", "-C", tmp + "/c", *cmd], check=True, env=env)
     p["merge_commit_sha"] = subprocess.check_output(["git", "-C", tmp + "/c", "rev-parse", "HEAD"], text=True).strip()
     p["state"], p["mergedAt"] = "MERGED", "2026-01-01T00:00:00Z"

@@ -101,8 +101,8 @@ ambiente do filho só tem `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, 
 usuário, hooks, plugins ou MCP.
 
 Como não há `Bash`, o runner monta antes da chamada um pacote somente leitura em
-`<evidência>.material/`: `diff.txt` (`git diff origin/main...HEAD`, com fallback `git diff HEAD`),
-`log.txt` (`git log --oneline origin/main..HEAD`, fallback `-20`), `stat.txt` e `status.txt`
+`<evidência>.material/`: `diff.txt` (`git diff origin/<main_branch>...HEAD`, com fallback `git diff HEAD`),
+`log.txt` (`git log --oneline origin/<main_branch>..HEAD`, fallback `-20`), `stat.txt` e `status.txt`
 (`git status --short`), truncados em 400 mil caracteres; o prompt salvo em `.prompt.md` ganha uma
 seção com os caminhos absolutos liberados por `--add-dir`.
 
@@ -137,12 +137,15 @@ e o diretório `.material/` (no pré-voo, em `--out-dir`). `sk_opencode_runner.p
 "$RUN_DIR"` apresenta os registros dos quatro runners em `active`/`finished`/`lost`.
 
 **Métricas:** `sk_metrics.py collect --run "$RUN_DIR" --unit <ID> --write` lê tokens
-(`message.usage`) da transcrição Claude. Grave em `queue[i].agents` `role: arbiter`, `runner:
-claude`, `call`, `profile_role` (para distinguir `arbiter_risk`), `model`, `effort`, `session`,
-`started_at`, `ended_at`, `result_file` e `verification` com o campo `transcript` copiado do
-`result.json` do runner (ou o caminho da transcrição retornado em `verification.transcript`). O
-transcript headless fica em `projects/*/<session>.jsonl`, não no caminho de subagente nativo
-(`projects/*/*/subagents/agent-<id>.jsonl`); sem o caminho explícito a coleta pode devolver
+(`message.usage`) da transcrição Claude. Grave em `queue[i].agents` (via `sk_state.py push`/`set`)
+`role: arbiter`, `runner: claude`, `call`, `profile_role` (para distinguir `arbiter_risk`),
+`model`, `effort`, `session`, `started_at`, `ended_at` e `result_file` (caminho dentro do
+`$RUN_DIR`): ao registrar a entrada em `queue[i].agents`, o motor copia automaticamente
+`transcript` de `verification` do `result.json` para `verification.transcript`, sem o
+orquestrador precisar transcrever o caminho; saves genéricos não releem `result_file` e
+caminhos fora do `$RUN_DIR` são ignorados. O transcript headless fica em
+`projects/*/<session>.jsonl`, não no caminho de subagente nativo
+(`projects/*/*/subagents/agent-<id>.jsonl`); sem `result_file`/transcript a coleta pode devolver
 `tokens: null` com aviso, nunca estimativa.
 
 Cota bloqueada (saída `10`) não inicia a chamada nem aciona fallback; siga a pausa do harness

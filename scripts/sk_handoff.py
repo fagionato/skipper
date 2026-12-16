@@ -801,7 +801,7 @@ RUNTIME_DEFAULTS = {
     "run.full_suite_result": "<resultado; caminho do run.json; flakes>",
     "run.criterion": "<critério literal>",
     "run.criterion_evidence": "<teste/comando/arquivo:linha>",
-    "run.read_checkout": "<caminho com origin/main atual>",
+    "run.read_checkout": "<caminho com origin/<main_branch> atual>",
     "run.queue_summary": "<IDs, títulos, fase, critérios abertos>",
     "run.pr_repo": "<repositório>",
     "run.pr_id": "<pr_id>",
@@ -879,6 +879,9 @@ def _resolve_run(base, role, config, vars_map, missing) -> str:
     if base == "run.main_initial_verification":
         main = (config.get("project") or {}).get("main_branch") or "main"
         return f"<sha origin/{main}>"
+    if base == "run.read_checkout":
+        main = (config.get("project") or {}).get("main_branch") or "main"
+        return f"<caminho com origin/{main} atual>"
     if base == "run.implementation_summary":
         return RUNTIME_DEFAULTS[base]
     if base in RUNTIME_DEFAULTS:

@@ -16,9 +16,9 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from queue_parsers.common import RepoSource, ordering_digest_for, sha256_text
+    from queue_parsers.common import RepoSource, default_ref, ordering_digest_for, sha256_text
 else:
-    from .common import RepoSource, ordering_digest_for, sha256_text
+    from .common import RepoSource, default_ref, ordering_digest_for, sha256_text
 
 HEADER_RE = re.compile(r"^##\s+(US-\d+)\s+[—–-]\s+(.+?)\s*$")
 ANY_HEADING_RE = re.compile(r"^#{1,2}\s+")
@@ -484,11 +484,13 @@ def _unit_from_block(
     }
 
 
-def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict:
+def resolve(repo, ref: str | None = None, options=None, selector=None) -> dict:
     opts = parser_options(options)
     if not isinstance(selector, dict):
         raise ValueError("selector obrigatório")
     kind = str(selector.get("kind") or "").strip()
+    if ref is None:
+        ref = default_ref(repo)
     source = RepoSource(repo, ref)
     spec_file = selector.get("spec", opts["spec_file"])
     if spec_file is None:
@@ -642,8 +644,10 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
     }
 
 
-def show(repo, ref: str = "origin/main", options=None, unit_id: str = "") -> str:
+def show(repo, ref: str | None = None, options=None, unit_id: str = "") -> str:
     opts = parser_options(options)
+    if ref is None:
+        ref = default_ref(repo)
     source = RepoSource(repo, ref)
     raw = str(unit_id or "").strip()
     if BUG_ID_RE.match(raw):
@@ -666,7 +670,7 @@ def _build_cli():
     for name in ("resolve", "show"):
         p = sub.add_parser(name)
         p.add_argument("--repo", required=True)
-        p.add_argument("--ref", default="origin/main")
+        p.add_argument("--ref", default=None)
         p.add_argument("--config")
         if name == "resolve":
             p.add_argument("--phase")
@@ -707,10 +711,12 @@ def main(argv=None) -> int:
                     "to": args.to_us,
                 }
             selector["without_phase_bugs"] = args.without_phase_bugs
-            out = resolve(args.repo, args.ref, options, selector)
+            ref = args.ref if args.ref is not None else loaded["queue"].get("ref", "")
+            out = resolve(args.repo, ref, options, selector)
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
-            sys.stdout.write(show(args.repo, args.ref, options, args.unit_id))
+            ref = args.ref if args.ref is not None else loaded["queue"].get("ref", "")
+            sys.stdout.write(show(args.repo, ref, options, args.unit_id))
     except Exception as exc:
         print(f"stories_md: {exc}", file=sys.stderr)
         return 2

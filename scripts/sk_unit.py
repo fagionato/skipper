@@ -8,7 +8,7 @@ primeiro problema com um diagnóstico em JSON):
   open        §1 (pré-existência) + §2 (worktree, bootstrap do adaptador)
   hygiene     checagens mecânicas de review (somente leitura)
   publish     §7.2 portão de identidade e publicação (push com refspec explícito)
-  sync-main   §7.1 merge de origin/main na branch (nunca rebase; conflito fica com o orquestrador)
+  sync-main   §7.1 merge de origin/<main_branch> na branch (nunca rebase; conflito fica com o orquestrador)
   pr          §7.3 portão de completude + PR (reaproveita PR aberto)
   evidence    §5.5 coleta a evidência da suíte pelo perfil de entrega
   artifacts   brief/relatório/revisão da unidade no run dir + `*_path` no estado
@@ -191,7 +191,13 @@ class Ctx:
             loaded = sk_config.try_load(self.canonical)
         except sk_config.ConfigError as exc:
             raise Usage(str(exc)) from exc
-        self.config = loaded if loaded is not None else sk_config.default_sections()
+        if loaded is not None:
+            self.config = loaded
+        else:
+            self.config = sk_config.default_sections()
+            project = self.state.get("project")
+            if isinstance(project, dict) and project:
+                self.config["project"] = dict(project)
         _refresh_context(self)
         self.author_green = False
         self.done: list[str] = []
@@ -214,6 +220,14 @@ class Ctx:
     @property
     def branch(self):
         return self.unit.get("branch")
+
+    @property
+    def main_branch(self) -> str:
+        return sk_config.main_branch(self.config)
+
+    @property
+    def origin_main(self) -> str:
+        return f"origin/{self.main_branch}"
 
     @property
     def wt(self):
@@ -251,6 +265,42 @@ class Ctx:
         self.need_open()
         if not Path(self.wt).is_dir():
             raise Fail("worktree_missing", f"worktree registrada não existe: {self.wt}")
+
+    def worktree_owned(self) -> bool:
+        """A worktree registrada foi criada por este run no `open` (proveniência + base + branch)."""
+        prov = self.unit.get("worktree_provenance")
+        if not isinstance(prov, dict) or prov.get("created_by") != "open":
+            return False
+        wt = self.wt
+        branch = self.branch
+        if not wt or not branch:
+            return False
+        if str(prov.get("branch") or "") != str(branch):
+            return False
+        try:
+            proven = Path(str(prov.get("worktree") or "")).resolve()
+            wt_path = Path(str(wt)).resolve()
+        except (OSError, ValueError):
+            return False
+        if proven != wt_path:
+            return False
+        state_repo = self.state.get("repo") if isinstance(self.state, dict) else None
+        base = state_repo.get("worktrees_base") if isinstance(state_repo, dict) else None
+        if not isinstance(base, str) or not base.strip():
+            return False
+        try:
+            base_path = Path(base).expanduser().resolve()
+        except (OSError, ValueError):
+            return False
+        if wt_path == base_path:
+            return False
+        try:
+            wt_path.relative_to(base_path)
+        except ValueError:
+            return False
+        if wt_path.is_dir() and branch_of(wt_path) != branch:
+            return False
+        return True
 
     def out(self, **extra):
         self.data.update(extra)
@@ -356,7 +406,7 @@ def gate_basic(ctx: Ctx, coauthor=False, trailer=None):
     cur = branch_of(wt)
     if not cur:
         raise Fail("branch", "HEAD solto (sem branch) na worktree")
-    if cur in ("main", "master"):
+    if sk_config.is_main_branch(cur, ctx.config):
         raise Fail("branch", f"worktree está na {cur}")
     if cur != ctx.branch:
         raise Fail("branch", f"branch atual {cur!r} difere da registrada {ctx.branch!r}")
@@ -365,16 +415,16 @@ def gate_basic(ctx: Ctx, coauthor=False, trailer=None):
     if dirty:
         raise Fail("dirty", "árvore de trabalho suja", files=dirty)
     ctx.done.append("clean")
-    count = git(wt, "rev-list", "--count", "origin/main..HEAD")
+    count = git(wt, "rev-list", "--count", f"{ctx.origin_main}..HEAD")
     if count.returncode != 0:
-        raise Usage("origin/main não encontrada na worktree (rode fetch)")
+        raise Usage(f"{ctx.origin_main} não encontrada na worktree (rode fetch)")
     n = int(text(count) or 0)
     if n < 1:
-        raise Fail("no_commits", "nenhum commit em origin/main..HEAD")
+        raise Fail("no_commits", f"nenhum commit em {ctx.origin_main}..HEAD")
     ctx.done.append("commits")
     ctx.out(commits=n)
     if coauthor:
-        log = git(wt, "log", "--no-merges", "--format=%H%x00%B%x01", "origin/main..HEAD").stdout or ""
+        log = git(wt, "log", "--no-merges", "--format=%H%x00%B%x01", f"{ctx.origin_main}..HEAD").stdout or ""
         missing, other = [], []
         for chunk in log.split("\x01"):
             if not chunk.strip():
@@ -411,18 +461,67 @@ def need_published(ctx: Ctx, cwd) -> str:
     return head
 
 
-def open_prs(cwd, branch, repository=None) -> list[dict]:
+def open_prs(cwd, branch, repository=None, base=None) -> list[dict]:
+    extra = []
+    if repository:
+        extra += ["--repo", repository]
+    if base:
+        extra += ["--base", base]
     data = gh_json(cwd, "pr", "list", "--head", branch, "--state", "open",
-                   "--json", "number,url,headRefName",
-                   *(["--repo", repository, "--base", "main"] if repository else []))
+                   "--json", "number,url,headRefName", *extra)
     return [p for p in (data or []) if p.get("headRefName", branch) == branch]
 
 
 # ---------------------------------------------------------------- 1. open
 
 
-def preexisting(ctx: Ctx, branch: str, target: Path, registered) -> list[dict]:
-    pat = re.compile(rf"^(feat|fix)/{re.escape(ctx.unit_l)}(-|$)")
+BRANCH_PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
+
+
+def _render_branch_placeholders(pattern: str, fields: dict, *, regex=False):
+    invalid = []
+
+    def replace(match):
+        key = match.group(1)
+        if key not in fields:
+            invalid.append(key)
+            return ""
+        value = fields[key]
+        return value if regex else str(value)
+
+    rendered = BRANCH_PLACEHOLDER_RE.sub(replace, pattern)
+    if invalid or "{" in rendered or "}" in rendered:
+        return None
+    return rendered
+
+
+def branch_pattern_regex(pattern: str, unit_id: str):
+    num = unit_id.rsplit("-", 1)[-1] if "-" in unit_id else unit_id
+    fields = {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+"}
+    parts, pos = [], 0
+    for match in BRANCH_PLACEHOLDER_RE.finditer(pattern):
+        key, literal = match.group(1), pattern[pos:match.start()]
+        if key not in fields or "{" in literal or "}" in literal:
+            return None
+        parts += [re.escape(literal), fields[key]]
+        pos = match.end()
+    literal = pattern[pos:]
+    if "{" in literal or "}" in literal:
+        return None
+    parts.append(re.escape(literal))
+    return re.compile("^" + "".join(parts) + "$", re.IGNORECASE)
+
+
+def preexisting(ctx: Ctx, branch: str, target: Path, registered, patterns=None) -> list[dict]:
+    pats = [re.compile(rf"^(feat|fix)/{re.escape(ctx.unit_l)}(-|$)", re.IGNORECASE)]
+    for pattern in patterns or ():
+        matcher = branch_pattern_regex(str(pattern or "").strip(), ctx.unit_id)
+        if matcher is not None:
+            pats.append(matcher)
+
+    def matches(name: str) -> bool:
+        return any(pat.match(name) for pat in pats)
+
     cands: dict[str, dict] = {}
 
     def entry(name):
@@ -434,17 +533,17 @@ def preexisting(ctx: Ctx, branch: str, target: Path, registered) -> list[dict]:
     for ln in lines(ls):
         sha, _, ref = ln.partition("\t")
         name = ref.strip()[len("refs/heads/"):]
-        if pat.match(name):
+        if matches(name):
             e = entry(name)
             e["where"].append("remote")
             e["remote_sha"] = sha
     refs = git(ctx.canonical, "for-each-ref", "--format=%(refname:short)", "refs/heads")
     for name in lines(refs):
-        if pat.match(name.strip()):
+        if matches(name.strip()):
             entry(name.strip())["where"].append("local")
     for w in worktrees(ctx.canonical):
         name = w.get("branch_name")
-        if name and pat.match(name):
+        if name and matches(name):
             e = entry(name)
             e["where"].append("worktree")
             e["worktree"] = w.get("worktree")
@@ -470,7 +569,7 @@ def preexisting(ctx: Ctx, branch: str, target: Path, registered) -> list[dict]:
         sha = rev(ctx.canonical, name) if "local" in e["where"] else e.get("remote_sha")
         if sha and "local" not in e["where"]:
             git(ctx.canonical, "fetch", "origin", name)
-        ahead = git(ctx.canonical, "rev-list", "--count", f"origin/main..{sha}") if sha else None
+        ahead = git(ctx.canonical, "rev-list", "--count", f"{ctx.origin_main}..{sha}") if sha else None
         e["ahead_of_main"] = int(text(ahead)) if ahead is not None and ahead.returncode == 0 else None
     return list(cands.values())
 
@@ -497,19 +596,90 @@ def _run_hook_data(ctx: Ctx, name: str, *args, **kwargs) -> dict:
     return (result or {}).get("data") or {}
 
 
+DEFAULT_BRANCH_PATTERNS = {
+    "story": "feat/us-{num}-{slug}",
+    "bug": "fix/bug-{num}-{slug}",
+    "task": "feat/us-{num}-{slug}",
+    "spike": "feat/us-{num}-{slug}",
+}
+
+
+def branch_kind(ctx: Ctx, args) -> str:
+    if getattr(args, "kind", None) == "bug":
+        return "bug"
+    if getattr(args, "kind", None) == "us":
+        return "story"
+    unit_kind = str(ctx.unit.get("kind") or "").strip().lower()
+    if unit_kind == "us":
+        return "story"
+    if unit_kind in DEFAULT_BRANCH_PATTERNS:
+        return unit_kind
+    return "bug" if ctx.unit_id.startswith("BUG") else "story"
+
+
+def branch_pattern(ctx: Ctx, kind_key: str):
+    patterns = ctx.config.get("branches") or {}
+    pattern = str(patterns.get(kind_key) or "").strip()
+    source = f"branches.{kind_key}"
+    if not pattern:
+        pattern = DEFAULT_BRANCH_PATTERNS[kind_key]
+        source = f"padrão do tipo {kind_key}"
+    return pattern, source
+
+
+def render_branch(ctx: Ctx, kind_key: str, slug: str) -> str:
+    pattern, source = branch_pattern(ctx, kind_key)
+    num = ctx.unit_id.rsplit("-", 1)[-1] if "-" in ctx.unit_id else ctx.unit_id
+    rendered = _render_branch_placeholders(
+        pattern, {"id": ctx.unit_id, "num": num, "slug": slug}
+    )
+    if rendered is None:
+        raise Fail(
+            "branch",
+            f"padrão de branch inválido em {source}: {pattern!r} "
+            "(placeholders permitidos: {id}, {num}, {slug})",
+        )
+    branch = rendered.strip()
+    if not branch or sk_config.is_main_branch(branch, ctx.config) or branch == "HEAD":
+        raise Fail("branch", f"padrão de branch gerou branch inválida: {branch!r}")
+    check = git(ctx.canonical, "check-ref-format", "--branch", branch)
+    if check.returncode != 0:
+        raise Fail(
+            "branch",
+            f"padrão de branch inválido em {source}: {branch!r} ({tail(check, 2)})",
+        )
+    return branch
+
+
 def cmd_open(ctx: Ctx, args):
     _run_hook(ctx, "pre_open", args)
-    fetch = git(ctx.canonical, "fetch", "--prune", "origin", "main")
+    recorded_branch, recorded_wt = ctx.branch, ctx.wt
+    if recorded_branch and not recorded_wt:
+        raise Fail(
+            "worktree_missing",
+            f"estado registra a branch {recorded_branch} sem worktree; "
+            "reconcilie o estado antes de reabrir a unidade",
+        )
+    if recorded_wt and not recorded_branch:
+        raise Fail(
+            "reconciliation",
+            f"estado registra a worktree {recorded_wt} sem branch; "
+            "reconcilie o estado antes de reabrir a unidade",
+        )
+    fetch = git(ctx.canonical, "fetch", "--prune", "origin", ctx.main_branch)
     if fetch.returncode != 0:
-        raise Usage(f"git fetch origin main falhou: {tail(fetch, 5)}")
+        raise Usage(f"git fetch origin {ctx.main_branch} falhou: {tail(fetch, 5)}")
     ctx.done.append("fetch")
-    kind = args.kind or ("bug" if ctx.unit_id.startswith("BUG") else "us")
-    prefix = "fix" if kind == "bug" else "feat"
-    registered = ctx.branch if (ctx.branch and ctx.wt) else None
+    registered = recorded_branch if recorded_branch else None
     slug = sk_queue_stories.slugify(args.slug or ctx.unit.get("title") or ctx.unit_id)
-    branch = registered or f"{prefix}/{ctx.unit_l}-{slug}"
+    kind_key = branch_kind(ctx, args)
+    if registered:
+        branch, patterns = registered, []
+    else:
+        pattern, _source = branch_pattern(ctx, kind_key)
+        branch, patterns = render_branch(ctx, kind_key, slug), [pattern]
     target = Path(ctx.base).expanduser() / ctx.unit_id
-    found = preexisting(ctx, branch, target, registered)
+    found = preexisting(ctx, branch, target, registered, patterns)
     if found:
         resumo = "; ".join(
             f"{e['branch']} [{', '.join(e['where'])}"
@@ -525,18 +695,45 @@ def cmd_open(ctx: Ctx, args):
     if registered and not reuse:
         raise Fail("worktree_missing", f"estado registra {registered} em {ctx.wt}, mas a worktree não existe")
     if reuse:
+        current_branch = branch_of(ctx.wt)
+        if current_branch != registered:
+            raise Fail(
+                "branch",
+                f"worktree registrada {ctx.wt} está na branch {current_branch!r}, "
+                f"não na registrada {registered!r}",
+            )
+        prov = ctx.unit.get("worktree_provenance")
+        if prov is not None and not ctx.worktree_owned():
+            raise Fail(
+                "reconciliation",
+                f"proveniência da worktree registrada {ctx.wt} diverge do estado",
+            )
         wt, base_main = ctx.wt, ctx.unit.get("base_main")
         ctx.done.append("worktree_reutilizada")
     else:
         wt = str(target)
         target.parent.mkdir(parents=True, exist_ok=True)
-        base_main = text(git(ctx.canonical, "rev-parse", "origin/main"))
-        add = git(ctx.canonical, "worktree", "add", "--no-track", "-b", branch, wt, "origin/main")
+        base_main = text(git(ctx.canonical, "rev-parse", ctx.origin_main))
+        add = git(ctx.canonical, "worktree", "add", "--no-track", "-b", branch, wt, ctx.origin_main)
         if add.returncode != 0:
             raise Fail("worktree_add", f"git worktree add falhou: {tail(add, 5)}")
         ctx.done.append("worktree_add")
 
+    # Unidade aberta antes da proveniência: adota só a worktree no caminho derivado
+    # do próprio run e na branch registrada (já conferida acima).
+    adopt_legacy = (
+        reuse
+        and ctx.unit.get("worktree_provenance") is None
+        and Path(wt).resolve() == Path(target).resolve()
+    )
+
     def record(state, unit):
+        if not reuse or adopt_legacy:
+            unit["worktree_provenance"] = {
+                "created_by": "open",
+                "worktree": str(Path(wt).resolve()),
+                "branch": branch,
+            }
         unit["worktree"], unit["branch"], unit["base_main"] = wt, branch, base_main
         unit["status"] = "in_progress"
         unit["delivery_profile"] = ctx.profile.name
@@ -560,8 +757,8 @@ def cmd_hygiene(ctx: Ctx, args):
     ctx.need_worktree()
     gate_basic(ctx, coauthor=True, trailer=args.trailer)
     wt = ctx.wt
-    names = lines(git(wt, "diff", "--name-only", "origin/main...HEAD"))
-    added = lines(git(wt, "diff", "--name-only", "--diff-filter=A", "origin/main...HEAD"))
+    names = lines(git(wt, "diff", "--name-only", f"{ctx.origin_main}...HEAD"))
+    added = lines(git(wt, "diff", "--name-only", "--diff-filter=A", f"{ctx.origin_main}...HEAD"))
     _run_hook(ctx, "hygiene_extra", wt, names, added)
     ctx.out(files_changed=len(names))
 
@@ -571,10 +768,10 @@ def cmd_publish(ctx: Ctx, args):
     ctx.need_worktree()
     gate_basic(ctx)
     wt, branch = ctx.wt, ctx.branch
-    fetch = git(wt, "fetch", "origin", "main")
+    fetch = git(wt, "fetch", "origin", ctx.main_branch)
     if fetch.returncode != 0:
-        raise Usage(f"git fetch origin main falhou: {tail(fetch, 5)}")
-    main_before = text(git(wt, "rev-parse", "origin/main"))
+        raise Usage(f"git fetch origin {ctx.main_branch} falhou: {tail(fetch, 5)}")
+    main_before = text(git(wt, "rev-parse", ctx.origin_main))
     head = text(git(wt, "rev-parse", "HEAD"))
     pushed = False
     if remote_head(wt, branch) == head:
@@ -590,13 +787,13 @@ def cmd_publish(ctx: Ctx, args):
             raise Fail("push", f"git push falhou:\n{tail(push)}")
         pushed = True
         ctx.done.append("push")
-    fetch = git(wt, "fetch", "origin", "main")
+    fetch = git(wt, "fetch", "origin", ctx.main_branch)
     if fetch.returncode != 0:
-        raise Usage(f"git fetch origin main falhou: {tail(fetch, 5)}")
-    main_after = text(git(wt, "rev-parse", "origin/main"))
+        raise Usage(f"git fetch origin {ctx.main_branch} falhou: {tail(fetch, 5)}")
+    main_after = text(git(wt, "rev-parse", ctx.origin_main))
     ctx.out(head=head, pushed=pushed, main=main_after)
     if main_after != main_before:
-        raise Fail("main_moved", f"origin/main mudou durante a publicação: {main_before[:12]} -> {main_after[:12]}",
+        raise Fail("main_moved", f"{ctx.origin_main} mudou durante a publicação: {main_before[:12]} -> {main_after[:12]}",
                    main_before=main_before)
     ctx.done.append("main_estavel")
     _run_hook(ctx, "publish_after", head, pushed)
@@ -617,25 +814,25 @@ def cmd_sync_main(ctx: Ctx, args):
         if files:
             raise Fail("conflict", "merge em andamento com conflitos", files=files)
         raise Fail("merge_in_progress", "merge sem conflitos pendentes, mas não commitado; commite-o")
-    fetch = git(wt, "fetch", "--prune", "origin", "main")
+    fetch = git(wt, "fetch", "--prune", "origin", ctx.main_branch)
     if fetch.returncode != 0:
-        raise Usage(f"git fetch origin main falhou: {tail(fetch, 5)}")
+        raise Usage(f"git fetch origin {ctx.main_branch} falhou: {tail(fetch, 5)}")
     ctx.done.append("fetch")
-    main = text(git(wt, "rev-parse", "origin/main"))
-    if is_ancestor(wt, "origin/main", "HEAD"):
+    main = text(git(wt, "rev-parse", ctx.origin_main))
+    if is_ancestor(wt, ctx.origin_main, "HEAD"):
         ctx.out(merged=False, main=main)
         ctx.done.append("ja_atualizada")
         return
-    _run_hook(ctx, "on_base_advanced", "origin/main avançou", "sync_required")
+    _run_hook(ctx, "on_base_advanced", f"{ctx.origin_main} avançou", "sync_required")
     dirty = dirty_files(wt)
     if dirty:
-        raise Fail("dirty", "árvore suja impede o merge de origin/main", files=dirty)
-    merge = git(wt, "merge", "--no-edit", "origin/main")
+        raise Fail("dirty", f"árvore suja impede o merge de {ctx.origin_main}", files=dirty)
+    merge = git(wt, "merge", "--no-edit", ctx.origin_main)
     if merge.returncode != 0:
         files = unmerged(wt)
         ctx.out(merged=False, main=main)
         if files:
-            raise Fail("conflict", "conflito no merge de origin/main (merge deixado aberto)", files=files)
+            raise Fail("conflict", f"conflito no merge de {ctx.origin_main} (merge deixado aberto)", files=files)
         raise Fail("merge", f"git merge falhou:\n{tail(merge)}")
     ctx.done.append("merge")
     ctx.out(merged=True, main=main)
@@ -653,8 +850,8 @@ def check_pr_checks(ctx: Ctx, wt):
         checker = Path(wt) / checker_rel
         label = pr_check_label(checker_rel)
         if not checker.is_file():
-            if git(wt, "cat-file", "-e", f"origin/main:{checker_rel}").returncode == 0:
-                raise Fail(f"{label}_ausente", f"{checker_rel} existe na origin/main e sumiu da branch")
+            if git(wt, "cat-file", "-e", f"{ctx.origin_main}:{checker_rel}").returncode == 0:
+                raise Fail(f"{label}_ausente", f"{checker_rel} existe na {ctx.origin_main} e sumiu da branch")
             continue
         check = run([sys.executable, str(checker)], wt)
         if check.returncode == 1:
@@ -706,12 +903,12 @@ def cmd_pr(ctx: Ctx, args):
             ctx.done.append("pr_corpo_atualizado")
             _run_hook(ctx, "pr_event", pr, "updated", repository=repository, registered=registered)
     else:
-        create = run(["gh", "pr", "create", "--base", "main", "--head", ctx.branch,
+        create = run(["gh", "pr", "create", "--base", ctx.main_branch, "--head", ctx.branch,
                       "--title", args.title, "--body-file", str(body),
                       *(["--repo", repository] if repository else [])], wt)
         if create.returncode != 0:
             raise Fail("pr_create", f"gh pr create falhou:\n{tail(create)}")
-        prs = open_prs(wt, ctx.branch, repository)
+        prs = open_prs(wt, ctx.branch, repository, base=ctx.main_branch)
         if not prs:
             raise Usage("PR criado, mas não encontrado por `gh pr list --head`")
         pr = prs[0]
@@ -720,8 +917,8 @@ def cmd_pr(ctx: Ctx, args):
     record = {"number": pr["number"], "url": pr.get("url"), "state": "OPEN"}
     ctx.mutate(lambda _s, unit: unit.__setitem__("pr", record))
     ctx.done.append("estado")
-    commits = lines(git(wt, "log", "--oneline", "origin/main..HEAD"))
-    files = lines(git(wt, "diff", "--name-status", "origin/main...HEAD"))
+    commits = lines(git(wt, "log", "--oneline", f"{ctx.origin_main}..HEAD"))
+    files = lines(git(wt, "diff", "--name-status", f"{ctx.origin_main}...HEAD"))
     ctx.out(pr=record, commits=commits, files=files)
     observe_delivery(ctx)
 
@@ -947,7 +1144,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("hygiene", "checagens mecânicas de review (somente leitura)")
     p.add_argument("--trailer", help='ex.: "Co-Authored-By: Nome <e-mail>"')
     add("publish", "portão de publicação + push (§7.2)")
-    add("sync-main", "merge de origin/main na branch (§7.1)")
+    add("sync-main", "merge de origin/<main_branch> na branch (§7.1)")
     p = add("pr", "portão de completude + PR (§7.3)")
     p.add_argument("--title", required=True)
     p.add_argument("--body-file", required=True)

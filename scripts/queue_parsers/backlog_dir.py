@@ -19,9 +19,9 @@ if __package__ in (None, ""):
     from pathlib import Path as _Path
 
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-    from queue_parsers.common import RepoSource, ordering_digest_for, sha256_text
+    from queue_parsers.common import RepoSource, default_ref, ordering_digest_for, sha256_text
 else:
-    from .common import RepoSource, ordering_digest_for, sha256_text
+    from .common import RepoSource, default_ref, ordering_digest_for, sha256_text
 
 BACKLOG = "docs/product/backlog"
 KINDS = {
@@ -325,10 +325,12 @@ def _unit_to_contract(unit: dict, opts: dict) -> dict:
     }
 
 
-def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict:
+def resolve(repo, ref: str | None = None, options=None, selector=None) -> dict:
     opts = parser_options(options)
     if not isinstance(selector, dict):
         raise ValueError("selector obrigatório")
+    if ref is None:
+        ref = default_ref(repo)
     src = Source(repo, ref, opts["root"])
     kind = str(selector.get("kind") or "").strip()
     raw_selector = selector.get("raw")
@@ -395,8 +397,10 @@ def resolve(repo, ref: str = "origin/main", options=None, selector=None) -> dict
     }
 
 
-def show(repo, ref: str = "origin/main", options=None, unit_id: str = "") -> str:
+def show(repo, ref: str | None = None, options=None, unit_id: str = "") -> str:
     opts = parser_options(options)
+    if ref is None:
+        ref = default_ref(repo)
     src = Source(repo, ref, opts["root"])
     uid = canonical_id(str(unit_id or ""))
     units = load_units(src, uid.split("-")[0], opts)
@@ -410,7 +414,7 @@ def _build_cli():
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("resolve")
     p.add_argument("--repo", required=True)
-    p.add_argument("--ref", default="origin/main")
+    p.add_argument("--ref", default=None)
     p.add_argument("--config")
     p.add_argument("--epic")
     p.add_argument("--from", dest="from_id")
@@ -419,7 +423,7 @@ def _build_cli():
     p.add_argument("--unit")
     p = sub.add_parser("show")
     p.add_argument("--repo", required=True)
-    p.add_argument("--ref", default="origin/main")
+    p.add_argument("--ref", default=None)
     p.add_argument("--config")
     p.add_argument("--unit", required=True)
     p_slug = sub.add_parser("slug", help="gera um slug kebab-case")
@@ -444,10 +448,12 @@ def main(argv=None) -> int:
                 selector = {"kind": "range", "from": args.from_id, "to": args.to_id}
             else:
                 selector = {"kind": "units", "units": args.units or args.unit}
-            out = resolve(args.repo, args.ref, options, selector)
+            ref = args.ref if args.ref is not None else loaded["queue"].get("ref", "")
+            out = resolve(args.repo, ref, options, selector)
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
-            sys.stdout.write(show(args.repo, args.ref, options, args.unit))
+            ref = args.ref if args.ref is not None else loaded["queue"].get("ref", "")
+            sys.stdout.write(show(args.repo, ref, options, args.unit))
     except Exception as exc:
         print(f"backlog_dir: {exc}", file=sys.stderr)
         return 2
