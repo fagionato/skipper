@@ -128,9 +128,9 @@ Leitores por provedor:
 
 ## Fontes e retomada por harness (ponteiro S6d)
 
-O mecanismo de retomada/pausa de cada harness está na referência S6d correspondente
-(Claude Code, Codex, OpenCode, DSH, Muse): sleep/background, watchdog, cron/heartbeat,
-Paseo. O que o estado guarda e o que os helpers oferecem:
+O mecanismo de retomada/pausa de cada harness está na referência correspondente
+(Claude Code, Codex, OpenCode, DSH, Muse — ver `harness-muse.md` para o Muse). O que o
+estado guarda e o que os helpers oferecem:
 
 ### Codex
 

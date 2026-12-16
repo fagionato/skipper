@@ -66,14 +66,15 @@ CANONICAL="$(dirname "$GIT_COMMON")"            # checkout principal do projeto
    - `references/harness-codex.md` (S6d)
    - `references/harness-opencode.md` (S6d)
    - `references/harness-dsh.md` (S6d)
+   - `references/harness-muse.md` (S7)
    - `references/runner-opencode.md` (S6d)
    - `references/runner-codex.md` (S6d)
    - `references/runner-claude.md` (S6d)
    - `references/runner-muse.md` (S6d)
 
 A tabela global de perfis é `profiles/agents.toml`; as definições dos agentes instalados
-estão em `agents/`. Muse como orquestrador é fase posterior (S7); sem referência de
-harness disponível, não invente o mecanismo de retomada de um harness.
+estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (probes em
+`docs/probes/muse.md`); sem referência do harness, não invente o mecanismo de retomada.
 
 ## 2. Invocações e unicidade
 

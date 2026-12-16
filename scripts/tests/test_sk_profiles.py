@@ -573,6 +573,62 @@ class D2Tests(unittest.TestCase):
         self.assertTrue(result["arbiter_writes_briefings"])
 
 
+class MuseOrchestratorTests(unittest.TestCase):
+    def call(self, args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = sk_profiles.main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_check_orchestrator_muse_ok_e_warn_sem_nunca_recusar(self):
+        normal = sk_profiles.check_orchestrator("muse", "muse-ember-1.1", "high")
+        self.assertEqual(normal["status"], "ok")
+        self.assertEqual(
+            normal["recommended"], {"model": "muse-ember-1.1", "effort": "high"}
+        )
+        self.assertTrue(normal["arbiter_writes_briefings"])
+
+        complexo = sk_profiles.check_orchestrator(
+            "muse", "muse-ember-1.1", "high", queue_has_complexo=True
+        )
+        self.assertEqual(complexo["status"], "warn")
+        self.assertEqual(
+            complexo["recommended"], {"model": "muse-ember-1.1", "effort": "max"}
+        )
+        self.assertTrue(complexo["arbiter_writes_briefings"])
+
+        code, out, err = self.call([
+            "check-orchestrator", "--harness", "muse",
+            "--model", "claude-opus-5-5", "--effort", "xhigh",
+        ])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(result["status"], "warn")
+        self.assertEqual(result["effective"],
+                         {"model": "claude-opus-5-5", "effort": "xhigh"})
+
+        code, out, err = self.call([
+            "check-orchestrator", "--harness", "muse",
+            "--model", "muse-ember-1.1", "--effort", "max",
+            "--queue-has-complexo",
+        ])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["status"], "ok")
+
+    def test_perfil_resolvido_muse_grava_high_normal_e_max_complexo(self):
+        profile = sk_profiles.resolve("muse", {})
+        self.assertEqual(profile["harness"], "muse")
+        self.assertEqual(
+            profile["roles"]["orchestrator"],
+            {"model": "muse-ember-1.1", "effort": "high"},
+        )
+        self.assertEqual(
+            profile["roles"]["orchestrator_risk"],
+            {"model": "muse-ember-1.1", "effort": "max"},
+        )
+        sk_state.validate_profile(profile)
+
+
 class InitResolvedProfileTests(unittest.TestCase):
     def test_each_harness_resolved_profile_passes_validate_and_init(self):
         for harness in sk_profiles.HARNESSES:
