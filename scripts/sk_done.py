@@ -341,8 +341,10 @@ def _find_unit(state: dict, unit_id: str) -> dict:
 def _mutate_state(run_dir: Path, fn):
     with sk_state.file_lock(run_dir):
         state = sk_state.load_state(run_dir)
+        before = sk_state.unit_snapshots(state)
         result = fn(state)
         sk_state.save_state(run_dir, state)
+        sk_state.emit_unit_transitions(run_dir, state, before)
         return result
 
 

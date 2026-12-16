@@ -267,5 +267,102 @@ class NotifyTests(unittest.TestCase):
             self.assertIn("/bot222:fromenv/sendMessage", call)
 
 
+    def test_dry_run_project_flag_prints_exact_prefix_for_relatorio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            result = subprocess.run(
+                [
+                    "bash", str(NOTIFY), "--dry-run", "--project", "Projeto Exemplo",
+                    "--tag", "unidade concluída", "--message", "Tudo pronto",
+                ],
+                env=base_env(home),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                "projeto=Projeto Exemplo · prefixo=[Projeto Exemplo · skipper] unidade concluída",
+                result.stdout,
+            )
+            self.assertIn("[Projeto Exemplo · skipper] unidade concluída · Tudo pronto", result.stdout)
+
+    def test_run_resolves_project_label_and_topic_from_adapter_notify_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            run = root / "run"
+            repo.mkdir()
+            run.mkdir()
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "demo"\nname = "Demo"\n\n'
+                '[notify]\nproject_label = "Rótulo do Repo"\ntelegram_thread_id = 55\n',
+                encoding="utf-8",
+            )
+            write_json(run / "state.json", {
+                "project": {"id": "demo", "name": "Demo"},
+                "repo": {"canonical_dir": str(repo)},
+            })
+            write_json(
+                home / ".config/secretaria/skipper-notify.json",
+                {"telegram": {"chat_id": "123"}, "local": {"enabled": False}},
+            )
+            result = subprocess.run(
+                [
+                    "bash", str(NOTIFY), "--run", str(run), "--tag", "evento",
+                    "--message", "oi", "--dry-run",
+                ],
+                env=base_env(home),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("projeto=Rótulo do Repo", result.stdout)
+            self.assertIn("prefixo=[Rótulo do Repo · skipper] evento", result.stdout)
+            self.assertIn("tópico=55", result.stdout)
+
+    def test_require_telegram_returns_nonzero_on_telegram_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            curl = bin_dir / "curl"
+            curl.write_text(
+                "#!/bin/sh\nprintf '%s' '{\"ok\":false,\"description\":\"falha\"}'\n",
+                encoding="utf-8",
+            )
+            curl.chmod(0o755)
+            token = root / "token"
+            token.write_text("111:fromfile\n", encoding="utf-8")
+            write_json(
+                home / ".config/secretaria/skipper-notify.json",
+                {
+                    "telegram": {"chat_id": "42", "token_file": str(token)},
+                    "local": {"enabled": False},
+                },
+            )
+            env = base_env(
+                home,
+                PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            )
+            ok = subprocess.run(
+                ["bash", str(NOTIFY), "--project", "Demo", "--tag", "t",
+                 "--message", "m", "--require-telegram", "--no-local"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(ok.returncode, 0)
+            dry = subprocess.run(
+                ["bash", str(NOTIFY), "--project", "Demo", "--tag", "t",
+                 "--message", "m", "--require-telegram", "--dry-run", "--no-local"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

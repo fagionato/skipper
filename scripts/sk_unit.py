@@ -220,12 +220,14 @@ class Ctx:
         return self.unit.get("worktree")
 
     def mutate(self, fn):
-        """Aplica fn(state, unit) sob file_lock e grava."""
+        """Aplica fn(state, unit) sob file_lock e grava; notifica transições de unidade."""
         with sk_state.file_lock(self.run_dir):
             state = sk_state.load_state(self.run_dir)
+            before = sk_state.unit_snapshots(state)
             self.idx = next(i for i, unit in enumerate(state["queue"]) if unit["id"] == self.unit_id)
             fn(state, state["queue"][self.idx])
             sk_state.save_state(self.run_dir, state)
+            sk_state.emit_unit_transitions(self.run_dir, state, before)
             self.state = state
 
     def heartbeat(self):
@@ -850,8 +852,8 @@ def finish_merged(ctx: Ctx, pr: dict, pending: bool):
     ctx.done.append("estado")
     delivered_now = not (post_merge and not ctx.unit.get("documentation_synced"))
     if delivered_now and not already:
-        sk_state.notify(ctx.run_dir, "US concluída",
-                        f"{ctx.unit_id} — {ctx.unit.get('title', '')} (PR #{pr['number']})")
+        # A notificação é disparada pela transição persistida em `emit_unit_transitions`
+        # (ledger/deduplicação de `sk_notify_events`), não por um gancho manual.
         ctx.done.append("notificado")
     ctx.out(pr=ctx.unit["pr"], cleanup_pending=pending)
 

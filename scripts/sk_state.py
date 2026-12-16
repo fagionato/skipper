@@ -34,6 +34,7 @@ Uso principal:
 from __future__ import annotations
 
 import argparse
+import contextvars
 import copy
 import fcntl
 import json
@@ -72,6 +73,7 @@ RECOVERY_DEFAULTS = {
 RUNTIME_FILES = (
     "sk_state.py",
     "notify.sh",
+    "sk_notify_events.py",
     "sk_claude_profile.py",
     "sk_codex_profile.py",
     "sk_opencode_runner.py",
@@ -150,11 +152,29 @@ def now_epoch() -> int:
     return int(time.time())
 
 
-def emit_transition(state, old, new):
-    """Ponto único da transição de status do run.
+_RUN_DIR_CTX = contextvars.ContextVar("skipper_run_dir", default=None)
+_UNIT_CTX = contextvars.ContextVar("skipper_unit_transition", default=None)
 
-    A S6 pluga aqui as notificações por estado (`cc C10`); por ora é no-op.
+
+def emit_transition(state, old, new):
+    """Ponto único da transição de status: notifica via `sk_notify_events.emit`.
+
+    O envio é best-effort e síncrono curto; nenhuma falha de rede ou ledger pode
+    derrubar o comando de estado.
     """
+    try:
+        import sk_notify_events
+
+        context = {}
+        run_dir = _RUN_DIR_CTX.get()
+        if run_dir is not None:
+            context["run_dir"] = run_dir
+        unit_ctx = _UNIT_CTX.get()
+        if isinstance(unit_ctx, dict):
+            context.update(unit_ctx)
+        sk_notify_events.emit(state, old, new, context)
+    except Exception:
+        pass
     return None
 
 
@@ -175,7 +195,53 @@ def save_state_with_transition(run_dir: Path, state: dict, old_status):
     save_state(run_dir, state)
     new_status = state.get("status")
     if old_status != new_status:
-        emit_transition(state, old_status, new_status)
+        token = _RUN_DIR_CTX.set(Path(run_dir))
+        try:
+            emit_transition(state, old_status, new_status)
+        finally:
+            _RUN_DIR_CTX.reset(token)
+
+
+def unit_snapshots(state: dict) -> dict:
+    """Estado resumido de cada unidade para detectar transições após `save_state`."""
+    snapshots = {}
+    for unit in state.get("queue") or []:
+        if not isinstance(unit, dict) or not unit.get("id"):
+            continue
+        snapshots[str(unit["id"])] = {
+            "status": unit.get("status"),
+            "documentation_synced": bool(unit.get("documentation_synced")),
+            "kind": unit.get("kind"),
+        }
+    return snapshots
+
+
+def emit_unit_transitions(run_dir: Path, state: dict, before: dict):
+    """Chama `emit_transition` para cada unidade cujo status/sync mudou após salvar."""
+    for unit in state.get("queue") or []:
+        if not isinstance(unit, dict) or not unit.get("id"):
+            continue
+        unit_id = str(unit["id"])
+        old_unit = before.get(unit_id) or {}
+        old_status = old_unit.get("status")
+        new_status = unit.get("status")
+        docs_changed = bool(old_unit.get("documentation_synced")) != bool(
+            unit.get("documentation_synced")
+        )
+        if old_status == new_status and not docs_changed:
+            continue
+        unit_ctx = {
+            "unit": unit_id,
+            "kind": unit.get("kind") or old_unit.get("kind"),
+            "old_documentation_synced": bool(old_unit.get("documentation_synced")),
+        }
+        run_token = _RUN_DIR_CTX.set(Path(run_dir))
+        unit_token = _UNIT_CTX.set(unit_ctx)
+        try:
+            emit_transition(state, old_status, new_status)
+        finally:
+            _UNIT_CTX.reset(unit_token)
+            _RUN_DIR_CTX.reset(run_token)
 
 
 def die(msg: str, code: int = 2):
@@ -952,7 +1018,11 @@ def cmd_init(args) -> int:
         "quota": sk_quota.initial_state(),
     }
     save_state(run_dir, state)
-    emit_transition(state, None, "running")
+    init_token = _RUN_DIR_CTX.set(run_dir)
+    try:
+        emit_transition(state, None, "running")
+    finally:
+        _RUN_DIR_CTX.reset(init_token)
     (run_dir / "RUN_LOG.md").write_text(
         f"# skipper — {run_id}\n\n"
         f"- Criado em {state['created_at']} · escopo: {scope!r} · kind: {args.kind}\n"
@@ -1233,27 +1303,36 @@ def cmd_status(args) -> int:
     return 0
 
 
-def notify(run_dir: Path, tag: str, message: str):
+def notify(run_dir: Path, tag: str, message: str, *, require: bool = True):
+    """Envia aviso pelo `notify.sh` com timeout curto; devolve True se o envio foi aceito."""
     script = Path(__file__).resolve().parent / "notify.sh"
     if not script.exists():
-        return
+        return False
+    if os.environ.get("SKIPPER_NOTIFY_DISABLED", "").lower() in ("1", "true", "yes"):
+        return True
+    argv = [
+        "bash",
+        str(script),
+        "--run",
+        str(run_dir),
+        "--tag",
+        tag,
+        "--message",
+        message,
+    ]
+    if require:
+        argv.append("--require-telegram")
+    if os.environ.get("SKIPPER_NOTIFY_DRY_RUN", "").lower() in ("1", "true", "yes"):
+        argv.append("--dry-run")
     try:
-        subprocess.run(
-            [
-                "bash",
-                str(script),
-                "--run",
-                str(run_dir),
-                "--tag",
-                tag,
-                "--message",
-                message,
-            ],
+        proc = subprocess.run(
+            argv,
             capture_output=True,
-            timeout=60,
+            timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
-        pass
+        return False
+    return proc.returncode == 0
 
 
 def cmd_arm(args) -> int:

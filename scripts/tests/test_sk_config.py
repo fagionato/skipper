@@ -738,5 +738,69 @@ class ConfigTests(unittest.TestCase):
                 self.assertIn(".skipper.toml", proc.stderr)
 
 
+    def test_notify_section_defaults_project_label_thread_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo App"\n',
+                name="notify-default",
+            )
+            config = sk_config.load_config(repo)
+            self.assertEqual(config["notify"], {
+                "project_label": "Demo App",
+                "telegram_thread_id": None,
+                "events": ["needs_user", "error", "unit_done", "user_story_done", "run_done"],
+            })
+            repo_custom = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo App"\n\n'
+                '[notify]\n'
+                'project_label = "Rótulo  Próprio"\n'
+                "telegram_thread_id = 77\n"
+                'events = ["unit_done", "run_done"]\n',
+                name="notify-custom",
+            )
+            custom = sk_config.load_config(repo_custom)
+            self.assertEqual(custom["notify"], {
+                "project_label": "Rótulo Próprio",
+                "telegram_thread_id": 77,
+                "events": ["unit_done", "run_done"],
+            })
+            blank = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo App"\n\n'
+                '[notify]\nproject_label = "   "\n',
+                name="notify-blank",
+            )
+            self.assertEqual(sk_config.load_config(blank)["notify"]["project_label"], "Demo App")
+
+    def test_notify_section_invalid_keys_and_values_fail_closed(self):
+        cases = (
+            ("[notify]\ndesconhecido = 1\n", "notify.desconhecido"),
+            ("[notify]\nproject_label = 1\n", "notify.project_label"),
+            ("[notify]\ntelegram_thread_id = 0\n", "notify.telegram_thread_id"),
+            ("[notify]\ntelegram_thread_id = -3\n", "notify.telegram_thread_id"),
+            ("[notify]\ntelegram_thread_id = true\n", "notify.telegram_thread_id"),
+            ('[notify]\ntelegram_thread_id = "7"\n', "notify.telegram_thread_id"),
+            ('[notify]\nevents = "unit_done"\n', "notify.events"),
+            ('[notify]\nevents = ["evento_falso"]\n', "notify.events"),
+            ('[notify]\nevents = ["unit_done", ""]\n', "notify.events"),
+            ('[notify]\nevents = [1]\n', "notify.events"),
+            ('notify = "x"\n', "[notify]"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, (extra, key) in enumerate(cases):
+                with self.subTest(key=key):
+                    body = (
+                        extra + '[project]\nid = "demo"\nname = "Demo"\n'
+                        if extra.startswith("notify = ")
+                        else '[project]\nid = "demo"\nname = "Demo"\n' + extra
+                    )
+                    repo = write_repo(tmp, body, name=f"bad-notify-{index}")
+                    with self.assertRaises(sk_config.ConfigError) as caught:
+                        sk_config.load_config(repo)
+                    self.assertIn(key, str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

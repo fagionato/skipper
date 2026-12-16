@@ -7,7 +7,7 @@
 #   - Reminders — o agente cria/atualiza via MCP (este script não mexe no app).
 #
 # Uso:
-#   notify.sh --run <run-dir|-> --tag <evento> --message <texto> [--project <nome>] [--dry-run] [--no-local]
+#   notify.sh --run <run-dir|-> --tag <evento> --message <texto> [--project <nome>] [--dry-run] [--no-local] [--require-telegram]
 #   notify.sh setup-telegram     # pede o token do bot (não fica no histórico) e salva com 600
 #   notify.sh discover-chat      # descobre o chat_id via getUpdates e grava a config
 #   notify.sh test               # envia mensagem de teste (sai != 0 se o Telegram falhar)
@@ -21,6 +21,7 @@
 # (ACHEI_* continua aceito como fallback).
 set -u
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NEW_CONF="$HOME/.config/secretaria/skipper-notify.json"
 OLD_CONF="$HOME/.config/secretaria/achei-execucao-notify.json"
 if [ -n "${SKIPPER_NOTIFY_CONFIG:-}" ]; then
@@ -163,6 +164,15 @@ for key, entry in projects.items():
 PY
 )"
   fi
+  if [ -z "$value" ] && [ -n "${PROJECT_ID:-}" ]; then
+    value="$(conf_get "telegram.projects.$PROJECT_ID.message_thread_id")"
+  fi
+  if [ -z "$value" ] && [ -n "${PROJECT_CONFIG_THREAD:-}" ]; then
+    value="$PROJECT_CONFIG_THREAD"
+  fi
+  if [ -z "$value" ]; then
+    value="$(conf_get telegram.message_thread_id)"
+  fi
   printf '%s' "$value"
 }
 
@@ -287,6 +297,9 @@ run_notify() {
   fi
 
   log_line "$run_dir" "tag='${tag:-}' telegram=$tg_status local=$local_status msg=$(printf '%s' "$message" | tr '\n' ' ' | cut -c1-300)"
+  if [ "${REQUIRE_TG:-0}" = 1 ] && [ "$TG_FAILED" = 1 ]; then
+    return 1
+  fi
   return 0
 }
 
@@ -298,6 +311,7 @@ MESSAGE=""
 PROJECT_ARG=""
 DRY=0
 NO_LOCAL=0
+REQUIRE_TG=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -310,6 +324,7 @@ while [ $# -gt 0 ]; do
     --project) PROJECT_ARG="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --no-local) NO_LOCAL=1; shift ;;
+    --require-telegram) REQUIRE_TG=1; shift ;;
     -h|--help) usage ;;
     *) echo "notify: argumento desconhecido: $1" >&2; usage ;;
   esac
@@ -317,9 +332,11 @@ done
 
 PROJECT_NAME=""
 PROJECT_ID=""
+STATE_PROJECT_NAME=""
+PROJECT_CONFIG_THREAD=""
 if [ -n "$RUN_DIR" ] && [ "$RUN_DIR" != "-" ] && [ -f "$RUN_DIR/state.json" ]; then
-  state_project="$(python3 - "$RUN_DIR/state.json" <<'PY' 2>/dev/null || true
-import json, sys
+  state_project="$(python3 - "$RUN_DIR/state.json" "$SCRIPT_DIR" <<'PY' 2>/dev/null || true
+import json, os, sys
 try:
     state = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception:
@@ -328,19 +345,38 @@ project = state.get("project") if isinstance(state, dict) else None
 if isinstance(project, dict):
     name = project.get("name") or project.get("id") or ""
     pid = project.get("id") or ""
-    print(f"{pid}\t{name}")
 elif isinstance(project, str):
-    print(f"\t{project}")
+    name, pid = project, ""
+else:
+    raise SystemExit(0)
+label = name
+thread = ""
+canonical = ((state.get("repo") or {}).get("canonical_dir")
+             if isinstance(state, dict) else None)
+if canonical:
+    try:
+        sys.path.insert(0, sys.argv[2])
+        import sk_config
+        cfg = sk_config.try_load(canonical)
+    except Exception:
+        cfg = None
+    notify = (cfg or {}).get("notify") or {}
+    label = notify.get("project_label") or name
+    value = notify.get("telegram_thread_id")
+    thread = "" if value in (None, "") else str(value)
+print(f"{pid}\t{label}\t{thread}\t{name}")
 PY
 )"
   if [ -n "$state_project" ]; then
-    PROJECT_ID="${state_project%%$'\t'*}"
-    state_name="${state_project#*$'\t'}"
-    PROJECT_NAME="$state_name"
+    IFS=$'\t' read -r PROJECT_ID state_label PROJECT_CONFIG_THREAD STATE_PROJECT_NAME <<< "$state_project"
+    PROJECT_NAME="$state_label"
   fi
 fi
 if [ -n "$PROJECT_ARG" ]; then
-  [ "$PROJECT_NAME" = "$PROJECT_ARG" ] || PROJECT_ID=""
+  if [ "$PROJECT_NAME" != "$PROJECT_ARG" ] && [ "$STATE_PROJECT_NAME" != "$PROJECT_ARG" ]; then
+    PROJECT_ID=""
+    PROJECT_CONFIG_THREAD=""
+  fi
   PROJECT_NAME="$PROJECT_ARG"
 fi
 [ -n "$PROJECT_NAME" ] || PROJECT_NAME="Skipper"
