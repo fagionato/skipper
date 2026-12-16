@@ -267,6 +267,30 @@ class NotifyTests(unittest.TestCase):
             self.assertIn("/bot222:fromenv/sendMessage", call)
 
 
+    def test_state_without_project_thread_has_no_topic_and_keeps_project_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            run = Path(tmp) / "run"
+            run.mkdir()
+            write_json(run / "state.json", {"project": {"id": "demo", "name": "DemoApp"}})
+            write_json(
+                home / ".config/secretaria/skipper-notify.json",
+                {"telegram": {"chat_id": "123"}, "local": {"enabled": False}},
+            )
+            result = subprocess.run(
+                [
+                    "bash", str(NOTIFY), "--run", str(run), "--tag", "alerta",
+                    "--message", "oi", "--dry-run",
+                ],
+                env=base_env(home),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("projeto=DemoApp", result.stdout)
+            self.assertIn("tópico=nenhum", result.stdout)
+
+
     def test_dry_run_project_flag_prints_exact_prefix_for_relatorio(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

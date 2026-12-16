@@ -364,11 +364,11 @@ if canonical:
     label = notify.get("project_label") or name
     value = notify.get("telegram_thread_id")
     thread = "" if value in (None, "") else str(value)
-print(f"{pid}\t{label}\t{thread}\t{name}")
+print(chr(31).join((str(pid), str(label), str(thread), str(name))))
 PY
 )"
   if [ -n "$state_project" ]; then
-    IFS=$'\t' read -r PROJECT_ID state_label PROJECT_CONFIG_THREAD STATE_PROJECT_NAME <<< "$state_project"
+    IFS=$'\x1f' read -r PROJECT_ID state_label PROJECT_CONFIG_THREAD STATE_PROJECT_NAME <<< "$state_project"
     PROJECT_NAME="$state_label"
   fi
 fi
