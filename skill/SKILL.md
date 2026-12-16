@@ -71,6 +71,8 @@ CANONICAL="$(dirname "$GIT_COMMON")"            # checkout principal do projeto
    - `references/runner-codex.md` (S6d)
    - `references/runner-claude.md` (S6d)
    - `references/runner-muse.md` (S6d)
+9. `references/doctor.md` — diagnóstico do adaptador/ambiente (`sk_doctor.py`), instalação
+   (`install.sh`) e correções com caminho absoluto.
 
 A tabela global de perfis é `profiles/agents.toml`; as definições dos agentes instalados
 estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (probes em
