@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .android_candidate import AndroidCandidateProfile
-from .base import DeliveryProfile, apply_result, capture_result, make_result
+from .base import DeliveryProfile, capture_result, make_result
 from .standard import StandardProfile
 
 PROFILE_CLASSES = {
@@ -26,13 +26,35 @@ def get_profile(name: str, key: str = "delivery.by_platform"):
     return profile_cls()
 
 
-def resolve_profile(config: dict, unit: dict | None = None) -> DeliveryProfile:
-    """Escolhe o perfil pelo gravado no `open` ou por `delivery.by_platform`/compatibilidade."""
+def resolve_profile(
+    config: dict, unit: dict | None = None, *, platform: str | None = None
+) -> DeliveryProfile:
+    """Escolhe o perfil pelo gravado no `open` ou por `delivery.by_platform`/compatibilidade.
+
+    `platform` deve vir normalizada pelo núcleo (ex.: `"Android"` -> `"android"`). Sem o
+    argumento, tenta normalizar `unit["platform"]`; valores não-texto de `delivery_profile`
+    falham fechado.
+    """
     unit = unit or {}
     recorded = unit.get("delivery_profile")
-    if recorded:
-        return get_profile(recorded, "queue[].delivery_profile")
-    platform = str(unit.get("platform", "") or "").strip()
+    if recorded is not None:
+        if not isinstance(recorded, str):
+            raise ProfileError(
+                "queue[].delivery_profile deve ser texto com o nome do perfil de entrega; "
+                f"recebido {type(recorded).__name__}"
+            )
+        name = recorded.strip()
+        if name:
+            return get_profile(name, "queue[].delivery_profile")
+    if platform is None:
+        raw = unit.get("platform", "")
+        try:
+            from sk_queue_stories import PlatformError, normalize_platform
+
+            platform = normalize_platform(raw, str(unit.get("id", "")))
+        except (ImportError, PlatformError):
+            platform = str(raw or "").strip()
+    platform = str(platform or "").strip()
     delivery = config.get("delivery") or {}
     mapping = delivery.get("by_platform") or {}
     # Unidade aberta antes da S5a (sem perfil gravado) cai no padrão de compatibilidade;
@@ -61,7 +83,6 @@ __all__ = [
     "PROFILE_CLASSES",
     "ProfileError",
     "StandardProfile",
-    "apply_result",
     "capture_result",
     "get_profile",
     "make_result",

@@ -46,6 +46,7 @@ class RuntimeCopyTests(unittest.TestCase):
             self.assertIn("sk_queue_stories.py", sk_state.RUNTIME_FILES)
             self.assertIn("sk_handoff.py", sk_state.RUNTIME_FILES)
             self.assertIn("sk_preamble.py", sk_state.RUNTIME_FILES)
+            self.assertIn("sk_unit_core.py", sk_state.RUNTIME_FILES)
             ausentes = [n for n in sk_state.RUNTIME_FILES if not (runtime / n).is_file()]
             self.assertEqual(ausentes, [], "runtime copiado incompleto")
             for name in ("common.py", "stories_md.py", "backlog_dir.py", "cc_plan.py"):

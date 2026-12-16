@@ -73,6 +73,7 @@ RUNTIME_FILES = (
     "sk_quota.py",
     "sk_sentinel.py",
     "sk_unit.py",
+    "sk_unit_core.py",
     "sk_delivery.py",
     "sk_merge_lock.py",
     "sk_queue_stories.py",

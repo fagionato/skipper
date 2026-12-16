@@ -18,6 +18,7 @@ import sk_delivery
 import sk_opencode_runner
 import sk_state
 import sk_unit
+import sk_unit_core
 from .base import (
     DeliveryProfile,
     capture_result,
@@ -25,21 +26,12 @@ from .base import (
     validate_brief_budget,
 )
 
-# Mínimo de espaço livre na base de worktrees para abrir unidade Android sem risco de ENOSPC (BUG-287).
-ANDROID_MIN_FREE_BYTES = 5 * 1024**3
-# BUG-290: espera e retry da remoção do cache após o `./gradlew --stop`.
-GRADLE_STOP_WAIT_SECONDS = 30
-GRADLE_STOP_POLL_SECONDS = 0.5
-CACHE_REMOVE_ATTEMPTS = 3
-CACHE_REMOVE_PAUSE_SECONDS = 0.5
 
 REVIEW_VERDICT_RE = re.compile(
     r"(?im)^##\s*Veredito\s*$\s*(APROVAR|MUDANÇAS NECESSÁRIAS)\b"
 )
 
 
-def _const(name):
-    return getattr(sk_unit, name, globals()[name])
 
 
 def _android_config(source):
@@ -68,7 +60,7 @@ def android_qa_checklist(config):
         device_how = lock_script
     else:
         device_how = "configure delivery.android.device no .skipper.toml"
-    checklist = android.get("qa_checklist") or []
+    checklist = android.get("qa_checklist") or sk_config.DEFAULT_ANDROID_QA_CHECKLIST
     result = []
     for item in checklist:
         how = str(item.get("how", ""))
@@ -79,7 +71,7 @@ def android_qa_checklist(config):
 
 def warn_android_disk_space(ctx):
     """Aviso não bloqueante de pouco espaço livre na base de worktrees (BUG-287)."""
-    min_free = _const("ANDROID_MIN_FREE_BYTES")
+    min_free = sk_unit.ANDROID_MIN_FREE_BYTES
     android_dir = Path(_android_config(ctx)["gradlew_path"]).parent
     probe = Path(ctx.base).expanduser()
     while not probe.exists() and probe != probe.parent:
@@ -101,29 +93,29 @@ def warn_android_disk_space(ctx):
 
 def require_android_each_sha(ctx):
     if not ctx.config["delivery"]["android"]["each_sha"]:
-        raise sk_unit.Usage(
+        raise sk_unit_core.Usage(
             "delivery.android.each_sha ausente/vazio no .skipper.toml: unidade Android "
             "exige os checks de cada SHA"
         )
 
 
 def _pre_open_android(ctx, args):
-    require_android_each_sha(ctx)
+    sk_unit.require_android_each_sha(ctx)
     # Pré-voo: caches de unidades Android já mescladas que ficaram para trás saem antes de abrir
     # a próxima (a limpeza pós-merge pode ter falhado); depois o aviso de espaço usa o valor real.
-    sweep_merged_android_caches(ctx)
-    warn_android_disk_space(ctx)
+    sk_unit.sweep_merged_android_caches(ctx)
+    sk_unit.warn_android_disk_space(ctx)
     # O passo de brief precede a worktree (runbook §2.1): sem ele o pacote Android não começa.
     brief_max_tokens = ctx.config["delivery"]["android"]["brief_max_tokens"]
     brief = ctx.unit.get("brief_path")
     if not brief:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "missing_brief",
             f"{ctx.unit_id} é android e não tem brief; compile e registre com "
             "`sk_unit.py artifacts --brief` (runbook §2.1)",
         )
     if not Path(brief).is_file():
-        raise sk_unit.Fail("brief_missing", f"brief registrado não existe mais: {brief}")
+        raise sk_unit_core.Fail("brief_missing", f"brief registrado não existe mais: {brief}")
     validate_brief_budget(ctx, brief, brief_max_tokens, open_mode=True)
 
 
@@ -147,18 +139,18 @@ def delivery_update(ctx, operation, outer=False):
         if not outer and state.get("phase") == "merged_pending_validation":
             validation = (state.get("integration") or {}).get("validation")
             if not validation:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "integration_prepare_required",
                     "rode integration-prepare antes das evidências da integração",
                 )
             operation(validation)
-            sk_delivery.refresh_phase(validation, android_foundation(unit))
+            sk_delivery.refresh_phase(validation, ctx.profile.design_review_required(unit))
             sk_delivery.touch(state)
         else:
             operation(state)
-            sk_delivery.refresh_phase(state, android_foundation(unit))
+            sk_delivery.refresh_phase(state, ctx.profile.design_review_required(unit))
         unit["delivery"] = state
-        project_delivery(unit)
+        sk_unit.project_delivery(unit)
 
     ctx.mutate(record)
 
@@ -166,7 +158,7 @@ def delivery_update(ctx, operation, outer=False):
 def project_delivery(unit):
     """Projeções para status/watchdogs antigos; os gates só consultam delivery."""
     outer = unit["delivery"]
-    pending = integration_pending(unit)
+    pending = sk_unit.integration_pending(unit)
     state = ((outer.get("integration") or {}).get("validation") or sk_delivery.initial()) if pending else outer
     if pending and not (outer.get("integration") or {}).get("validation"):
         previous = (outer.get("integration") or {}).get("previous_validation") or {}
@@ -181,7 +173,7 @@ def project_delivery(unit):
         matching = valid and item.get("candidate_id") == candidate.get("id") and item.get("review_id") == current_review
         approved = matching and bool(item.get("approved"))
         if kind == "design":
-            if android_foundation(unit):
+            if AndroidCandidateProfile().design_review_required(unit):
                 unit[field] = {**item, "needed": True, "approved": approved,
                                "sha": identity.get("head_sha"), "pr": identity.get("pr"),
                                "branch": identity.get("branch")}
@@ -203,15 +195,15 @@ def project_delivery(unit):
 
 
 def invalidate_delivery(ctx, reason, phase="editing"):
-    delivery_update(ctx, lambda state: sk_delivery.invalidate(state, reason, phase))
+    sk_unit.delivery_update(ctx, lambda state: sk_delivery.invalidate(state, reason, phase))
 
 
 def evidence_state(unit):
     outer = unit.get("delivery") or sk_delivery.initial()
-    if integration_pending(unit):
+    if sk_unit.integration_pending(unit):
         validation = (outer.get("integration") or {}).get("validation")
         if not validation:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "integration_prepare_required",
                 "merge já ocorreu; rode integration-prepare para validar o commit efetivo",
             )
@@ -220,10 +212,10 @@ def evidence_state(unit):
 
 
 def evidence_worktree(ctx):
-    if integration_pending(ctx.unit):
+    if sk_unit.integration_pending(ctx.unit):
         path = (ctx.unit["delivery"].get("integration") or {}).get("worktree")
         if not path:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "integration_prepare_required",
                 "rode integration-prepare antes de lançar o revisor da integração",
             )
@@ -237,47 +229,47 @@ def evidence_worktree(ctx):
 def android_pr(ctx, number=None, expected_branch=True):
     number = number if number is not None else sk_state.pr_number(ctx.unit.get("pr"))
     if number is None:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "no_pr", f"{ctx.unit_id}: abra e registre o PR antes da entrega Android"
         )
     origin = sk_unit.text(sk_unit.git(ctx.canonical, "remote", "get-url", "origin"))
     if not origin:
-        raise sk_unit.Fail("repository_unknown", "origin ausente")
+        raise sk_unit_core.Fail("repository_unknown", "origin ausente")
     repository = sk_unit.gh_json(
         ctx.canonical, "repo", "view", origin, "--json", "id,nameWithOwner,url"
     )
     name = repository.get("nameWithOwner")
     if not repository.get("id") or not name or not re.fullmatch(r"[\w.-]+/[\w.-]+", name):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "repository_unknown", "não foi possível identificar o repositório do origin"
         )
     host = urlparse(repository.get("url") or "").hostname
     if not host or not re.fullmatch(r"[A-Za-z0-9.-]+", host):
-        raise sk_unit.Fail("repository_unknown", "host do origin ausente/inválido")
+        raise sk_unit_core.Fail("repository_unknown", "host do origin ausente/inválido")
     info = sk_unit.gh_json(
         ctx.canonical, "api", f"repos/{name}/pulls/{number}", "--hostname", host
     )
     base, head = info.get("base") or {}, info.get("head") or {}
     base_repo, head_repo = base.get("repo") or {}, head.get("repo") or {}
     if base_repo.get("node_id") != repository["id"] or base_repo.get("full_name", "").lower() != name.lower():
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "pr_repository_mismatch", "repositório base do PR diverge do origin registrado"
         )
     if head_repo.get("node_id") != repository["id"]:
-        raise sk_unit.Fail("pr_repository_mismatch", "head do PR pertence a outro repositório")
+        raise sk_unit_core.Fail("pr_repository_mismatch", "head do PR pertence a outro repositório")
     if info.get("number") != number or not info.get("node_id"):
-        raise sk_unit.Fail("pr_identity", "identidade estável do PR ausente/divergente")
+        raise sk_unit_core.Fail("pr_identity", "identidade estável do PR ausente/divergente")
     if base.get("ref") != "main":
-        raise sk_unit.Fail("pr_base_mismatch", "a base do PR deve ser main")
+        raise sk_unit_core.Fail("pr_base_mismatch", "a base do PR deve ser main")
     if expected_branch and head.get("ref") != ctx.branch:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "pr_branch_mismatch", "a branch head do PR difere da branch registrada"
         )
     identity = {"host": host, "repo": name, "repo_id": repository["id"], "head_repo_id": head_repo["node_id"],
                 "pr": number, "pr_id": info["node_id"], "branch": head["ref"],
                 "head_sha": head.get("sha"), "base_ref": "main", "base_sha": base.get("sha")}
     if not all(identity.values()):
-        raise sk_unit.Fail("pr_identity", "PR sem SHA de head/base ou identidade completa")
+        raise sk_unit_core.Fail("pr_identity", "PR sem SHA de head/base ou identidade completa")
     return info, identity
 
 
@@ -285,17 +277,17 @@ def _pr_identity_android(ctx, wt, args):
     repository = sk_unit.text(sk_unit.git(wt, "remote", "get-url", "origin"))
     prs = sk_unit.open_prs(wt, ctx.branch, repository)
     if len(prs) > 1:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "ambiguous_pr",
             "mais de um PR corresponde à branch/base; registre a identidade correta explicitamente",
         )
     registered = sk_state.pr_number(ctx.unit.get("pr"))
     if args.replace_closed:
         if not registered or not (args.reason or "").strip():
-            raise sk_unit.Fail("pr_replacement", "substituição exige PR Android registrado e --reason")
-        old_info, old_identity = android_pr(ctx)
+            raise sk_unit_core.Fail("pr_replacement", "substituição exige PR Android registrado e --reason")
+        old_info, old_identity = sk_unit.android_pr(ctx)
         if old_info.get("state") != "closed" or old_info.get("merged"):
-            raise sk_unit.Fail("pr_replacement", "só PR fechado sem merge pode ser substituído")
+            raise sk_unit_core.Fail("pr_replacement", "só PR fechado sem merge pode ser substituído")
 
         def replace(_run, unit):
             state = copy.deepcopy(unit.get("delivery") or sk_delivery.initial())
@@ -303,7 +295,7 @@ def _pr_identity_android(ctx, wt, args):
                 "reason": args.reason.strip(), "recorded_at": sk_state.now_local()})
             sk_delivery.invalidate(state, "PR fechado substituído explicitamente", "review_required")
             unit["delivery"], unit["pr"] = state, None
-            project_delivery(unit)
+            sk_unit.project_delivery(unit)
 
         # Registro atômico antes da criação; retry sem --replace-closed completa a operação.
         ctx.mutate(replace)
@@ -313,7 +305,7 @@ def _pr_identity_android(ctx, wt, args):
 
 def _pr_event_android(ctx, pr, event, repository=None, registered=None):
     if event in ("created", "adopted"):
-        delivery_update(ctx, lambda state: state.__setitem__("test_gate_required", True))
+        sk_unit.delivery_update(ctx, lambda state: state.__setitem__("test_gate_required", True))
 
 
 def _publish_after_android(ctx, head, pushed):
@@ -323,47 +315,47 @@ def _publish_after_android(ctx, head, pushed):
 
 
 def _observe_delivery(ctx):
-    if integration_pending(ctx.unit):
-        return _observe_integration(ctx)
+    if sk_unit.integration_pending(ctx.unit):
+        return sk_unit.observe_integration(ctx)
     ctx.need_worktree()
     try:
         if sk_unit.branch_of(ctx.wt) != ctx.branch:
-            raise sk_unit.Fail("branch", "branch atual da worktree difere da registrada")
+            raise sk_unit_core.Fail("branch", "branch atual da worktree difere da registrada")
         dirty = sk_unit.dirty_files(ctx.wt)
         if dirty:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "dirty",
                 "worktree suja; evidências do candidato não podem ser usadas",
                 files=dirty,
             )
         if sk_unit.git(ctx.wt, "fetch", "origin", "main").returncode != 0:
-            raise sk_unit.Usage("git fetch origin main falhou")
+            raise sk_unit_core.Usage("git fetch origin main falhou")
         local = sk_unit.rev(ctx.wt, "HEAD")
         remote = sk_unit.remote_head(ctx.wt, ctx.branch)
         if not remote:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "branch_missing", "branch remota ausente com entrega Android pendente"
             )
         if remote != local:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "branch_remote_mismatch",
                 "HEAD local e branch remota divergem; publique antes de revisar",
             )
-        info, identity = android_pr(ctx)
+        info, identity = sk_unit.android_pr(ctx)
         if info.get("state") != "open" or info.get("merged"):
-            raise sk_unit.Fail("pr_not_open", "PR não está aberto")
+            raise sk_unit_core.Fail("pr_not_open", "PR não está aberto")
         if identity["head_sha"] != local:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "pr_head_mismatch", "SHA do PR difere do HEAD local/remoto"
             )
         main = sk_unit.rev(ctx.wt, "origin/main")
         if identity["base_sha"] != main or not sk_unit.is_ancestor(ctx.wt, main, local):
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "main_not_synced",
                 "main avançou; rode sync-main, valide, publique e revise o novo candidato",
             )
-    except sk_unit.Fail as exc:
-        invalidate_delivery(
+    except sk_unit_core.Fail as exc:
+        sk_unit.invalidate_delivery(
             ctx,
             str(exc),
             "sync_required" if getattr(exc, "check", "") == "main_not_synced" else "editing",
@@ -374,24 +366,24 @@ def _observe_delivery(ctx):
     def synchronize(state):
         sk_delivery.synchronize(state, identity, sk_state.now_local(), needed)
 
-    delivery_update(ctx, synchronize)
+    sk_unit.delivery_update(ctx, synchronize)
     return info, identity
 
 
-def _android_merge_receipt(ctx):
-    info, identity = android_pr(ctx)
+def android_merge_receipt(ctx):
+    info, identity = sk_unit.android_pr(ctx)
     if not info.get("merged"):
-        raise sk_unit.Fail("pr_not_merged", "o PR ainda não foi mesclado")
+        raise sk_unit_core.Fail("pr_not_merged", "o PR ainda não foi mesclado")
     outer = ctx.unit.get("delivery") or sk_delivery.initial()
     expected = (outer.get("candidate") or {}).get("identity") or {}
     compared = {**identity, "base_sha": expected.get("base_sha")}
     if compared != expected:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "merge_identity", "PR/head do recibo difere do candidato aprovado"
         )
     commit = info.get("merge_commit_sha")
     if not commit:
-        raise sk_unit.Fail("merge_receipt", "PR mesclado sem SHA do merge")
+        raise sk_unit_core.Fail("merge_receipt", "PR mesclado sem SHA do merge")
     sk_unit.must(
         sk_unit.git(ctx.canonical, "fetch", "origin", "main"),
         "fetch do recibo de merge",
@@ -400,13 +392,13 @@ def _android_merge_receipt(ctx):
         sk_unit.git(ctx.canonical, "show", "-s", "--format=%P", commit)
     ).split()
     if len(parents) != 2 or parents[1] != expected.get("head_sha"):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "merge_receipt", "merge não tem exatamente o head aprovado como segundo pai"
         )
     if not sk_unit.is_ancestor(ctx.canonical, commit, "origin/main") or not sk_unit.is_ancestor(
         ctx.canonical, expected["base_sha"], parents[0]
     ):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "merge_receipt",
             "merge não está na main ou sua base reescreveu o histórico validado",
         )
@@ -415,26 +407,26 @@ def _android_merge_receipt(ctx):
     return compared, receipt
 
 
-def _observe_integration(ctx):
-    compared, receipt = _android_merge_receipt(ctx)
+def observe_integration(ctx):
+    compared, receipt = sk_unit.android_merge_receipt(ctx)
     outer = ctx.unit["delivery"]
     if receipt != outer["merge"].get("receipt"):
-        raise sk_unit.Fail("merge_receipt", "recibo da integração divergiu")
+        raise sk_unit_core.Fail("merge_receipt", "recibo da integração divergiu")
     integration = outer["integration"]
     wt, branch = integration.get("worktree"), integration.get("branch")
     if not wt or not Path(wt).is_dir() or not integration.get("validation"):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_prepare_required",
             "rode integration-prepare antes de validar a integração",
         )
     if integration.get("corrective"):
-        checked = _corrective_receipt(
+        checked = sk_unit.corrective_receipt(
             ctx,
             integration["corrective"]["identity"]["pr"],
             integration["merge_commit"],
         )
         if checked != integration["corrective"]:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "integration_receipt", "identidade/recibo do PR corretivo divergiu"
             )
     if not sk_unit.is_ancestor(
@@ -442,7 +434,7 @@ def _observe_integration(ctx):
     ) or not sk_unit.is_ancestor(
         ctx.canonical, integration["merge_commit"], "origin/main"
     ):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_receipt",
             "alvo integrado não descende do merge original na main",
         )
@@ -451,8 +443,8 @@ def _observe_integration(ctx):
         or sk_unit.rev(wt, "HEAD") != integration["merge_commit"]
         or sk_unit.dirty_files(wt)
     ):
-        invalidate_delivery(ctx, "worktree de integração divergiu do commit mesclado")
-        raise sk_unit.Fail(
+        sk_unit.invalidate_delivery(ctx, "worktree de integração divergiu do commit mesclado")
+        raise sk_unit_core.Fail(
             "integration_worktree",
             "restaure branch/HEAD/árvore da worktree de integração registrada",
         )
@@ -460,7 +452,7 @@ def _observe_integration(ctx):
                 "pr_head_branch": compared["branch"], "pr_head_sha": compared["head_sha"],
                 "head_sha": integration["merge_commit"], "base_sha": integration["base_sha"],
                 "integration_id": integration["id"], "corrective": integration.get("corrective")}
-    delivery_update(
+    sk_unit.delivery_update(
         ctx,
         lambda state: sk_delivery.synchronize(
             state, identity, sk_state.now_local(), outer["qa_required"]
@@ -469,10 +461,10 @@ def _observe_integration(ctx):
     return identity
 
 
-def _corrective_receipt(ctx, number, target):
-    info, identity = android_pr(ctx, number, expected_branch=False)
+def corrective_receipt(ctx, number, target):
+    info, identity = sk_unit.android_pr(ctx, number, expected_branch=False)
     if not info.get("merged") or info.get("merge_commit_sha") != target:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_correction",
             "PR corretivo deve estar mesclado na main exatamente em --sha",
         )
@@ -488,7 +480,7 @@ def _corrective_receipt(ctx, number, target):
         or parents[1] != identity["head_sha"]
         or not sk_unit.is_ancestor(ctx.canonical, target, "origin/main")
     ):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_correction",
             "merge corretivo não está na main ou não contém o head exato do PR",
         )
@@ -499,20 +491,20 @@ def _corrective_receipt(ctx, number, target):
 
 
 def _cmd_integration_supersede(ctx, args):
-    if not integration_pending(ctx.unit):
-        raise sk_unit.Fail(
+    if not sk_unit.integration_pending(ctx.unit):
+        raise sk_unit_core.Fail(
             "integration_not_pending",
             "não há integração Android pendente para reconciliar",
         )
     if not args.reason.strip():
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_reason", "registre o diagnóstico e o motivo da substituição"
         )
-    _, receipt = _android_merge_receipt(ctx)
+    _, receipt = sk_unit.android_merge_receipt(ctx)
     outer = ctx.unit["delivery"]
     current = outer["integration"]
     if receipt != outer["merge"]["receipt"]:
-        raise sk_unit.Fail("merge_receipt", "recibo original divergiu")
+        raise sk_unit_core.Fail("merge_receipt", "recibo original divergiu")
     if current["id"] != args.integration_id:
         if (
             current.get("supersedes") == args.integration_id
@@ -520,25 +512,25 @@ def _cmd_integration_supersede(ctx, args):
             and current["merge_commit"] == args.sha
             and current.get("reason") == args.reason.strip()
         ):
-            if _corrective_receipt(ctx, args.pr, args.sha) != current["corrective"]:
-                raise sk_unit.Fail("integration_receipt", "recibo corretivo divergiu")
+            if sk_unit.corrective_receipt(ctx, args.pr, args.sha) != current["corrective"]:
+                raise sk_unit_core.Fail("integration_receipt", "recibo corretivo divergiu")
             ctx.out(integration_id=current["id"], next_step="integration-prepare")
             return
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_stale", "ID não corresponde à integração pendente vigente"
         )
     validation = current.get("validation") or {}
     if any(r.get("status") == "running" for r in validation.get("reviews", [])):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "review_running", "conclua/cancele o revisor antes de substituir o alvo"
         )
-    correction = _corrective_receipt(ctx, args.pr, args.sha)
+    correction = sk_unit.corrective_receipt(ctx, args.pr, args.sha)
     if (
         args.pr == sk_state.pr_number(ctx.unit["pr"])
         or args.sha == current["merge_commit"]
         or not sk_unit.is_ancestor(ctx.canonical, current["merge_commit"], args.sha)
     ):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_correction",
             "correção exige outro PR e merge descendente do alvo vigente",
         )
@@ -553,7 +545,7 @@ def _cmd_integration_supersede(ctx, args):
             "previous_validation": copy.deepcopy(previous.get("validation"))}
         sk_delivery.touch(state)
 
-    delivery_update(ctx, replace, outer=True)
+    sk_unit.delivery_update(ctx, replace, outer=True)
     ctx.out(
         integration_id=ctx.unit["delivery"]["integration"]["id"],
         next_step="integration-prepare",
@@ -575,30 +567,30 @@ def _integration_branch_name(ctx, sha12):
 
 
 def _cmd_integration_prepare(ctx, args):
-    if not integration_pending(ctx.unit):
-        raise sk_unit.Fail(
+    if not sk_unit.integration_pending(ctx.unit):
+        raise sk_unit_core.Fail(
             "integration_not_pending", "não há integração Android concorrente pendente"
         )
-    _, receipt = _android_merge_receipt(ctx)
+    _, receipt = sk_unit.android_merge_receipt(ctx)
     current = ctx.unit["delivery"]["integration"]
     if receipt != ctx.unit["delivery"]["merge"].get("receipt"):
-        raise sk_unit.Fail("merge_receipt", "recibo divergiu")
+        raise sk_unit_core.Fail("merge_receipt", "recibo divergiu")
     target_sha = current["merge_commit"]
     if current.get("corrective"):
         if (
-            _corrective_receipt(
+            sk_unit.corrective_receipt(
                 ctx, current["corrective"]["identity"]["pr"], target_sha
             )
             != current["corrective"]
         ):
-            raise sk_unit.Fail("integration_receipt", "recibo corretivo divergiu")
+            raise sk_unit_core.Fail("integration_receipt", "recibo corretivo divergiu")
     if not current.get("worktree"):
         target = Path(ctx.base) / _integration_worktree_name(ctx, target_sha[:12])
         branch = _integration_branch_name(ctx, target_sha[:12])
         if target.exists() or sk_unit.rev(
             ctx.canonical, f"refs/heads/{branch}"
         ):
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "integration_preexisting",
                 "worktree/branch de integração preexistente não registrada",
             )
@@ -607,13 +599,13 @@ def _cmd_integration_prepare(ctx, args):
             state["integration"].update(worktree=str(target), branch=branch)
             sk_delivery.touch(state)
 
-        delivery_update(ctx, register, outer=True)
+        sk_unit.delivery_update(ctx, register, outer=True)
     current = ctx.unit["delivery"]["integration"]
     wt, branch = current["worktree"], current["branch"]
     if not Path(wt).exists():
         if sk_unit.rev(ctx.canonical, f"refs/heads/{branch}"):
             if sk_unit.rev(ctx.canonical, branch) != target_sha:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "integration_worktree", "branch de integração registrada divergiu"
                 )
             command = ["worktree", "add", wt, branch]
@@ -629,7 +621,7 @@ def _cmd_integration_prepare(ctx, args):
         or sk_unit.rev(wt, "HEAD") != target_sha
         or sk_unit.dirty_files(wt)
     ):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_worktree",
             "worktree registrada não corresponde ao merge efetivo/árvore limpa",
         )
@@ -643,39 +635,39 @@ def _cmd_integration_prepare(ctx, args):
             state["integration"]["validation"] = validation
             sk_delivery.touch(state)
 
-        delivery_update(ctx, initialize, outer=True)
-    identity = _observe_integration(ctx)
+        sk_unit.delivery_update(ctx, initialize, outer=True)
+    identity = sk_unit.observe_integration(ctx)
     ctx.out(worktree=wt, branch=branch, merge_commit=target_sha,
-            candidate=evidence_state(ctx.unit)["candidate"], next_step="integration-checks")
+            candidate=sk_unit.evidence_state(ctx.unit)["candidate"], next_step="integration-checks")
 
 
-def _checked_integration_checks(ctx):
-    if not integration_pending(ctx.unit):
+def checked_integration_checks(ctx):
+    if not sk_unit.integration_pending(ctx.unit):
         return
-    state = evidence_state(ctx.unit)
+    state = sk_unit.evidence_state(ctx.unit)
     proof = state.get("verification") or {}
     candidate = state["candidate"]
     if proof.get("candidate_id") != candidate["id"] or proof.get("passed") is not True:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_checks_pending",
             "rode integration-checks no commit efetivamente mesclado",
         )
     for command in proof.get("commands") or []:
         path = Path(command["log"])
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != command["digest"]:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "integration_checks_pending",
                 "log da validação de integração ausente/alterado",
             )
 
 
 def _cmd_integration_checks(ctx, args):
-    if not integration_pending(ctx.unit):
-        raise sk_unit.Fail(
+    if not sk_unit.integration_pending(ctx.unit):
+        raise sk_unit_core.Fail(
             "integration_not_pending",
             "não há integração Android concorrente pendente",
         )
-    _observe_integration(ctx)
+    sk_unit.observe_integration(ctx)
 
     # Reexecutar checks após review exige outra revisão das evidências vigentes.
     def reset(state):
@@ -684,15 +676,15 @@ def _cmd_integration_checks(ctx, args):
             sk_delivery.invalidate(state, "nova execução de checks de integração", "verifying")
         sk_delivery.touch(state)
 
-    delivery_update(ctx, reset)
-    _observe_integration(ctx)
-    candidate = copy.deepcopy(evidence_state(ctx.unit)["candidate"])
-    wt = evidence_worktree(ctx)
-    require_android_each_sha(ctx)
+    sk_unit.delivery_update(ctx, reset)
+    sk_unit.observe_integration(ctx)
+    candidate = copy.deepcopy(sk_unit.evidence_state(ctx.unit)["candidate"])
+    wt = sk_unit.evidence_worktree(ctx)
+    sk_unit.require_android_each_sha(ctx)
     android = ctx.config["delivery"]["android"]
     specs = android["integration"]
     if not specs:
-        raise sk_unit.Usage(
+        raise sk_unit_core.Usage(
             "delivery.android.integration vazio/ausente no .skipper.toml: declare os "
             "comandos de validação da integração"
         )
@@ -707,7 +699,7 @@ def _cmd_integration_checks(ctx, args):
             )
     missing = [spec for spec, argv in required if argv not in spec_argvs]
     if missing:
-        raise sk_unit.Usage(
+        raise sk_unit_core.Usage(
             "delivery.android.integration deve conter todos os comandos de "
             "delivery.android.each_sha e delivery.android.candidate; faltam: "
             + ", ".join(missing)
@@ -735,15 +727,15 @@ def _cmd_integration_checks(ctx, args):
                 state.setdefault("verification_attempts", []).append(copy.deepcopy(state["verification"]))
                 sk_delivery.touch(state)
 
-            delivery_update(ctx, failed)
-            raise sk_unit.Fail(
+            sk_unit.delivery_update(ctx, failed)
+            raise sk_unit_core.Fail(
                 "integration_checks_failed",
                 f"{spec} falhou; integração permanece pendente",
                 log=str(path),
             )
-    _observe_integration(ctx)
-    if evidence_state(ctx.unit)["candidate"] != candidate:
-        raise sk_unit.Fail("candidate_stale", "candidato mudou durante os checks")
+    sk_unit.observe_integration(ctx)
+    if sk_unit.evidence_state(ctx.unit)["candidate"] != candidate:
+        raise sk_unit_core.Fail("candidate_stale", "candidato mudou durante os checks")
 
     def record(state):
         state["verification"] = {"candidate_id": candidate["id"], "passed": True,
@@ -751,19 +743,19 @@ def _cmd_integration_checks(ctx, args):
         state.setdefault("verification_attempts", []).append(copy.deepcopy(state["verification"]))
         sk_delivery.touch(state)
 
-    delivery_update(ctx, record)
-    ctx.out(candidate=candidate, verification=evidence_state(ctx.unit)["verification"], next_step="review-final")
+    sk_unit.delivery_update(ctx, record)
+    ctx.out(candidate=candidate, verification=sk_unit.evidence_state(ctx.unit)["verification"], next_step="review-final")
 
 
-def _checked_test_gate(ctx):
+def checked_test_gate(ctx):
     """Log da prova do test-gate intacto (como as provas da revisão final e da integração)."""
-    state = evidence_state(ctx.unit)
-    if not state.get("test_gate_required"):
+    if not ctx.profile.candidate_gate_required(ctx.unit):
         return
+    state = sk_unit.evidence_state(ctx.unit)
     gate = state.get("test_gate") or {}
     path = Path(gate.get("log") or "")
     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != gate.get("digest"):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "test_gate_pending",
             "log da prova do test-gate ausente/alterado; rode test-gate de novo",
         )
@@ -771,22 +763,22 @@ def _checked_test_gate(ctx):
 
 def _cmd_test_gate(ctx, args):
     """D-065: gate do candidato no SHA atual, com prova vinculada ao candidato (runbook §5.3)."""
-    if integration_pending(ctx.unit):
-        raise sk_unit.Fail("integration_pending", "PR já mesclado; use integration-checks")
-    require_android_each_sha(ctx)
+    if sk_unit.integration_pending(ctx.unit):
+        raise sk_unit_core.Fail("integration_pending", "PR já mesclado; use integration-checks")
+    sk_unit.require_android_each_sha(ctx)
     android = ctx.config["delivery"]["android"]
     specs = android["candidate"]
     if not specs:
-        raise sk_unit.Usage(
+        raise sk_unit_core.Usage(
             "delivery.android.candidate vazio/ausente no .skipper.toml: declare o comando "
             "do candidato Android"
         )
     sk_unit.observe_delivery(ctx)
-    candidate = copy.deepcopy(sk_delivery.require_candidate(evidence_state(ctx.unit)))
+    candidate = copy.deepcopy(sk_delivery.require_candidate(sk_unit.evidence_state(ctx.unit)))
     wt = ctx.wt
     head = sk_unit.rev(wt, "HEAD")
     if head != candidate["identity"]["head_sha"]:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "candidate_stale", "HEAD da worktree difere do candidato; publique/registre antes"
         )
     attempt = sk_delivery.identifier()
@@ -807,8 +799,8 @@ def _cmd_test_gate(ctx, args):
     path.write_text("".join(chunks), encoding="utf-8")
     candidate_text = " + ".join(specs)
     sk_unit.observe_delivery(ctx)
-    if sk_unit.rev(wt, "HEAD") != head or evidence_state(ctx.unit)["candidate"] != candidate:
-        raise sk_unit.Fail(
+    if sk_unit.rev(wt, "HEAD") != head or sk_unit.evidence_state(ctx.unit)["candidate"] != candidate:
+        raise sk_unit_core.Fail(
             "candidate_stale",
             f"candidato mudou durante {candidate_text}; rode de novo no novo SHA",
             log=str(path),
@@ -816,11 +808,11 @@ def _cmd_test_gate(ctx, args):
     record = {"candidate_id": candidate["id"], "head_sha": head, "passed": exit_code == 0,
               "exit_code": exit_code, "log": str(path),
               "digest": hashlib.sha256(path.read_bytes()).hexdigest(), "verified_at": sk_state.now_local()}
-    delivery_update(ctx, lambda state: sk_delivery.record_test_gate(state, record))
+    sk_unit.delivery_update(ctx, lambda state: sk_delivery.record_test_gate(state, record))
     ctx.log(f"test-gate {head[:12]}: {'verde' if record['passed'] else 'vermelho'} ({path})")
     ctx.out(test_gate=record)
     if not record["passed"]:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "test_gate_failed",
             f"{candidate_text} falhou no SHA do candidato",
             log=str(path),
@@ -828,39 +820,39 @@ def _cmd_test_gate(ctx, args):
 
 
 def _cmd_integration_complete(ctx, args):
-    if not integration_pending(ctx.unit):
+    if not sk_unit.integration_pending(ctx.unit):
         if (ctx.unit.get("delivery") or {}).get("phase") == "merged":
             sk_unit.cmd_merge(ctx, args)
             return
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_not_pending",
             "não há integração Android concorrente pendente",
         )
-    _observe_integration(ctx)
-    _checked_integration_checks(ctx)
-    _cmd_checked_final_review(ctx)
-    delivery_update(
+    sk_unit.observe_integration(ctx)
+    sk_unit.checked_integration_checks(ctx)
+    sk_unit.checked_final_review(ctx)
+    sk_unit.delivery_update(
         ctx,
         lambda state: sk_delivery.complete_integration(
-            state, android_foundation(ctx.unit), sk_state.now_local()
+            state, ctx.profile.design_review_required(ctx.unit), sk_state.now_local()
         ),
         outer=True,
     )
     receipt = ctx.unit["delivery"]["merge"]["receipt"]
     record = {"number": sk_state.pr_number(ctx.unit["pr"]), "state": "MERGED", "merged_at": receipt["merged_at"]}
-    cleanup_merged_android(ctx)
-    sweep_merged_android_caches(ctx)
-    pending = cleanup_android(ctx)
+    sk_unit.cleanup_merged_android(ctx)
+    sk_unit.sweep_merged_android_caches(ctx)
+    pending = sk_unit.cleanup_android(ctx)
     sk_unit.finish_merged(ctx, record, pending)
 
 
-def _cmd_checked_final_review(ctx):
-    state = evidence_state(ctx.unit)
-    _checked_integration_checks(ctx)
+def checked_final_review(ctx):
+    state = sk_unit.evidence_state(ctx.unit)
+    sk_unit.checked_integration_checks(ctx)
     review = sk_delivery.active_review(state)
     path = Path(review.get("result_file") or "")
     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != review.get("proof_digest"):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "review_evidence_changed",
             "resultado da revisão final ausente/alterado; registre nova tentativa",
         )
@@ -870,22 +862,22 @@ def _cmd_checked_final_review(ctx):
 def _cmd_review_final(ctx, args):
     if args.triage:
         if not args.findings_file:
-            raise sk_unit.Usage("--triage exige --findings-file")
+            raise sk_unit_core.Usage("--triage exige --findings-file")
         try:
             findings = json.loads(Path(args.findings_file).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            raise sk_unit.Usage(f"triagem ilegível: {exc}")
+            raise sk_unit_core.Usage(f"triagem ilegível: {exc}")
         review = next(
-            (r for r in evidence_state(ctx.unit).get("reviews", []) if r["id"] == args.triage),
+            (r for r in sk_unit.evidence_state(ctx.unit).get("reviews", []) if r["id"] == args.triage),
             {},
         )
         proof = Path(review.get("result_file") or "")
         if not proof.is_file() or hashlib.sha256(proof.read_bytes()).hexdigest() != review.get("proof_digest"):
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "review_evidence_changed",
                 "triagem exige a prova original da revisão final",
             )
-        delivery_update(
+        sk_unit.delivery_update(
             ctx,
             lambda state: sk_delivery.triage_review(
                 state,
@@ -901,8 +893,8 @@ def _cmd_review_final(ctx, args):
         return
     if args.cancel:
         if not args.reason:
-            raise sk_unit.Usage("--cancel exige --reason")
-        delivery_update(
+            raise sk_unit_core.Usage("--cancel exige --reason")
+        sk_unit.delivery_update(
             ctx,
             lambda state: sk_delivery.cancel_review(
                 state, args.cancel, args.reason, sk_state.now_local()
@@ -911,12 +903,12 @@ def _cmd_review_final(ctx, args):
         ctx.out(delivery=ctx.unit["delivery"])
         return
     if args.start and ctx.state.get("status") != "running":
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "run_stopped",
             "run pausado; revisão final nativa exige retomada explicitamente autorizada",
         )
     sk_unit.observe_delivery(ctx)
-    _checked_integration_checks(ctx)
+    sk_unit.checked_integration_checks(ctx)
     if args.start:
         ticket = {}
 
@@ -931,11 +923,11 @@ def _cmd_review_final(ctx, args):
                 )
             )
 
-        delivery_update(ctx, begin)
-        ctx.out(review_id=ticket["id"], candidate=evidence_state(ctx.unit)["candidate"])
+        sk_unit.delivery_update(ctx, begin)
+        ctx.out(review_id=ticket["id"], candidate=sk_unit.evidence_state(ctx.unit)["candidate"])
         return
     if not args.result:
-        raise sk_unit.Usage(
+        raise sk_unit_core.Usage(
             "--finish exige --result com o resultado identificado da tentativa"
         )
     path = Path(args.result).expanduser()
@@ -943,11 +935,11 @@ def _cmd_review_final(ctx, args):
         raw = path.read_bytes()
         result = json.loads(raw)
     except (OSError, ValueError) as exc:
-        raise sk_unit.Usage(f"resultado ilegível: {exc}")
-    state = evidence_state(ctx.unit)
+        raise sk_unit_core.Usage(f"resultado ilegível: {exc}")
+    state = sk_unit.evidence_state(ctx.unit)
     ticket = result.get("delivery") or {}
     if ticket.get("review_id") != args.finish or ticket.get("candidate") != state["candidate"]:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "review_stale",
             "resultado não identifica a tentativa e o candidato exatos",
         )
@@ -969,7 +961,7 @@ def _cmd_review_final(ctx, args):
     dest = ctx.run_dir / "evidence" / f"final-{args.finish}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and dest.read_bytes() != raw:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "review_finished",
             "resultado imutável já existe para essa tentativa",
         )
@@ -982,39 +974,39 @@ def _cmd_review_final(ctx, args):
         "result_file": str(dest),
         "proof_digest": hashlib.sha256(raw).hexdigest(),
     }
-    delivery_update(
+    sk_unit.delivery_update(
         ctx,
         lambda state: sk_delivery.finish_review(
             state, args.finish, proof, sk_state.now_local()
         ),
     )
     ctx.out(
-        review=next(r for r in evidence_state(ctx.unit)["reviews"] if r["id"] == args.finish),
+        review=next(r for r in sk_unit.evidence_state(ctx.unit)["reviews"] if r["id"] == args.finish),
         delivery_phase=ctx.unit["delivery"]["phase"],
     )
 
 
-def _require_design_approval(ctx):
-    if not android_foundation(ctx.unit):
+def require_design_approval(ctx):
+    if not ctx.profile.design_review_required(ctx.unit):
         return
     sk_unit.observe_delivery(ctx)
-    _cmd_checked_final_review(ctx)
-    item = sk_delivery.current_request(evidence_state(ctx.unit), "design")
+    sk_unit.checked_final_review(ctx)
+    item = sk_delivery.current_request(sk_unit.evidence_state(ctx.unit), "design")
     if not item.get("approved"):
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "design_pending",
             "peça design-review --request e registre a resposta ao pedido exato",
         )
 
 
 def _cmd_design_review(ctx, args):
-    if not android_foundation(ctx.unit):
-        raise sk_unit.Fail(
+    if not ctx.profile.design_review_required(ctx.unit):
+        raise sk_unit_core.Fail(
             "not_foundation", "D-029 só se aplica a fundação Android"
         )
-    revision = evidence_state(ctx.unit).get("revision")
+    revision = sk_unit.evidence_state(ctx.unit).get("revision")
     sk_unit.observe_delivery(ctx)
-    _cmd_checked_final_review(ctx)
+    sk_unit.checked_final_review(ctx)
     if args.request:
         item, already = {}, []
 
@@ -1028,13 +1020,13 @@ def _cmd_design_review(ctx, args):
             item.update(request)
             already.append(repeated)
 
-        delivery_update(ctx, make_request)
+        sk_unit.delivery_update(ctx, make_request)
         ctx.log(
             f"D-029 pedido {item['id']}, candidato {item['candidate_id']}, review {item['review_id']}"
         )
         ctx.out(design_review=ctx.unit["design_review"], already=already[0])
     else:
-        delivery_update(
+        sk_unit.delivery_update(
             ctx,
             lambda state: sk_delivery.approve(
                 state,
@@ -1049,16 +1041,16 @@ def _cmd_design_review(ctx, args):
         ctx.out(design_review=ctx.unit["design_review"])
 
 
-def _merge_android(ctx, confirm_only=False):
+def merge_android(ctx, confirm_only=False):
     try:
-        info, identity = android_pr(ctx)
-    except sk_unit.Fail as exc:
-        if not integration_pending(ctx.unit):
-            invalidate_delivery(ctx, str(exc))
+        info, identity = sk_unit.android_pr(ctx)
+    except sk_unit_core.Fail as exc:
+        if not sk_unit.integration_pending(ctx.unit):
+            sk_unit.invalidate_delivery(ctx, str(exc))
         raise
     if info.get("merged"):
-        compared, receipt = _android_merge_receipt(ctx)
-        delivery_update(
+        compared, receipt = sk_unit.android_merge_receipt(ctx)
+        sk_unit.delivery_update(
             ctx,
             lambda state: sk_delivery.reconcile_receipt(
                 state, compared, receipt, sk_state.now_local()
@@ -1066,8 +1058,8 @@ def _merge_android(ctx, confirm_only=False):
             outer=True,
         )
         ctx.done.append("pr_ja_mesclado")
-        if integration_pending(ctx.unit):
-            raise sk_unit.Fail(
+        if sk_unit.integration_pending(ctx.unit):
+            raise sk_unit_core.Fail(
                 "integration_pending",
                 "merge realizado com base concorrente; valide a integração antes de concluir",
                 merge_commit=receipt["merge_commit"],
@@ -1075,29 +1067,29 @@ def _merge_android(ctx, confirm_only=False):
             )
         return {"number": identity["pr"], "state": "MERGED", "merged_at": info.get("merged_at")}
     if confirm_only:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_merged", "GitHub ainda não confirmou o merge; reconcilie antes de repetir"
         )
     sk_unit.observe_delivery(ctx)
-    _cmd_checked_final_review(ctx)
+    sk_unit.checked_final_review(ctx)
     state = ctx.unit["delivery"]
     if (ctx.unit.get("user_test") or {}).get("needed") and not state["qa_required"]:
-        raise sk_unit.Fail("qa_pending", "QA obrigatório ainda não foi registrado")
-    sk_delivery.eligibility(state, android_foundation(ctx.unit))
+        raise sk_unit_core.Fail("qa_pending", "QA obrigatório ainda não foi registrado")
+    sk_delivery.eligibility(state, ctx.profile.design_review_required(ctx.unit))
     identity = state["candidate"]["identity"]
     # Releitura imediatamente antes do merge sob a trava compartilhada do repositório; derivações/flags anteriores não autorizam outro candidato.
     expected_candidate = state["candidate"]["id"]
     sk_unit.observe_delivery(ctx)
     if ctx.unit["delivery"]["candidate"]["id"] != expected_candidate:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "candidate_stale", "candidato mudou antes do merge; nova revisão é obrigatória"
         )
-    _cmd_checked_final_review(ctx)
-    _checked_test_gate(ctx)
-    delivery_update(
+    sk_unit.checked_final_review(ctx)
+    sk_unit.checked_test_gate(ctx)
+    sk_unit.delivery_update(
         ctx,
         lambda state: sk_delivery.begin_merge(
-            state, android_foundation(ctx.unit), sk_state.now_local()
+            state, ctx.profile.design_review_required(ctx.unit), sk_state.now_local()
         ),
     )
     merge = sk_unit.run(
@@ -1115,12 +1107,12 @@ def _merge_android(ctx, confirm_only=False):
         ctx.canonical,
     )
     if merge.returncode != 0:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_mergeable",
             f"GitHub recusou o merge do candidato: {sk_unit.tail(merge)}",
         )
     # Reconcilia também o caso em que a resposta se perdeu após o merge remoto.
-    return _merge_android(ctx, confirm_only=True)
+    return sk_unit.merge_android(ctx, confirm_only=True)
 
 
 def cleanup_android(ctx) -> bool:
@@ -1192,15 +1184,15 @@ def gradle_cache_processes(cache: Path, deadline: float | None = None) -> list[i
         fields = line.strip().split(None, 2)
         if len(fields) < 3 or not fields[0].isdigit():
             continue
-        if fields[1].lower() in ("java", "java.exe") and _path_token_present(fields[2], target):
+        if fields[1].lower() in ("java", "java.exe") and sk_unit._path_token_present(fields[2], target):
             pids.append(int(fields[0]))
     return pids
 
 
 def _wait_gradle_cache_idle(ctx, cache: Path) -> bool:
     """Espera, com prazo, o cache Gradle ficar sem processo Java que o use (BUG-290)."""
-    wait_seconds = _const("GRADLE_STOP_WAIT_SECONDS")
-    poll_seconds = _const("GRADLE_STOP_POLL_SECONDS")
+    wait_seconds = sk_unit.GRADLE_STOP_WAIT_SECONDS
+    poll_seconds = sk_unit.GRADLE_STOP_POLL_SECONDS
     deadline = time.monotonic() + wait_seconds
     while True:
         if deadline - time.monotonic() <= 0:
@@ -1211,7 +1203,7 @@ def _wait_gradle_cache_idle(ctx, cache: Path) -> bool:
             return False
         try:
             pids = sk_unit.gradle_cache_processes(cache, deadline=deadline)
-        except (sk_unit.Usage, OSError) as exc:
+        except (sk_unit_core.Usage, OSError) as exc:
             ctx.warnings.append(
                 f"não conferiu processos Java com o cache Gradle {cache} ({exc}); "
                 "remoção segue sem espera"
@@ -1252,8 +1244,8 @@ def _human_size(size: float) -> str:
 
 def _remove_tree(ctx, target: Path, what: str) -> bool:
     """rmtree com 2–3 tentativas curtas; o daemon pode recriar arquivos entre a espera e a remoção."""
-    attempts = _const("CACHE_REMOVE_ATTEMPTS")
-    pause = _const("CACHE_REMOVE_PAUSE_SECONDS")
+    attempts = sk_unit.CACHE_REMOVE_ATTEMPTS
+    pause = sk_unit.CACHE_REMOVE_PAUSE_SECONDS
     error = None
     for attempt in range(attempts):
         try:
@@ -1265,10 +1257,10 @@ def _remove_tree(ctx, target: Path, what: str) -> bool:
                 return True
             if attempt + 1 < attempts:
                 time.sleep(pause)
-    residual = _tree_size(target) if target.exists() else 0
+    residual = sk_unit._tree_size(target) if target.exists() else 0
     ctx.warnings.append(
         f"não removeu {what} {target} após {attempts} tentativas ({error}); "
-        f"resíduo de {_human_size(residual)} mantido"
+        f"resíduo de {sk_unit._human_size(residual)} mantido"
     )
     return False
 
@@ -1286,7 +1278,7 @@ def _stop_gradle(ctx, wt: Path, cache: Path) -> bool:
             timeout=android["gradle_stop_timeout_s"],
             env={"GRADLE_USER_HOME": str(cache)},
         )
-    except (sk_unit.Usage, OSError) as exc:
+    except (sk_unit_core.Usage, OSError) as exc:
         ctx.warnings.append(f"./gradlew --stop falhou ({exc}); cache Gradle mantido: {cache}")
         return False
     if proc.returncode != 0:
@@ -1294,7 +1286,7 @@ def _stop_gradle(ctx, wt: Path, cache: Path) -> bool:
             f"./gradlew --stop falhou (exit {proc.returncode}); cache Gradle mantido: {cache}"
         )
         return False
-    _wait_gradle_cache_idle(ctx, cache)
+    sk_unit._wait_gradle_cache_idle(ctx, cache)
     return True
 
 
@@ -1353,7 +1345,7 @@ def android_cleanup_plan(
     if gradlew.exists() and not gradlew.is_file():
         return None, f"{rel.name} não é arquivo regular: {gradlew}"
     if builds:
-        build_targets, reason = android_build_targets(wt, android_dir)
+        build_targets, reason = sk_unit.android_build_targets(wt, android_dir)
         if reason:
             return None, reason
     else:
@@ -1373,7 +1365,7 @@ def cleanup_merged_android(ctx):
             ctx.warnings.append(f"limpeza pós-merge Android recusada: {reason}")
 
         base = Path(ctx.base).expanduser().resolve()
-        plan, reason = android_cleanup_plan(
+        plan, reason = sk_unit.android_cleanup_plan(
             wt_raw,
             base,
             getattr(ctx, "unit_id", None),
@@ -1384,14 +1376,14 @@ def cleanup_merged_android(ctx):
             refuse(reason)
             return
         wt, cache, build_targets = plan
-        if cache.is_dir() and _stop_gradle(ctx, wt, cache):
-            if _remove_tree(ctx, cache, "cache Gradle"):
+        if cache.is_dir() and sk_unit._stop_gradle(ctx, wt, cache):
+            if sk_unit._remove_tree(ctx, cache, "cache Gradle"):
                 ctx.done.append("cache_gradle_removido")
         removed_builds = False
         for target in build_targets:
             if not target.is_dir():
                 continue
-            if _remove_tree(ctx, target, "build"):
+            if sk_unit._remove_tree(ctx, target, "build"):
                 removed_builds = True
         if removed_builds:
             ctx.done.append("builds_removidos")
@@ -1401,7 +1393,7 @@ def cleanup_merged_android(ctx):
         )
 
 
-def _qa_awaiting(unit) -> bool:
+def qa_awaiting(unit) -> bool:
     test = unit.get("user_test") or {}
     return bool(test.get("needed")) and bool(test.get("awaiting"))
 
@@ -1419,7 +1411,7 @@ def sweep_integration_android_cache(ctx, unit: dict, base: Path, global_cache) -
     delivery = unit.get("delivery") or {}
     if delivery.get("phase") != "merged":
         return False
-    if _qa_awaiting(unit):
+    if sk_unit.qa_awaiting(unit):
         ctx.warnings.append(
             f"varredura de cache de integração pulou {unit_id}: QA do autor ainda pendente")
         return False
@@ -1441,7 +1433,7 @@ def sweep_integration_android_cache(ctx, unit: dict, base: Path, global_cache) -
             cache = sk_opencode_runner.expected_android_cache(wt_raw)
             if not cache.is_dir():
                 continue
-            plan, reason = android_cleanup_plan(
+            plan, reason = sk_unit.android_cleanup_plan(
                 wt_raw,
                 base,
                 None,
@@ -1456,9 +1448,9 @@ def sweep_integration_android_cache(ctx, unit: dict, base: Path, global_cache) -
             ctx.warnings.append(f"varredura de cache de integração recusada para {unit_id}: {reason}")
             continue
         wt, cache, _builds = plan
-        if not _stop_gradle(ctx, wt, cache):
+        if not sk_unit._stop_gradle(ctx, wt, cache):
             continue
-        if _remove_tree(ctx, cache, f"cache Gradle de integração de {unit_id}"):
+        if sk_unit._remove_tree(ctx, cache, f"cache Gradle de integração de {unit_id}"):
             removed_any = True
     return removed_any
 
@@ -1487,7 +1479,7 @@ def sweep_merged_android_caches(ctx):
                     has_cache = False
                 if has_cache:
                     try:
-                        plan, reason = android_cleanup_plan(
+                        plan, reason = sk_unit.android_cleanup_plan(
                             wt_raw,
                             base,
                             unit_id,
@@ -1501,60 +1493,60 @@ def sweep_merged_android_caches(ctx):
                             f"varredura de cache Android recusada para {unit_id}: {reason}")
                     elif plan is not None:
                         wt, cache, _builds = plan
-                        if _qa_awaiting(unit):
+                        if sk_unit.qa_awaiting(unit):
                             ctx.warnings.append(
                                 f"varredura de cache Android pulou {unit_id}: QA do autor ainda pendente")
-                        elif _stop_gradle(ctx, wt, cache) and _remove_tree(
+                        elif sk_unit._stop_gradle(ctx, wt, cache) and sk_unit._remove_tree(
                                 ctx, cache, f"cache Gradle remanescente de {unit_id}"):
                             removed.append(unit_id)
-            if sweep_integration_android_cache(ctx, unit, base, global_cache):
+            if sk_unit.sweep_integration_android_cache(ctx, unit, base, global_cache):
                 if unit_id not in removed:
                     removed.append(unit_id)
-    except (OSError, RuntimeError, sk_unit.Usage) as exc:
+    except (OSError, RuntimeError, sk_unit_core.Usage) as exc:
         ctx.warnings.append(f"varredura de caches Android falhou ({exc}); unidades seguem")
         return
     if removed:
         ctx.done.append("caches_gradle_remanescentes_removidos")
 
 
-def _cmd_qa_prepare_android(ctx, args):
+def cmd_qa_prepare_android(ctx, args):
     sk_unit.observe_delivery(ctx)
-    _cmd_checked_final_review(ctx)
-    checklist = (ctx.unit.get("user_test") or {}).get("checklist") or android_qa_checklist(ctx.config)
+    sk_unit.checked_final_review(ctx)
+    checklist = (ctx.unit.get("user_test") or {}).get("checklist") or sk_unit.android_qa_checklist(ctx.config)
     if args.checklist_file:
         try:
             checklist = json.loads(Path(args.checklist_file).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            raise sk_unit.Usage(f"checklist ilegível: {exc}")
+            raise sk_unit_core.Usage(f"checklist ilegível: {exc}")
     if not isinstance(checklist, list) or not checklist or any(not isinstance(i, dict) or not i.get("item") for i in checklist):
-        raise sk_unit.Usage("checklist deve ser uma lista não vazia de objetos com item/how")
+        raise sk_unit_core.Usage("checklist deve ser uma lista não vazia de objetos com item/how")
     output = {}
 
     def prepare(state):
         item, already = sk_delivery.request(state, "qa", sk_state.now_local(), checklist=checklist)
         output.update(request_id=item["id"], already=already, checklist=item["checklist"])
 
-    delivery_update(ctx, prepare)
-    ctx.out(android=True, queued=False, worktree=evidence_worktree(ctx), branch=evidence_state(ctx.unit)["candidate"]["identity"]["branch"],
-            pr=sk_state.pr_number(ctx.unit.get("pr")), head=sk_unit.rev(evidence_worktree(ctx), "HEAD"), **output)
+    sk_unit.delivery_update(ctx, prepare)
+    ctx.out(android=True, queued=False, worktree=sk_unit.evidence_worktree(ctx), branch=sk_unit.evidence_state(ctx.unit)["candidate"]["identity"]["branch"],
+            pr=sk_state.pr_number(ctx.unit.get("pr")), head=sk_unit.rev(sk_unit.evidence_worktree(ctx), "HEAD"), **output)
 
 
-def _cmd_qa_green_android(ctx, args):
-    revision = evidence_state(ctx.unit).get("revision")
+def cmd_qa_green_android(ctx, args):
+    revision = sk_unit.evidence_state(ctx.unit).get("revision")
     sk_unit.observe_delivery(ctx)
-    _cmd_checked_final_review(ctx)
-    if android_foundation(ctx.unit):
-        item = sk_delivery.current_request(evidence_state(ctx.unit), "design")
+    sk_unit.checked_final_review(ctx)
+    if ctx.profile.design_review_required(ctx.unit):
+        item = sk_delivery.current_request(sk_unit.evidence_state(ctx.unit), "design")
         if not item.get("approved"):
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "design_pending",
                 "D-029 pendente; verde de QA não substitui aprovação de desenho",
             )
-    delivery_update(ctx, lambda state: sk_delivery.approve(state, "qa", args.request_id,
+    sk_unit.delivery_update(ctx, lambda state: sk_delivery.approve(state, "qa", args.request_id,
                     args.approve or "", revision, sk_state.now_local()))
     ctx.log(f"QA resposta ao pedido {args.request_id}: {args.approve}")
-    ctx.out(android=True, worktree=evidence_worktree(ctx), head=sk_unit.rev(evidence_worktree(ctx), "HEAD"),
-            delivery_phase=ctx.unit["delivery"]["phase"], next_step="integration-complete" if integration_pending(ctx.unit) else "merge")
+    ctx.out(android=True, worktree=sk_unit.evidence_worktree(ctx), head=sk_unit.rev(sk_unit.evidence_worktree(ctx), "HEAD"),
+            delivery_phase=ctx.unit["delivery"]["phase"], next_step="integration-complete" if sk_unit.integration_pending(ctx.unit) else "merge")
 
 
 class AndroidCandidateProfile(DeliveryProfile):
@@ -1593,7 +1585,7 @@ class AndroidCandidateProfile(DeliveryProfile):
 
     def on_base_advanced(self, ctx, reason, phase="sync_required") -> dict:
         result, _ = capture_result(
-            ctx, invalidate_delivery, ctx, reason, phase
+            ctx, sk_unit.invalidate_delivery, ctx, reason, phase
         )
         return result
 
@@ -1603,7 +1595,7 @@ class AndroidCandidateProfile(DeliveryProfile):
         gate_text = "`, `".join(gate_commands) if gate_commands else (
             "comandos de delivery.android no .skipper.toml"
         )
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "android_evidence",
             f"unidade android: a evidência do gate é a saída de `{gate_text}` no RUN_LOG.md; "
             "`evidence` copia só o run.json da suíte iOS",
@@ -1614,7 +1606,7 @@ class AndroidCandidateProfile(DeliveryProfile):
         return result
 
     def design_review_required(self, unit) -> bool:
-        return android_foundation(unit)
+        return sk_unit.android_foundation(unit)
 
     def design_review(self, ctx, args) -> dict:
         result, _ = capture_result(ctx, _cmd_design_review, ctx, args)
@@ -1629,10 +1621,10 @@ class AndroidCandidateProfile(DeliveryProfile):
         return result
 
     def candidate_gate_required(self, unit) -> bool:
-        return bool(evidence_state(unit).get("test_gate_required"))
+        return bool(sk_unit.evidence_state(unit).get("test_gate_required"))
 
     def review_worktree(self, ctx):
-        return evidence_worktree(ctx)
+        return sk_unit.evidence_worktree(ctx)
 
     def integration_checks(self, ctx, args) -> dict:
         result, _ = capture_result(ctx, _cmd_integration_checks, ctx, args)
@@ -1646,40 +1638,40 @@ class AndroidCandidateProfile(DeliveryProfile):
         }
         handler = handlers.get(action)
         if handler is None:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "integration_action", f"ação de integração desconhecida: {action}"
             )
         result, _ = capture_result(ctx, handler, ctx, args)
         return result
 
     def integration_pending(self, unit) -> bool:
-        return integration_pending(unit)
+        return sk_unit.integration_pending(unit)
 
     def qa_prepare(self, ctx, args) -> dict:
-        result, _ = capture_result(ctx, _cmd_qa_prepare_android, ctx, args)
+        result, _ = capture_result(ctx, sk_unit.cmd_qa_prepare_android, ctx, args)
         return result
 
     def qa_green(self, ctx, args) -> dict:
-        result, _ = capture_result(ctx, _cmd_qa_green_android, ctx, args)
+        result, _ = capture_result(ctx, sk_unit.cmd_qa_green_android, ctx, args)
         return result
 
     def merge(self, ctx) -> dict:
-        result, value = capture_result(ctx, _merge_android, ctx)
+        result, value = capture_result(ctx, sk_unit.merge_android, ctx)
         if value is not None:
             result["data"].setdefault("pr", value)
         return result
 
     def reconcile(self, ctx) -> dict:
-        result, value = capture_result(ctx, _merge_android, ctx)
+        result, value = capture_result(ctx, sk_unit.merge_android, ctx)
         if value is not None:
             result["data"].setdefault("pr", value)
         return result
 
     def post_merge_cleanup(self, ctx, pr, switch_canonical=False) -> dict:
         def cleanup_all():
-            cleanup_merged_android(ctx)
-            sweep_merged_android_caches(ctx)
-            return cleanup_android(ctx)
+            sk_unit.cleanup_merged_android(ctx)
+            sk_unit.sweep_merged_android_caches(ctx)
+            return sk_unit.cleanup_android(ctx)
 
         result, pending = capture_result(ctx, cleanup_all)
         result["data"]["pending"] = bool(pending)
@@ -1687,7 +1679,7 @@ class AndroidCandidateProfile(DeliveryProfile):
 
     def project_status(self, ctx, unit, event="project", pr=None) -> dict:
         if event == "project":
-            project_delivery(unit)
+            sk_unit.project_delivery(unit)
             return make_result()
         if event == "already":
             return make_result(

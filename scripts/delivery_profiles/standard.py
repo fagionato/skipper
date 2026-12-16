@@ -11,6 +11,7 @@ from pathlib import Path
 
 import sk_state
 import sk_unit
+import sk_unit_core
 from .base import DeliveryProfile, capture_result, make_result, validate_brief_budget
 
 
@@ -29,7 +30,7 @@ def _expected_head(ctx):
         return sk_unit.rev(ctx.canonical, "HEAD")
     try:
         return sk_unit.remote_head(ctx.canonical, ctx.branch)
-    except sk_unit.Usage:
+    except sk_unit_core.Usage:
         return None
 
 
@@ -55,10 +56,16 @@ def _pending_timeout_min(ctx):
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 60
 
 
-def _check_pending_timeout(ctx, pending, number, head):
-    if not pending:
-        return
-    if pending.get("pr") != number or pending.get("head") != head:
+def _pending_for(unit, number):
+    pending = (unit or {}).get("pending_ci")
+    if isinstance(pending, dict) and pending.get("pr") == number:
+        return pending
+    return None
+
+
+def _check_pending_timeout(ctx, pending, number):
+    """Avalia o timeout do ciclo pendente antes de qualquer mismatch de head."""
+    if not isinstance(pending, dict) or pending.get("pr") != number:
         return
     since = _parse_since(pending.get("since"))
     if since is None:
@@ -70,18 +77,45 @@ def _check_pending_timeout(ctx, pending, number, head):
         return
     evidence = {
         "pr": number,
-        "head": head,
+        "head": pending.get("head"),
         "since": pending.get("since"),
         "timeout_min": timeout_min,
         "age_seconds": int(age),
     }
-    raise sk_unit.Fail(
+    raise sk_unit_core.Fail(
         "ci_timeout",
         f"PR #{number} pendente há mais de {timeout_min} min aguardando CI/merge",
         step=ctx.step,
-        pending_ci={"pr": number, "head": head, "since": pending.get("since")},
+        pending_ci={
+            "pr": number,
+            "head": pending.get("head"),
+            "since": pending.get("since"),
+        },
         evidence=evidence,
     )
+
+
+def _open_head(ctx, info, number, pending_for) -> str:
+    """Head efetivo do PR aberto; divergência do `pending_ci` inicia novo ciclo."""
+    actual = info.get("headRefOid")
+    pending_head = pending_for.get("head") if isinstance(pending_for, dict) else None
+    if pending_head and actual and pending_head != actual:
+        return actual
+    expected_branch = _expected_head(ctx)
+    if expected_branch and actual and expected_branch != actual:
+        raise sk_unit_core.Fail(
+            "pr_head_mismatch",
+            f"PR #{number} está no head {actual[:12]}, esperado {expected_branch[:12]}",
+            pr=number,
+        )
+    head = actual or expected_branch
+    if not head:
+        raise sk_unit_core.Fail(
+            "pr_head_unknown",
+            f"PR #{number} sem SHA de head para conferir",
+            pr=number,
+        )
+    return head
 
 
 def _remember_pending(ctx, number, head):
@@ -149,19 +183,19 @@ class StandardProfile(DeliveryProfile):
         for spec in bootstrap:
             try:
                 argv = sk_unit.command_argv(spec, "verify.bootstrap")
-            except sk_unit.Usage:
+            except sk_unit_core.Usage:
                 raise
             gen = sk_unit.run(
                 argv, wt, timeout=verify["bootstrap_timeout_s"]
             )
             if gen.returncode != 0:
-                raise sk_unit.Fail("gen", f"{spec} falhou:\n{sk_unit.tail(gen)}")
+                raise sk_unit_core.Fail("gen", f"{spec} falhou:\n{sk_unit.tail(gen)}")
         return make_result(done=["gen"])
 
     # ---- PR ----
     def pr_identity(self, ctx, wt, args) -> dict:
         if args.replace_closed:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "pr_replacement",
                 "substituição exige PR registrado e --reason",
             )
@@ -178,7 +212,7 @@ class StandardProfile(DeliveryProfile):
             key=lambda p: p.stat().st_mtime,
         )
         if not runs:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "no_suite_evidence",
                 f"nenhum build/validation/test-*/run.json em {ctx.wt}",
             )
@@ -212,19 +246,19 @@ class StandardProfile(DeliveryProfile):
             ctx.need_worktree()
             wt = ctx.wt
             if sk_unit.branch_of(wt) != branch:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "branch",
                     f"branch da worktree {sk_unit.branch_of(wt)!r} difere da registrada {branch!r}",
                 )
             dirty = sk_unit.dirty_files(wt)
             if dirty:
-                raise sk_unit.Fail("dirty", "worktree suja", files=dirty)
+                raise sk_unit_core.Fail("dirty", "worktree suja", files=dirty)
             ctx.done.append("clean")
             if sk_unit.git(wt, "fetch", "origin", "main").returncode != 0:
-                raise sk_unit.Usage("git fetch origin main falhou")
+                raise sk_unit_core.Usage("git fetch origin main falhou")
             head_wt = sk_unit.need_published(ctx, wt)
             if not sk_unit.is_ancestor(wt, "origin/main", "HEAD"):
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "main_not_synced",
                     "origin/main não é ancestral de HEAD; rode sync-main e publish",
                 )
@@ -248,7 +282,7 @@ class StandardProfile(DeliveryProfile):
                     ctx.done.append("enfileirada")
                     ctx.out(queued=True, behind=other["id"])
                     return
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "canonical_busy",
                     f"checkout principal em {cur or 'HEAD solto'}"
                     f"{' com alterações' if dirty_can else ''}; libere-o (não forço nada)",
@@ -258,26 +292,26 @@ class StandardProfile(DeliveryProfile):
             ctx.done.append("canonical_livre")
             rm = sk_unit.git(can, "worktree", "remove", wt)
             if rm.returncode != 0:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "worktree_remove",
                     f"git worktree remove recusou (sem --force):\n{sk_unit.tail(rm)}",
                 )
             ctx.done.append("worktree_removida")
             sw = sk_unit.git(can, "switch", branch)
             if sw.returncode != 0:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "switch", f"git switch {branch} falhou:\n{sk_unit.tail(sw)}"
                 )
             ctx.done.append("switch")
         head_can = sk_unit.text(sk_unit.git(can, "rev-parse", "HEAD"))
         if head_can != head_wt:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "head_mismatch",
                 f"HEAD do principal {head_can[:12]} difere do registrado {head_wt[:12]}",
             )
         dirty = sk_unit.dirty_files(can)
         if dirty:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "dirty_canonical", "checkout principal sujo após o switch", files=dirty
             )
         ctx.done.append("head_conferido")
@@ -292,7 +326,7 @@ class StandardProfile(DeliveryProfile):
                     argv, can, timeout=verify["qa_build_timeout_s"]
                 )
                 if proc.returncode != 0:
-                    raise sk_unit.Fail(
+                    raise sk_unit_core.Fail(
                         "build",
                         f"{spec} falhou no principal:\n{sk_unit.tail(proc)}",
                         target=spec,
@@ -310,7 +344,7 @@ class StandardProfile(DeliveryProfile):
         def run_qa_green():
             ctx.need_open()
             if bool(args.message) == bool(args.message_file):
-                raise sk_unit.Usage("informe --message ou --message-file (um só)")
+                raise sk_unit_core.Usage("informe --message ou --message-file (um só)")
             message = args.message or Path(args.message_file).expanduser().read_text(
                 encoding="utf-8"
             )
@@ -321,7 +355,7 @@ class StandardProfile(DeliveryProfile):
                     sk_unit.git(can, "ls-files", "--others", "--exclude-standard")
                 )
                 if unstaged or untracked:
-                    raise sk_unit.Fail(
+                    raise sk_unit_core.Fail(
                         "unexpected_changes",
                         "há mudanças não staged ou arquivos não rastreados no principal",
                         unstaged=unstaged,
@@ -343,7 +377,7 @@ class StandardProfile(DeliveryProfile):
                     finally:
                         os.unlink(tmp)
                     if commit.returncode != 0:
-                        raise sk_unit.Fail(
+                        raise sk_unit_core.Fail(
                             "commit", f"git commit falhou:\n{sk_unit.tail(commit)}"
                         )
                     head = sk_unit.text(sk_unit.git(can, "rev-parse", "HEAD"))
@@ -352,7 +386,7 @@ class StandardProfile(DeliveryProfile):
                     head != ctx.unit.get("qa_green_head")
                     and sk_unit.remote_head(can, branch) == head
                 ):
-                    raise sk_unit.Fail(
+                    raise sk_unit_core.Fail(
                         "nothing_staged",
                         "nada staged para commitar (nem commit pendente de push)",
                     )
@@ -361,7 +395,7 @@ class StandardProfile(DeliveryProfile):
                         can, "push", "origin", f"HEAD:refs/heads/{branch}"
                     )
                     if push.returncode != 0:
-                        raise sk_unit.Fail(
+                        raise sk_unit_core.Fail(
                             "push", f"git push falhou:\n{sk_unit.tail(push)}"
                         )
                     ctx.done.append("push")
@@ -372,7 +406,7 @@ class StandardProfile(DeliveryProfile):
             else:
                 pr_info = sk_state.pr_number(ctx.unit.get("pr"))
                 if pr_info is None or ctx.unit.get("qa_green_head") is None:
-                    raise sk_unit.Fail(
+                    raise sk_unit_core.Fail(
                         "not_on_branch",
                         f"checkout principal em {sk_unit.branch_of(can) or 'HEAD solto'}, "
                         f"não em {branch}",
@@ -413,30 +447,25 @@ class StandardProfile(DeliveryProfile):
 
     # ---- merge ----
     def merge(self, ctx) -> dict:
-        return self._merge(ctx)
-
-    def _merge(self, ctx) -> dict:
         delivery = ctx.config.get("delivery") or {}
         merge_mode = delivery.get("merge", "gh")
         ci_mode = delivery.get("ci", "watch")
         auto_merge = delivery.get("auto_merge", True)
         number = sk_state.pr_number(ctx.unit.get("pr"))
         if number is None:
-            raise sk_unit.Fail("no_pr", f"{ctx.unit_id} sem PR registrado no estado")
+            raise sk_unit_core.Fail("no_pr", f"{ctx.unit_id} sem PR registrado no estado")
         cwd = ctx.canonical
         info = _gh_view(cwd, number)
-        pending = ctx.unit.get("pending_ci")
+        pending_for = _pending_for(ctx.unit, number)
         if info.get("state") == "CLOSED":
-            raise sk_unit.Fail("pr_closed", f"PR #{number} fechado sem merge")
+            _clear_pending(ctx)
+            raise sk_unit_core.Fail("pr_closed", f"PR #{number} fechado sem merge")
+        _check_pending_timeout(ctx, pending_for, number)
         if info.get("state") == "MERGED":
-            expected = (
-                pending.get("head")
-                if isinstance(pending, dict) and pending.get("pr") == number
-                else (_expected_head(ctx) or info.get("headRefOid"))
-            )
+            expected = _expected_head(ctx) or info.get("headRefOid")
             actual = info.get("headRefOid")
             if expected and actual and actual != expected:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "pr_head_mismatch",
                     f"PR #{number} está no head {actual[:12]}, esperado {expected[:12]}",
                     pr=number,
@@ -446,58 +475,44 @@ class StandardProfile(DeliveryProfile):
                 ["pr_ja_mesclado"], number, info.get("mergedAt")
             )
         if info.get("headRefName") != ctx.branch:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "pr_branch_mismatch",
                 f"PR #{number} aponta para {info.get('headRefName')!r}, não {ctx.branch!r}",
                 pr=number,
             )
         if info.get("baseRefName") != "main":
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "pr_base_mismatch",
                 f"PR #{number} tem base {info.get('baseRefName')!r}, esperado 'main'",
                 pr=number,
             )
         if info.get("mergeable") == "CONFLICTING":
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "not_mergeable", f"PR #{number} com conflito com a main", pr=number
             )
-        if not auto_merge and not getattr(ctx, "author_green", False):
-            raise sk_unit.Fail(
+        actual = info.get("headRefOid")
+        matching = bool(
+            pending_for and actual and pending_for.get("head") == actual
+        )
+        if not auto_merge and not getattr(ctx, "author_green", False) and not matching:
+            raise sk_unit_core.Fail(
                 "auto_merge_disabled",
                 "delivery.auto_merge=false: aguarde a QA ou o verde do autor",
             )
+        head = _open_head(ctx, info, number, pending_for)
+        matching = bool(
+            pending_for and pending_for.get("head") == head
+        )
         if merge_mode == "label":
-            expected = pending.get("head") if isinstance(pending, dict) and pending.get("pr") == number else _expected_head(ctx)
-            if not expected:
-                expected = info.get("headRefOid")
-            actual = info.get("headRefOid")
-            if not expected or not actual:
-                raise sk_unit.Fail(
-                    "pr_head_unknown",
-                    f"PR #{number} sem SHA de head para conferir",
-                    pr=number,
-                )
-            if actual != expected:
-                raise sk_unit.Fail(
-                    "pr_head_mismatch",
-                    f"PR #{number} está no head {actual[:12]}, esperado {expected[:12]}",
-                    pr=number,
-                )
-            _check_pending_timeout(ctx, pending, number, expected)
             label = delivery.get("merge_label") or "verde"
             done = []
-            already_pending = (
-                isinstance(pending, dict)
-                and pending.get("pr") == number
-                and pending.get("head") == expected
-            )
-            if not already_pending:
+            if not matching:
                 edit = sk_unit.run(
                     ["gh", "pr", "edit", str(number), "--add-label", label],
                     cwd,
                 )
                 if edit.returncode != 0:
-                    raise sk_unit.Fail(
+                    raise sk_unit_core.Fail(
                         "merge_label",
                         f"gh pr edit --add-label {label} falhou:\n{sk_unit.tail(edit)}",
                         pr=number,
@@ -505,36 +520,22 @@ class StandardProfile(DeliveryProfile):
                 done.append("merge_label_aplicado")
             info_after = _gh_view(cwd, number)
             if info_after.get("state") == "CLOSED":
-                raise sk_unit.Fail("pr_closed", f"PR #{number} fechado sem merge")
+                _clear_pending(ctx)
+                raise sk_unit_core.Fail("pr_closed", f"PR #{number} fechado sem merge")
             if info_after.get("state") == "MERGED":
                 actual_after = info_after.get("headRefOid")
-                if actual_after and actual_after != expected:
-                    raise sk_unit.Fail(
+                if actual_after and actual_after != head:
+                    raise sk_unit_core.Fail(
                         "pr_head_mismatch",
-                        f"PR #{number} está no head {actual_after[:12]}, esperado {expected[:12]}",
+                        f"PR #{number} está no head {actual_after[:12]}, esperado {head[:12]}",
                         pr=number,
                     )
                 _clear_pending(ctx)
                 done.append("pr_merge")
                 return _merged_result(done, number, info_after.get("mergedAt"))
-            pending = _remember_pending(ctx, number, expected)
-            return _pending_result(done, number, expected, pending)
+            pending = _remember_pending(ctx, number, head)
+            return _pending_result(done, number, head, pending)
 
-        expected = info.get("headRefOid")
-        actual = info.get("headRefOid")
-        if not expected or not actual:
-            raise sk_unit.Fail(
-                "pr_head_unknown",
-                f"PR #{number} sem SHA de head para conferir",
-                pr=number,
-            )
-        if actual != expected:
-            raise sk_unit.Fail(
-                "pr_head_mismatch",
-                f"PR #{number} está no head {actual[:12]}, esperado {expected[:12]}",
-                pr=number,
-            )
-        _check_pending_timeout(ctx, pending, number, expected)
         merge = sk_unit.run(
             [
                 "gh",
@@ -543,17 +544,17 @@ class StandardProfile(DeliveryProfile):
                 str(number),
                 "--merge",
                 "--match-head-commit",
-                expected,
+                head,
             ],
             cwd,
         )
         if merge.returncode != 0:
             if ci_mode == "reconcile":
-                pending = _remember_pending(ctx, number, expected)
-                return _pending_result([], number, expected, pending)
-            raise sk_unit.Fail(
+                pending = _remember_pending(ctx, number, head)
+                return _pending_result([], number, head, pending)
+            raise sk_unit_core.Fail(
                 "not_mergeable",
-                f"gh pr merge #{number} recusado (head aprovado {expected[:12]}):\n"
+                f"gh pr merge #{number} recusado (head aprovado {head[:12]}):\n"
                 f"{sk_unit.tail(merge)}",
                 pr=number,
             )
@@ -562,9 +563,9 @@ class StandardProfile(DeliveryProfile):
         )
         if info.get("state") != "MERGED":
             if ci_mode == "reconcile":
-                pending = _remember_pending(ctx, number, expected)
-                return _pending_result([], number, expected, pending)
-            raise sk_unit.Fail(
+                pending = _remember_pending(ctx, number, head)
+                return _pending_result([], number, head, pending)
+            raise sk_unit_core.Fail(
                 "not_merged",
                 f"PR #{number} continua {info.get('state')} após gh pr merge",
                 pr=number,
@@ -576,23 +577,22 @@ class StandardProfile(DeliveryProfile):
         delivery = ctx.config.get("delivery") or {}
         merge_mode = delivery.get("merge", "gh")
         ci_mode = delivery.get("ci", "reconcile")
+        auto_merge = delivery.get("auto_merge", True)
         number = sk_state.pr_number(ctx.unit.get("pr"))
         if number is None:
-            raise sk_unit.Fail("no_pr", f"{ctx.unit_id} sem PR registrado no estado")
+            raise sk_unit_core.Fail("no_pr", f"{ctx.unit_id} sem PR registrado no estado")
         cwd = ctx.canonical
         info = _gh_view(cwd, number)
-        pending = ctx.unit.get("pending_ci")
+        pending = _pending_for(ctx.unit, number)
         if info.get("state") == "CLOSED":
-            raise sk_unit.Fail("pr_closed", f"PR #{number} fechado sem merge")
+            _clear_pending(ctx)
+            raise sk_unit_core.Fail("pr_closed", f"PR #{number} fechado sem merge")
+        _check_pending_timeout(ctx, pending, number)
         if info.get("state") == "MERGED":
-            expected = (
-                pending.get("head")
-                if isinstance(pending, dict) and pending.get("pr") == number
-                else (_expected_head(ctx) or info.get("headRefOid"))
-            )
+            expected = _expected_head(ctx) or info.get("headRefOid")
             actual = info.get("headRefOid")
             if expected and actual and actual != expected:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "pr_head_mismatch",
                     f"PR #{number} está no head {actual[:12]}, esperado {expected[:12]}",
                     pr=number,
@@ -602,35 +602,28 @@ class StandardProfile(DeliveryProfile):
                 ["pr_ja_mesclado"], number, info.get("mergedAt")
             )
         if info.get("headRefName") != ctx.branch:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "pr_branch_mismatch",
                 f"PR #{number} aponta para {info.get('headRefName')!r}, não {ctx.branch!r}",
                 pr=number,
             )
         if info.get("baseRefName") != "main":
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "pr_base_mismatch",
                 f"PR #{number} tem base {info.get('baseRefName')!r}, esperado 'main'",
                 pr=number,
             )
-        if pending and pending.get("pr") == number:
-            head = pending.get("head")
-        else:
-            head = _expected_head(ctx) or info.get("headRefOid")
-        if not head:
-            raise sk_unit.Fail(
-                "pr_head_unknown",
-                f"PR #{number} sem SHA de head para conferir",
-                pr=number,
-            )
         actual = info.get("headRefOid")
-        if actual and actual != head:
-            raise sk_unit.Fail(
-                "pr_head_mismatch",
-                f"PR #{number} está no head {actual[:12]}, esperado {head[:12]}",
-                pr=number,
+        matching = bool(
+            pending and actual and pending.get("head") == actual
+        )
+        if not auto_merge and not getattr(ctx, "author_green", False) and not matching:
+            raise sk_unit_core.Fail(
+                "auto_merge_disabled",
+                "delivery.auto_merge=false: aguarde a QA ou o verde do autor",
             )
-        _check_pending_timeout(ctx, pending, number, head)
+        head = _open_head(ctx, info, number, pending)
+        matching = bool(pending and pending.get("head") == head)
         if merge_mode == "gh":
             merge = sk_unit.run(
                 [
@@ -645,10 +638,10 @@ class StandardProfile(DeliveryProfile):
                 cwd,
             )
             if merge.returncode != 0:
-                if ci_mode == "reconcile" or pending:
+                if ci_mode == "reconcile" or matching:
                     pending = _remember_pending(ctx, number, head)
                     return _pending_result([], number, head, pending)
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "not_mergeable",
                     f"gh pr merge #{number} recusado (head aprovado {head[:12]}):\n"
                     f"{sk_unit.tail(merge)}",
@@ -663,14 +656,14 @@ class StandardProfile(DeliveryProfile):
             _clear_pending(ctx)
             return _merged_result(["pr_merge"], number, info.get("mergedAt"))
         done = []
-        if not (isinstance(pending, dict) and pending.get("pr") == number):
+        if not matching:
             label = delivery.get("merge_label") or "verde"
             edit = sk_unit.run(
                 ["gh", "pr", "edit", str(number), "--add-label", label],
                 cwd,
             )
             if edit.returncode != 0:
-                raise sk_unit.Fail(
+                raise sk_unit_core.Fail(
                     "merge_label",
                     f"gh pr edit --add-label {label} falhou:\n{sk_unit.tail(edit)}",
                     pr=number,
@@ -682,13 +675,13 @@ class StandardProfile(DeliveryProfile):
     # ---- higiene pós-merge ----
     def post_merge_cleanup(self, ctx, pr, switch_canonical=False) -> dict:
         result, pending = capture_result(
-            ctx, _cleanup_standard, ctx, switch_canonical
+            ctx, sk_unit.cleanup, ctx, switch_canonical
         )
         result["data"]["pending"] = bool(pending)
         return result
 
 
-def _cleanup_standard(ctx, switch_canonical=False) -> bool:
+def cleanup(ctx, switch_canonical=False) -> bool:
     """Higiene pós-merge do fluxo padrão. Devolve cleanup_pending."""
     can, branch = ctx.canonical, ctx.branch
     pending = False

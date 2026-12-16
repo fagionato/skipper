@@ -9,6 +9,7 @@ resultado do gancho.
 from __future__ import annotations
 
 import sk_unit
+import sk_unit_core
 
 
 def make_result(done=None, warnings=None, data=None) -> dict:
@@ -17,17 +18,6 @@ def make_result(done=None, warnings=None, data=None) -> dict:
         "warnings": list(warnings or []),
         "data": dict(data or {}),
     }
-
-
-def apply_result(ctx, result) -> dict:
-    """Aplica um retorno de gancho na fachada e devolve o bloco `data`."""
-    if not result:
-        return {}
-    ctx.done.extend(result.get("done") or [])
-    ctx.warnings.extend(result.get("warnings") or [])
-    data = result.get("data") or {}
-    ctx.data.update(data)
-    return data
 
 
 def capture_result(ctx, fn, *args, **kwargs):
@@ -64,17 +54,17 @@ def validate_brief_budget(ctx, source, max_tokens: int, *, open_mode: bool = Fal
     except (OSError, UnicodeDecodeError) as exc:
         if open_mode:
             ctx.mutate(lambda _s, unit: unit.__setitem__("brief_path", None))
-            raise sk_unit.Fail("brief_ilegivel", f"brief registrado ilegível: {exc}")
-        raise sk_unit.Usage(f"brief ilegível: {exc}")
+            raise sk_unit_core.Fail("brief_ilegivel", f"brief registrado ilegível: {exc}")
+        raise sk_unit_core.Usage(f"brief ilegível: {exc}")
     if tokens > max_tokens:
         ctx.mutate(lambda _s, unit: unit.__setitem__("brief_path", None))
         if open_mode:
-            raise sk_unit.Fail(
+            raise sk_unit_core.Fail(
                 "brief_grande",
                 f"brief registrado com ~{tokens} tokens (teto {max_tokens}); "
                 "registre um brief novo com `artifacts --brief`",
             )
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "brief_grande",
             f"brief com ~{tokens} tokens (teto {max_tokens}); corte contexto "
             "acessório sem remover os campos 2–6 (handoff-templates.md §0.2)",
@@ -137,7 +127,7 @@ class DeliveryProfile:
         return make_result()
 
     def evidence_collect(self, ctx) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "no_suite_evidence", "o perfil de entrega atual não coleta suíte local"
         )
 
@@ -149,18 +139,18 @@ class DeliveryProfile:
         return False
 
     def design_review(self, ctx, args) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_foundation", "revisão de desenho não se aplica ao perfil de entrega atual"
         )
 
     def final_review(self, ctx, args) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_android",
             "review-final é o gate de entrega Android; iOS conserva suas rodadas",
         )
 
     def candidate_gate(self, ctx, args) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_android", "test-gate é o portão do candidato Android; iOS conserva o gate atual"
         )
 
@@ -171,13 +161,13 @@ class DeliveryProfile:
         return ctx.wt
 
     def integration_checks(self, ctx, args) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_not_pending",
             "não há integração Android concorrente pendente",
         )
 
     def integration_capability(self, ctx, action, args) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "integration_not_pending",
             "não há integração Android pendente para reconciliar",
         )
@@ -187,22 +177,22 @@ class DeliveryProfile:
 
     # ---- QA / merge / pós-merge ----
     def qa_prepare(self, ctx, args) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_supported", "qa-prepare não é suportado pelo perfil de entrega atual"
         )
 
     def qa_green(self, ctx, args) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_supported", "qa-green não é suportado pelo perfil de entrega atual"
         )
 
     def merge(self, ctx) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_supported", "merge não é suportado pelo perfil de entrega atual"
         )
 
     def reconcile(self, ctx) -> dict:
-        raise sk_unit.Fail(
+        raise sk_unit_core.Fail(
             "not_supported", "reconcile não é suportado pelo perfil de entrega atual"
         )
 

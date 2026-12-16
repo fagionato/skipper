@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Perfis de entrega S5a: seleção por plataforma, gravação no open, merge por label e CI reconciliada."""
 
+import contextlib
 import json
 import os
 import re
@@ -23,8 +24,19 @@ from test_sk_unit import Base, sh
 SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 
-# Nenhum ramo Android deve sobrar no núcleo; o contrato é via ganchos do perfil.
-ANDROID_BRANCH_ALLOWLIST = set()
+# Nenhum ramo Android no núcleo; só os aliases explícitos de compatibilidade (cada um delega ao
+# perfil, sem `platform == "android"` e sem união de namespaces).
+ANDROID_BRANCH_ALLOWLIST = {
+    "cmd_qa_green_android",
+    "cmd_qa_prepare_android",
+    "cleanup_android",
+    "cleanup_merged_android",
+    "merge_android",
+    "require_android_each_sha",
+    "sweep_integration_android_cache",
+    "sweep_merged_android_caches",
+    "warn_android_disk_space",
+}
 
 
 class DeliveryProfilesBase(Base):
@@ -38,6 +50,16 @@ class DeliveryProfilesBase(Base):
 
     def config(self):
         return sk_config.load_config(self.can)
+
+    def run_script(self, *args):
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "sk_unit.py"), *map(str, args)],
+            cwd=self.can,
+            env=dict(os.environ),
+            capture_output=True,
+            text=True,
+        )
+        return proc.returncode, json.loads(proc.stdout), proc.stderr
 
     def label_gh(self):
         real = sk_unit.run
@@ -138,6 +160,37 @@ class ProfileSelectionTests(DeliveryProfilesBase):
         self.assertEqual(code, 2, out)
         self.assertIn("delivery_profile", out["failed"]["detail"])
         self.assertIn("sumiu", out["failed"]["detail"])
+
+    def test_profile_resolution_normalizes_platform_and_rejects_non_string(self):
+        self.set_unit(platform="Android", risk="alto")
+        ctx = sk_unit.Ctx(types.SimpleNamespace(cmd="open", run=str(self.run_dir), unit="US-001"))
+        self.assertEqual(ctx.platform, "android")
+        self.assertEqual(ctx.profile.name, "android_candidate")
+        for index, recorded in enumerate((123, True, ["standard"], {"x": 1})):
+            with self.subTest(recorded=recorded):
+                unit = "US-001" if index == 0 else "US-002"
+                self.set_unit(unit, delivery_profile=recorded)
+                code, out = self.call("hygiene", unit)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out["failed"]["check"], "uso_ou_ambiente")
+                self.assertIn("delivery_profile", out["failed"]["detail"])
+
+    def test_profile_is_re_resolved_after_lock_reload(self):
+        self.ok("open")
+        original = sk_state.delivery_lock
+
+        @contextlib.contextmanager
+        def racing(run_dir):
+            with original(run_dir):
+                state = sk_state.load_state(run_dir)
+                state["queue"][0]["delivery_profile"] = "android_candidate"
+                sk_state.save_state(run_dir, state)
+                yield
+
+        with mock.patch.object(sk_state, "delivery_lock", racing):
+            code, out = self.call("evidence")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out["failed"]["check"], "android_evidence")
 
 
 class LabelMergeTests(DeliveryProfilesBase):
@@ -276,6 +329,177 @@ class ReconcileCiTests(DeliveryProfilesBase):
         )
         self.assertEqual(self.state()["status"], "merged")
 
+    def test_reconcile_respects_auto_merge_false_and_active_pending(self):
+        self.write_delivery(
+            'merge = "label"\nmerge_label = "verde"\nauto_merge = false'
+        )
+        wt = self.prready()
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        # Sem pending correspondente a PR/head, reconcile não é um segundo merge livre.
+        code, out = self.call("reconcile")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out["failed"]["check"], "auto_merge_disabled")
+        # Com pending_ci vigente (ciclo já autorizado pelo verde), reconcile reavalia.
+        self.set_unit(
+            pending_ci={"pr": 1, "head": head, "since": sk_state.now_local()}
+        )
+        spy, _calls = self.label_gh()
+        with mock.patch.object(sk_unit, "run", spy):
+            code, out = self.call("reconcile")
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out["pending"], out)
+        self.assertEqual(out["pending_ci"]["head"], head)
+
+    def test_head_divergente_do_pending_inicia_novo_ciclo(self):
+        self.write_delivery(
+            'merge = "label"\nmerge_label = "verde"\nci = "reconcile"\nci_timeout_min = 60'
+        )
+        wt = self.prready()
+        head1 = sh(wt, "git", "rev-parse", "HEAD")
+        spy, _calls = self.label_gh()
+        with mock.patch.object(sk_unit, "run", spy):
+            code, out = self.call("merge")
+        self.assertEqual(code, 3, out)
+        self.assertEqual(self.state()["pending_ci"]["head"], head1)
+        self.commit(wt, "novo.txt")
+        self.ok("publish")
+        head2 = sh(wt, "git", "rev-parse", "HEAD")
+        self.assertNotEqual(head1, head2)
+        old_since = (
+            datetime.now().astimezone() - timedelta(minutes=5)
+        ).isoformat(timespec="seconds")
+        self.set_unit(
+            pending_ci={"pr": 1, "head": head1, "since": old_since}
+        )
+        spy2, calls2 = self.label_gh()
+        with mock.patch.object(sk_unit, "run", spy2):
+            code, out = self.call("reconcile")
+        self.assertEqual(code, 3, out)
+        pending = self.state()["pending_ci"]
+        self.assertEqual(pending["head"], head2)
+        self.assertNotEqual(pending["since"], old_since)
+        self.assertTrue(
+            [c for c in calls2 if c[:3] == ["gh", "pr", "edit"] and "--add-label" in c]
+        )
+
+    def test_timeout_avaliado_antes_do_mismatch_de_head(self):
+        self.write_delivery(
+            'merge = "label"\nmerge_label = "verde"\nci = "reconcile"\nci_timeout_min = 60'
+        )
+        wt = self.prready()
+        head1 = sh(wt, "git", "rev-parse", "HEAD")
+        self.commit(wt, "novo.txt")
+        self.ok("publish")
+        old_since = (
+            datetime.now().astimezone() - timedelta(minutes=61)
+        ).isoformat(timespec="seconds")
+        self.set_unit(
+            pending_ci={"pr": 1, "head": head1, "since": old_since}
+        )
+        code, out = self.call("reconcile")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out["failed"]["check"], "ci_timeout")
+        self.assertEqual(out["pending_ci"]["head"], head1)
+
+    def test_pr_closed_limpa_pending_ci(self):
+        self.write_delivery('merge = "label"\nmerge_label = "verde"')
+        wt = self.prready()
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        db = self.gh_db()
+        db[0]["state"] = "CLOSED"
+        self.write_gh_db(db)
+        for command in ("merge", "reconcile"):
+            with self.subTest(command=command):
+                self.set_unit(
+                    pending_ci={"pr": 1, "head": head, "since": sk_state.now_local()}
+                )
+                code, out = self.call(command)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out["failed"]["check"], "pr_closed")
+                self.assertNotIn("pending_ci", self.state())
+
+
+class SubprocessScriptTests(DeliveryProfilesBase):
+    def test_script_captures_profile_fail_and_usage_as_json(self):
+        # Android: Fail do perfil (brief ausente) -> exit 1 + JSON.
+        self.set_unit(platform="android", risk="alto")
+        code, out, stderr = self.run_script(
+            "open", "--run", str(self.run_dir), "--unit", "US-001"
+        )
+        self.assertEqual(code, 1, out)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["failed"]["check"], "missing_brief")
+        self.assertNotIn("Traceback", stderr)
+        # Android: Usage do perfil (each_sha ausente) -> exit 2 + JSON.
+        self.minimal_config()
+        code, out, stderr = self.run_script(
+            "open", "--run", str(self.run_dir), "--unit", "US-001"
+        )
+        self.assertEqual(code, 2, out)
+        self.assertFalse(out["ok"])
+        self.assertIn("delivery.android.each_sha", out["failed"]["detail"])
+        self.assertNotIn("Traceback", stderr)
+
+    def test_script_captures_standard_fail_and_usage_as_json(self):
+        # Standard: Fail do perfil (merge sem PR) -> exit 1 + JSON.
+        self.ok("open")
+        code, out, stderr = self.run_script(
+            "merge", "--run", str(self.run_dir), "--unit", "US-001"
+        )
+        self.assertEqual(code, 1, out)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["failed"]["check"], "no_pr")
+        self.assertNotIn("Traceback", stderr)
+        # Standard: Usage do perfil (bootstrap com aspas inválidas) -> exit 2 + JSON.
+        fixture = (Path(__file__).resolve().parent / "fixtures" / "ios-android.skipper.toml").read_text(encoding="utf-8")
+        self.write_config(
+            fixture.replace('bootstrap = ["make gen"]', "bootstrap = ['\"sem-fim']")
+        )
+        code, out, stderr = self.run_script(
+            "open", "--run", str(self.run_dir), "--unit", "US-002"
+        )
+        self.assertEqual(code, 2, out)
+        self.assertFalse(out["ok"])
+        self.assertIn("verify.bootstrap", out["failed"]["detail"])
+        self.assertNotIn("Traceback", stderr)
+
+
+class InterfaceCompatibilityTests(DeliveryProfilesBase):
+    def test_explicit_aliases_and_absent_names_raise_attribute_error(self):
+        for name in (
+            "merge_android", "observe_integration", "checked_final_review",
+            "cleanup", "android_merge_receipt", "corrective_receipt",
+            "checked_test_gate", "require_design_approval", "android_pr",
+            "cleanup_merged_android", "sweep_merged_android_caches",
+            "gradle_cache_processes", "_wait_gradle_cache_idle",
+        ):
+            self.assertTrue(hasattr(sk_unit, name), name)
+        for name in ("urlparse", "capture_result", "DeliveryProfile", "nao_existe"):
+            with self.assertRaises(AttributeError):
+                getattr(sk_unit, name)
+
+    def test_observe_delivery_is_the_uniform_patch_point_for_pr(self):
+        wt = self.opened()
+        self.commit(wt)
+        self.ok("publish")
+        body = self.root / "body.md"
+        body.write_text("corpo")
+        seen = []
+
+        def spy(ctx):
+            seen.append(ctx.unit_id)
+
+        with mock.patch.object(sk_unit, "observe_delivery", spy):
+            self.ok("pr", "US-001", "--title", "t", "--body-file", str(body))
+        self.assertEqual(seen, ["US-001"])
+
+    def test_checklist_empty_falls_back_to_default(self):
+        from delivery_profiles.android_candidate import android_qa_checklist
+
+        items = android_qa_checklist({"delivery": {"android": {"qa_checklist": []}}})
+        self.assertEqual(len(items), 3)
+        self.assertEqual(items[0]["item"], "PR/worktree da branch Android")
+
 
 class CoreHasNoAndroidBranchesTests(unittest.TestCase):
     def test_sk_unit_has_no_android_platform_branch_outside_allowlist(self):
@@ -290,6 +514,7 @@ class CoreHasNoAndroidBranchesTests(unittest.TestCase):
         self.assertEqual(platform_matches, [])
         self.assertEqual(android_defs - ANDROID_BRANCH_ALLOWLIST, set())
         self.assertEqual(android_names - ANDROID_BRANCH_ALLOWLIST, set())
+        self.assertEqual(android_names, ANDROID_BRANCH_ALLOWLIST)
 
 
 if __name__ == "__main__":

@@ -24,10 +24,18 @@ primeiro problema com um diagnóstico em JSON):
 Saída: UM JSON em stdout: {"ok", "step", "unit", "done": [...], "failed": {"check","detail"}|null, ...}.
 Código de saída: 0 ok · 1 checagem do procedimento falhou (o orquestrador decide) · 2 uso/ambiente
 · 3 pendente (CI/merge observado sem bloquear; reavalie com `reconcile` ou repetindo o comando).
+Contrato completo (JSON, códigos, `pending_ci` e retomada): `skill/references/contrato-saida.md`.
 O script nunca força (sem --force, sem rebase), nunca adota o que não é da unidade e nunca troca a
 branch do checkout principal por conta própria fora do `qa-prepare`/`qa-green`.
 Todos os comandos git/gh/adaptador passam por `run()` (lista de argumentos, sem shell).
 Somente biblioteca padrão.
+
+Alvos de patch: `sk_unit.run`, `sk_unit.git`, `sk_unit.gh_json`, `sk_unit.observe_delivery`,
+constantes Android (`sk_unit.GRADLE_STOP_POLL_SECONDS` etc.) e os aliases explícitos de
+`sk_unit.<nome>`. Cada alias resolve o atributo a cada chamada; os novos alvos equivalentes são
+`delivery_profiles.android_candidate.<nome>` e `delivery_profiles.standard.<nome>` (substituir lá
+também alcança as chamadas internas). O núcleo compartilhado de exceções/execução fica em
+`sk_unit_core.py` (`Fail`, `Usage`, `run`); nenhum nome fora dessa lista é exposto por união.
 """
 
 from __future__ import annotations
@@ -42,7 +50,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+if __name__ == "__main__":
+    # Script executado direto: perfis que fizerem `import sk_unit` recebem este mesmo módulo
+    # (mesmas exceções/helpers patcháveis), nunca uma segunda cópia.
+    sys.modules.setdefault("sk_unit", sys.modules[__name__])
 
 import sk_config
 import sk_state
@@ -50,10 +64,20 @@ import sk_delivery
 import sk_merge_lock
 import sk_opencode_runner
 import sk_queue_stories
+from sk_unit_core import Fail, Usage, run
 
 UNIT_RE = re.compile(r"^(US|BUG)-(\d+)$")
 TEMP_FILE_RE = re.compile(r"(\.orig|\.rej)$")
 PENDING_EXIT = 3
+# Compatibilidade dos nomes/constantes públicos antigos e alvos de patch desta fachada.
+ANDROID_MIN_FREE_BYTES = 5 * 1024**3
+GRADLE_STOP_WAIT_SECONDS = 30
+GRADLE_STOP_POLL_SECONDS = 0.5
+CACHE_REMOVE_ATTEMPTS = 3
+CACHE_REMOVE_PAUSE_SECONDS = 0.5
+REVIEW_VERDICT_RE = re.compile(
+    r"(?im)^##\s*Veredito\s*$\s*(APROVAR|MUDANÇAS NECESSÁRIAS)\b"
+)
 
 ARTIFACT_FILES = {
     "brief_path": "brief-{unit}.md",
@@ -63,35 +87,7 @@ ARTIFACT_FILES = {
 COAUTHOR_RE = re.compile(r"^co-authored-by:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 
 
-class Fail(Exception):
-    """Checagem do procedimento falhou (exit 1)."""
-
-    def __init__(self, check: str, detail: str, **extra):
-        super().__init__(detail)
-        self.check, self.detail, self.extra = check, detail, extra
-
-
-class Usage(Exception):
-    """Erro de uso ou de ambiente (exit 2)."""
-
-
 # ---------------------------------------------------------------- execução de comandos
-
-
-def run(cmd, cwd=None, timeout=300, env=None):
-    """Único ponto de execução de processos externos (git/gh/make). Sem shell."""
-    full_env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_EDITOR="true", GH_PROMPT_DISABLED="1")
-    if env:
-        full_env.update(env)
-    try:
-        return subprocess.run(
-            list(cmd), cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-            timeout=timeout, env=full_env,
-        )
-    except FileNotFoundError as exc:
-        raise Usage(f"comando não encontrado: {cmd[0]} ({exc})")
-    except subprocess.TimeoutExpired:
-        raise Usage(f"tempo esgotado: {' '.join(map(str, cmd))}")
 
 
 def command_argv(spec, key: str) -> list[str]:
@@ -195,21 +191,7 @@ class Ctx:
         except sk_config.ConfigError as exc:
             raise Usage(str(exc)) from exc
         self.config = loaded if loaded is not None else sk_config.default_sections()
-        try:
-            from delivery_profiles import ProfileError, resolve_profile
-        except ImportError:
-            raise Usage("pacote delivery_profiles ausente")
-        try:
-            self.profile = resolve_profile(self.config, self.unit)
-        except ProfileError as exc:
-            raise Usage(str(exc)) from exc
-        self.profile_name = self.profile.name
-        try:
-            self.platform = _context_platform(
-                self.config, self.unit.get("platform", ""), self.unit_id
-            )
-        except sk_queue_stories.PlatformError as exc:
-            raise Usage(str(exc))
+        _refresh_context(self)
         self.author_green = False
         self.done: list[str] = []
         self.data: dict = {}
@@ -289,6 +271,25 @@ def _context_platform(config, raw, unit_id):
         if text_ and text_ in mapping:
             return text_
         raise
+
+
+def _refresh_context(ctx: "Ctx"):
+    """Recalcula plataforma normalizada e perfil; usado no Ctx e após o reload sob trava."""
+    try:
+        ctx.platform = _context_platform(
+            ctx.config, ctx.unit.get("platform", ""), ctx.unit_id
+        )
+    except sk_queue_stories.PlatformError as exc:
+        raise Usage(str(exc))
+    try:
+        from delivery_profiles import ProfileError, resolve_profile
+    except ImportError:
+        raise Usage("pacote delivery_profiles ausente")
+    try:
+        ctx.profile = resolve_profile(ctx.config, ctx.unit, platform=ctx.platform)
+    except ProfileError as exc:
+        raise Usage(str(exc)) from exc
+    ctx.profile_name = ctx.profile.name
 
 
 def branch_of(cwd) -> str:
@@ -719,7 +720,7 @@ def cmd_pr(ctx: Ctx, args):
     commits = lines(git(wt, "log", "--oneline", "origin/main..HEAD"))
     files = lines(git(wt, "diff", "--name-status", "origin/main...HEAD"))
     ctx.out(pr=record, commits=commits, files=files)
-    _run_hook(ctx, "observe")
+    observe_delivery(ctx)
 
 def cmd_evidence(ctx: Ctx, args):
     ctx.need_open()
@@ -881,9 +882,7 @@ def cmd_reconcile(ctx: Ctx, args):
     pr = data.get("pr")
     if not pr:
         raise Usage("reconcile do perfil não devolveu o PR")
-    cleanup_data = _run_hook_data(
-        ctx, "post_merge_cleanup", pr, switch_canonical=True
-    )
+    cleanup_data = _run_hook_data(ctx, "post_merge_cleanup", pr)
     pending = bool(cleanup_data.get("pending", False))
     finish_merged(ctx, pr, pending)
 
@@ -979,18 +978,56 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def __getattr__(name):
-    # Compatibilidade transitória: testes/legado ainda chamam helpers Android pelo módulo do
-    # núcleo. Não há ramo de plataforma aqui; o objeto vive no perfil android_candidate.
-    if name.startswith("__"):
-        raise AttributeError(name)
-    try:
-        from delivery_profiles import android_candidate
-    except ImportError:
-        raise AttributeError(name)
-    if hasattr(android_candidate, name):
-        return getattr(android_candidate, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def _profile_alias(module_name: str, attr_name: str):
+    """Alias explícito que resolve o atributo do perfil a cada chamada."""
+
+    def alias(*args, **kwargs):
+        module = __import__(module_name, fromlist=[attr_name])
+        return getattr(module, attr_name)(*args, **kwargs)
+
+    alias.__name__ = attr_name
+    alias.__qualname__ = attr_name
+    return alias
+
+
+# Compatibilidade fechada (lista explícita, sem união de namespaces): nomes públicos antigos
+# delegam ao módulo do perfil; substituir o atributo aqui OU no módulo do perfil intercepta.
+android_qa_checklist = _profile_alias("delivery_profiles.android_candidate", "android_qa_checklist")
+warn_android_disk_space = _profile_alias("delivery_profiles.android_candidate", "warn_android_disk_space")
+require_android_each_sha = _profile_alias("delivery_profiles.android_candidate", "require_android_each_sha")
+android_foundation = _profile_alias("delivery_profiles.android_candidate", "android_foundation")
+delivery_update = _profile_alias("delivery_profiles.android_candidate", "delivery_update")
+project_delivery = _profile_alias("delivery_profiles.android_candidate", "project_delivery")
+invalidate_delivery = _profile_alias("delivery_profiles.android_candidate", "invalidate_delivery")
+integration_pending = _profile_alias("delivery_profiles.android_candidate", "integration_pending")
+evidence_state = _profile_alias("delivery_profiles.android_candidate", "evidence_state")
+evidence_worktree = _profile_alias("delivery_profiles.android_candidate", "evidence_worktree")
+android_merge_receipt = _profile_alias("delivery_profiles.android_candidate", "android_merge_receipt")
+observe_integration = _profile_alias("delivery_profiles.android_candidate", "observe_integration")
+corrective_receipt = _profile_alias("delivery_profiles.android_candidate", "corrective_receipt")
+checked_integration_checks = _profile_alias("delivery_profiles.android_candidate", "checked_integration_checks")
+checked_test_gate = _profile_alias("delivery_profiles.android_candidate", "checked_test_gate")
+android_pr = _profile_alias("delivery_profiles.android_candidate", "android_pr")
+checked_final_review = _profile_alias("delivery_profiles.android_candidate", "checked_final_review")
+require_design_approval = _profile_alias("delivery_profiles.android_candidate", "require_design_approval")
+merge_android = _profile_alias("delivery_profiles.android_candidate", "merge_android")
+cleanup_android = _profile_alias("delivery_profiles.android_candidate", "cleanup_android")
+gradle_cache_processes = _profile_alias("delivery_profiles.android_candidate", "gradle_cache_processes")
+_path_token_present = _profile_alias("delivery_profiles.android_candidate", "_path_token_present")
+_wait_gradle_cache_idle = _profile_alias("delivery_profiles.android_candidate", "_wait_gradle_cache_idle")
+_tree_size = _profile_alias("delivery_profiles.android_candidate", "_tree_size")
+_human_size = _profile_alias("delivery_profiles.android_candidate", "_human_size")
+_remove_tree = _profile_alias("delivery_profiles.android_candidate", "_remove_tree")
+_stop_gradle = _profile_alias("delivery_profiles.android_candidate", "_stop_gradle")
+android_build_targets = _profile_alias("delivery_profiles.android_candidate", "android_build_targets")
+android_cleanup_plan = _profile_alias("delivery_profiles.android_candidate", "android_cleanup_plan")
+cleanup_merged_android = _profile_alias("delivery_profiles.android_candidate", "cleanup_merged_android")
+sweep_integration_android_cache = _profile_alias("delivery_profiles.android_candidate", "sweep_integration_android_cache")
+sweep_merged_android_caches = _profile_alias("delivery_profiles.android_candidate", "sweep_merged_android_caches")
+qa_awaiting = _profile_alias("delivery_profiles.android_candidate", "qa_awaiting")
+cmd_qa_prepare_android = _profile_alias("delivery_profiles.android_candidate", "cmd_qa_prepare_android")
+cmd_qa_green_android = _profile_alias("delivery_profiles.android_candidate", "cmd_qa_green_android")
+cleanup = _profile_alias("delivery_profiles.standard", "cleanup")
 
 
 def emit(ctx_or_none, step, unit, ok, failed, extra=None, done=None):
@@ -1009,12 +1046,7 @@ def main(argv=None) -> int:
             with sk_state.delivery_lock(ctx.run_dir):
                 ctx.state = sk_state.load_state(ctx.run_dir)
                 ctx.idx = next(i for i, unit in enumerate(ctx.state["queue"]) if unit["id"] == ctx.unit_id)
-                try:
-                    ctx.platform = _context_platform(
-                        ctx.config, ctx.unit.get("platform", ""), ctx.unit_id
-                    )
-                except sk_queue_stories.PlatformError as exc:
-                    raise Usage(str(exc))
+                _refresh_context(ctx)
                 HANDLERS[args.cmd](ctx, args)
                 if ctx.data.get("pending") is True and "pending_ci" in ctx.data:
                     code = PENDING_EXIT
