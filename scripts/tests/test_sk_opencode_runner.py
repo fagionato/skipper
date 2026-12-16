@@ -17,14 +17,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sk_claude_profile
+import sk_handoff
 import sk_opencode_runner as runner
 import sandbox_probe
 import sk_state
 import sk_quota
 
 SCRIPTS = Path(__file__).resolve().parents[1]
+REPO = SCRIPTS.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-AGENT_FILE = FIXTURES / "agents/ac-implementador.md"
+AGENT_FILE = REPO / "agents" / "opencode" / "skipper-implementador.md"
+LEGACY_AGENT_FILE = FIXTURES / "agents" / "ac-implementador.md"
 MODEL, VARIANT = "opencode-go/deepseek-v4.1-flash", "max"
 ROLES = ("orchestrator", "implementer", "reviewer")
 REPORT = "## Relatório final\nRelatório OK"
@@ -47,7 +50,7 @@ def emit(event):
 if args[:1] == ["--version"]:
     print("opencode vTEST")
 elif args[:2] == ["debug", "agents"]:
-    print(json.dumps([{{"id": spec.get("agent", "ac-implementador"), "permissions": spec["rules"]}}]))
+    print(json.dumps([{{"id": spec.get("agent", "skipper-implementador"), "permissions": spec["rules"]}}]))
 elif args[:2] == ["session", "delete"]:
     pass
 elif args[:2] == ["session", "export"]:
@@ -96,11 +99,11 @@ class Runner(unittest.TestCase):
         self.git("config", "user.name", "Teste")
         self.git("config", "user.email", "teste@example.invalid")
         (self.repo / ".opencode/agents").mkdir(parents=True)
-        (self.repo / ".opencode/agents/ac-implementador.md").write_text(
+        (self.repo / ".opencode/agents/skipper-implementador.md").write_text(
             AGENT_FILE.read_text(encoding="utf-8"), encoding="utf-8"
         )
-        (self.repo / ".opencode/agents/ac-revisor.md").write_text(
-            AGENT_FILE.with_name("ac-revisor.md").read_text(encoding="utf-8"), encoding="utf-8"
+        (self.repo / ".opencode/agents/skipper-revisor.md").write_text(
+            AGENT_FILE.with_name("skipper-revisor.md").read_text(encoding="utf-8"), encoding="utf-8"
         )
         self.git("add", ".")
         self.git("commit", "-qm", "Fixture")
@@ -118,7 +121,7 @@ class Runner(unittest.TestCase):
                 "provider": "opencode-go",
                 "model": "deepseek-v4.1-flash",
                 "variant": "max",
-                "agent": "ac-implementador",
+                "agent": "skipper-implementador",
             },
         )
         patcher = mock.patch.dict(
@@ -127,6 +130,7 @@ class Runner(unittest.TestCase):
                 "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                 "GITHUB_TOKEN": "segredo",
                 "ANTHROPIC_API_KEY": "segredo",
+                "XDG_CONFIG_HOME": str(self.base / "xdg-config"),
             },
         )
         patcher.start()
@@ -622,9 +626,9 @@ class Runner(unittest.TestCase):
         state["profile"]["harness"] = "codex"
         state["profile"]["roles"]["reviewer_risk"] = {"model": MODEL, "effort": VARIANT, "runner": "opencode"}
         path.write_text(json.dumps(state))
-        self.spec(agent="ac-revisor", text=VERDICT,
-                  rules=runner.parse_agent_rules(AGENT_FILE.with_name("ac-revisor.md").read_text()),
-                  export={"provider": "opencode-go", "model": "deepseek-v4.1-flash", "variant": "max", "agent": "ac-revisor"})
+        self.spec(agent="skipper-revisor", text=VERDICT,
+                  rules=runner.parse_agent_rules(AGENT_FILE.with_name("skipper-revisor.md").read_text()),
+                  export={"provider": "opencode-go", "model": "deepseek-v4.1-flash", "variant": "max", "agent": "skipper-revisor"})
         # Só o CLI falso roda sem sandbox nos testes; produção rejeita esse modo para revisão.
         return mock.patch.object(runner, "make_context", side_effect=lambda args: runner.Context(self.repo, sandbox=False, role=args.role))
 
@@ -633,10 +637,10 @@ class Runner(unittest.TestCase):
         with self.risk_reviewer():
             code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "1")
             self.assertEqual(code, 0, result)
-            self.assertEqual((result["agent"], result["role"], result["review_round"]), ("ac-revisor", "reviewer_risk", 1))
+            self.assertEqual((result["agent"], result["role"], result["review_round"]), ("skipper-revisor", "reviewer_risk", 1))
             self.assertTrue(result["verification"]["match"])
             args = [c for c in self.calls() if c["args"][:1] == ["run"]][-1]["args"]
-            self.assertEqual(args[args.index("--agent") + 1], "ac-revisor")
+            self.assertEqual(args[args.index("--agent") + 1], "skipper-revisor")
             self.assertNotIn("--session", args)
             self.assertEqual(self.run_unit("--role", "reviewer_risk", "--review-round", "1")[0], 2)
             self.spec(session="ses_round2")
@@ -652,22 +656,22 @@ class Runner(unittest.TestCase):
         state["profile"]["roles"][role] = {"model": model, "effort": variant, "runner": "opencode"}
         path.write_text(json.dumps(state))
         provider, name = model.split("/", 1)
-        (self.repo / ".opencode/agents/ac-arbitro.md").write_text(
-            AGENT_FILE.with_name("ac-arbitro.md").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.repo / ".opencode/agents/skipper-arbitro.md").write_text(
+            AGENT_FILE.with_name("skipper-arbitro.md").read_text(encoding="utf-8"), encoding="utf-8")
         self.spec(agent=agent, text=VERDICT,
                   rules=runner.parse_agent_rules(AGENT_FILE.with_name(f"{agent}.md").read_text()),
                   export={"provider": provider, "model": name, "variant": variant, "agent": agent})
         return mock.patch.object(runner, "make_context", side_effect=lambda args: runner.Context(self.repo, sandbox=False, role=args.role))
 
     def test_claude_risk_reviewer_runs_on_opencode(self):
-        with self.claude_external("reviewer_risk", MODEL, VARIANT, "ac-revisor"):
+        with self.claude_external("reviewer_risk", MODEL, VARIANT, "skipper-revisor"):
             code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "1")
         self.assertEqual(code, 0, result)
-        self.assertEqual((result["agent"], result["role"]), ("ac-revisor", "reviewer_risk"))
+        self.assertEqual((result["agent"], result["role"]), ("skipper-revisor", "reviewer_risk"))
         self.assertTrue(result["verification"]["match"])
 
     def test_claude_arbiter_runs_on_opencode_by_call(self):
-        with self.claude_external("arbiter", "opencode-go/glm-5.3", "medium", "ac-arbitro"):
+        with self.claude_external("arbiter", "opencode-go/glm-5.3", "medium", "skipper-arbitro"):
             self.assertEqual(self.run_unit("--role", "arbiter")[0], 2)  # sem --call
             for extra in (("--call", "Maiúscula"), ("--call", "x", "--review-round", "1"),
                           ("--call", "x", "--session", "ses_old")):
@@ -675,7 +679,7 @@ class Runner(unittest.TestCase):
                     self.assertEqual(self.run_unit("--role", "arbiter", *extra)[0], 2)
             code, result = self.run_unit("--role", "arbiter", "--call", "criterios")
             self.assertEqual(code, 0, result)
-            self.assertEqual((result["agent"], result["role"]), ("ac-arbitro", "arbiter"))
+            self.assertEqual((result["agent"], result["role"]), ("skipper-arbitro", "arbiter"))
             self.assertTrue(result["verification"]["match"])
             args = [c for c in self.calls() if c["args"][:1] == ["run"]][-1]["args"]
             self.assertEqual(args[args.index("--model") + 1], "opencode-go/glm-5.3#medium")
@@ -686,7 +690,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_unit("--call", "x")[0], 2)  # --call só no árbitro
 
     def test_arbiter_agent_is_read_only(self):
-        rules = runner.parse_agent_rules(AGENT_FILE.with_name("ac-arbitro.md").read_text())
+        rules = runner.parse_agent_rules(AGENT_FILE.with_name("skipper-arbitro.md").read_text())
         self.assertEqual(
             runner.policy_failures(rules, runner.ARBITER_AGENT, config=self.config), []
         )
@@ -707,10 +711,10 @@ class Runner(unittest.TestCase):
         state["queue"] = [{"id": "US-999", "risk": "normal"}]
         state_file.write_text(json.dumps(state))
         self.spec(
-            agent="ac-revisor",
-            rules=runner.parse_agent_rules(AGENT_FILE.with_name("ac-revisor.md").read_text()),
+            agent="skipper-revisor",
+            rules=runner.parse_agent_rules(AGENT_FILE.with_name("skipper-revisor.md").read_text()),
             export={"provider": "opencode-go", "model": "glm-5.3-flash", "variant": "max",
-                    "agent": "ac-revisor"},
+                    "agent": "skipper-revisor"},
         )
         review = ("--role", "reviewer", "--review-round", "1")
         self.assertEqual(self.run_unit(*review, "--no-sandbox")[0], 2)
@@ -719,7 +723,7 @@ class Runner(unittest.TestCase):
             code, result = self.run_unit(*review)
             self.assertEqual(code, 0, result)
             self.assertTrue(result["verification"]["match"])
-            self.assertEqual(result["agent"], "ac-revisor")
+            self.assertEqual(result["agent"], "skipper-revisor")
             self.assertTrue(runner.record_path(self.run_dir, "US-999", "reviewer", 1).is_file())
             self.assertFalse(runner.record_path(self.run_dir, "US-999").exists())
 
@@ -760,7 +764,7 @@ class Runner(unittest.TestCase):
             self.assertNotIn("author_approval", record)
 
     def test_reviewer_policy_denies_edits_commits_and_builds_and_cannot_disable_sandbox(self):
-        rules = runner.parse_agent_rules(AGENT_FILE.with_name("ac-revisor.md").read_text())
+        rules = runner.parse_agent_rules(AGENT_FILE.with_name("skipper-revisor.md").read_text())
         self.assertEqual(
             runner.policy_failures(rules, runner.REVIEW_AGENT, config=self.config), []
         )
@@ -867,7 +871,7 @@ print(json.dumps(result))
 
     def test_risk_reviewer_verification_rejects_exported_implementer_agent(self):
         with self.risk_reviewer():
-            self.spec(export={"provider": "opencode-go", "model": "deepseek-v4.1-flash", "variant": "max", "agent": "ac-implementador"})
+            self.spec(export={"provider": "opencode-go", "model": "deepseek-v4.1-flash", "variant": "max", "agent": "skipper-implementador"})
             code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "1")
         self.assertEqual(code, 1)
         self.assertFalse(result["verification"]["match"])
@@ -905,7 +909,7 @@ print(json.dumps(result))
         self.assertNotIn("GITHUB_TOKEN", launch["env"])
         args = launch["args"]
         self.assertEqual(args[args.index("--model") + 1], f"{MODEL}#{VARIANT}")
-        self.assertEqual(args[args.index("--agent") + 1], "ac-implementador")
+        self.assertEqual(args[args.index("--agent") + 1], "skipper-implementador")
         for flag in ("--standalone", "--format"):
             self.assertIn(flag, args)
         self.assertNotIn("--auto", args)
@@ -1061,7 +1065,7 @@ print(json.dumps(result))
         def data(
             model="deepseek-v4.1-flash",
             variant="max",
-            agent="ac-implementador",
+            agent="skipper-implementador",
             directory=str(self.repo),
             extra=(),
         ):
@@ -1110,6 +1114,85 @@ print(json.dumps(result))
             check(data(variant="default"), variant="")
         )  # sem variante, o OpenCode registra "default"
 
+    def test_report_heading_regex_comes_from_the_single_constant(self):
+        self.assertTrue(runner.REPORT_HEADING.fullmatch(sk_handoff.REPORT_HEADING))
+        self.assertTrue(runner.REPORT_HEADING.fullmatch("## Relatorio final"))
+        self.assertEqual(
+            runner.REPORT_HEADING.pattern, runner.report_heading_regex().pattern
+        )
+        with mock.patch.object(sk_handoff, "REPORT_HEADING", "## Resultado final"):
+            custom = runner.report_heading_regex()
+            self.assertTrue(custom.fullmatch("## Resultado final"))
+            self.assertFalse(custom.fullmatch("## Relatório final"))
+
+    def test_agent_file_check_finds_global_opencode_agent_when_absent_in_worktree(self):
+        global_dir = self.base / "xdg-config" / "opencode" / "agents"
+        global_dir.mkdir(parents=True)
+        for name in ("skipper-implementador", "skipper-revisor", "skipper-arbitro"):
+            (global_dir / f"{name}.md").write_text(
+                (REPO / "agents" / "opencode" / f"{name}.md").read_text(
+                    encoding="utf-8"
+                ),
+                encoding="utf-8",
+            )
+        shutil.rmtree(self.repo / ".opencode")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "sem agentes locais")
+        config = runner.sk_config.load_config(self.base)
+        self.assertEqual(
+            runner.agent_file_check(
+                self.repo, "skipper-implementador", config=config
+            ),
+            [],
+        )
+        code, result = self.run_unit()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["agent"], "skipper-implementador")
+        args = [c for c in self.calls() if c["args"][:1] == ["run"]][-1]["args"]
+        self.assertEqual(args[args.index("--agent") + 1], "skipper-implementador")
+
+    def test_legacy_ac_prefix_is_accepted_when_adapter_declares_it(self):
+        (self.repo / ".opencode/agents/ac-implementador.md").write_text(
+            LEGACY_AGENT_FILE.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        (self.repo / ".opencode/agents/ac-revisor.md").write_text(
+            LEGACY_AGENT_FILE.with_name("ac-revisor.md").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        self.git("add", ".opencode")
+        self.git("commit", "-qm", "agentes legados")
+        toml = self.base / ".skipper.toml"
+        toml.write_text(
+            toml.read_text(encoding="utf-8")
+            + '\n[harness.opencode]\nagent_prefix = "ac"\n',
+            encoding="utf-8",
+        )
+        config = runner.sk_config.load_config(self.base)
+        self.assertEqual(runner.agent_prefix(config), "ac")
+        self.assertEqual(runner.agent_for("implementer", config), "ac-implementador")
+        self.assertEqual(runner.agent_for("reviewer", config), "ac-revisor")
+        self.assertEqual(runner.agent_for("arbiter", config), "ac-arbitro")
+        self.assertEqual(
+            runner.agent_file_check(self.repo, config=config, role="implementer"), []
+        )
+        self.spec(
+            agent="ac-implementador",
+            rules=runner.parse_agent_rules(
+                LEGACY_AGENT_FILE.read_text(encoding="utf-8")
+            ),
+            export={
+                "provider": "opencode-go",
+                "model": "deepseek-v4.1-flash",
+                "variant": "max",
+                "agent": "ac-implementador",
+            },
+        )
+        code, result = self.run_unit()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["agent"], "ac-implementador")
+        args = [c for c in self.calls() if c["args"][:1] == ["run"]][-1]["args"]
+        self.assertEqual(args[args.index("--agent") + 1], "ac-implementador")
+
     def test_refusals_main_branch_native_profile_missing_agent_and_duplicate_launch(
         self,
     ):
@@ -1127,7 +1210,7 @@ print(json.dumps(result))
             code, out = self.run_unit()
         self.assertEqual(code, 2)
         self.assertIn("já está ativo", out["error"])
-        (self.repo / ".opencode/agents/ac-implementador.md").unlink()
+        (self.repo / ".opencode/agents/skipper-implementador.md").unlink()
         write(self.run_dir, "US-999", status="completed")
         code, out = self.run_unit()
         self.assertEqual(code, 2)

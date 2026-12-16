@@ -471,6 +471,37 @@ class ConfigTests(unittest.TestCase):
                         sk_config.load_config(repo)
                     self.assertIn(key, str(caught.exception))
 
+    def test_opencode_agent_prefix_accepts_only_skipper_or_ac(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            default_repo = write_repo(tmp, '[project]\nid = "demo"\n', name="default")
+            self.assertEqual(
+                sk_config.load_config(default_repo)["harness"]["opencode"]["agent_prefix"],
+                "skipper",
+            )
+            for good in ("skipper", "ac"):
+                with self.subTest(good=good):
+                    repo = write_repo(
+                        tmp,
+                        '[project]\nid = "demo"\n'
+                        f'[harness.opencode]\nagent_prefix = "{good}"\n',
+                        name=f"ok-{good}",
+                    )
+                    self.assertEqual(
+                        sk_config.load_config(repo)["harness"]["opencode"]["agent_prefix"],
+                        good,
+                    )
+            for index, bad in enumerate(("../x", "Ac", "", "outro")):
+                with self.subTest(bad=bad):
+                    repo = write_repo(
+                        tmp,
+                        '[project]\nid = "demo"\n'
+                        f"[harness.opencode]\nagent_prefix = {json.dumps(bad)}\n",
+                        name=f"bad-{index}",
+                    )
+                    with self.assertRaises(sk_config.ConfigError) as caught:
+                        sk_config.load_config(repo)
+                    self.assertIn("harness.opencode.agent_prefix", str(caught.exception))
+
     def test_find_and_summary_without_root_report_missing_config_clearly(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = clean_env()

@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sk_codex_runner as runner
+import sk_handoff
 import sk_opencode_runner
 import sandbox_probe
 import sk_quota
@@ -103,7 +104,13 @@ class CodexRunnerBase(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(os.path.realpath(self.temp.name))
         (self.base / ".skipper.toml").write_text(
-            '[project]\nid = "demo"\nname = "Demo"\n', encoding="utf-8"
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[docs]\nagent_rules = "GUIA.md"\nspec = "docs/ESPEC.md"\n'
+            'stories = "docs/HISTORIAS.md"\nbugs = "docs/DEFEITOS.md"\n\n'
+            '[commit]\nlang = "pt-BR"\n'
+            'trailer_template = "Co-Authored-By: {model} <noreply@exemplo.test>"\n\n'
+            '[verify]\nbuild = "comando build"\nfocused = "comando test {tests}"\n',
+            encoding="utf-8",
         )
         self.bin = self.base / "bin"
         self.bin.mkdir()
@@ -194,9 +201,17 @@ class CodexRunner(CodexRunnerBase):
         self.assertIn('model_reasoning_effort="xhigh"', args)
         self.assertIn('web_search="disabled"', args)
         self.assertIn('approval_policy="never"', args)
-        # Prompt pelo stdin: começa com "--" e mesmo assim não vira opção.
+        # Prompt pelo stdin: começa com "--" e mesmo assim não vira opção; vem depois do preâmbulo.
         self.assertEqual(args[-1], "-")
-        self.assertTrue(call["stdin"].startswith("-- Revise"))
+        self.assertIn("-- Revise", call["stdin"])
+        self.assertIn("Você é o revisor adversarial", call["stdin"])
+        self.assertNotIn(sk_handoff.REPORT_HEADING, call["stdin"])
+        self.assertIn("começando pelo primeiro heading dele", call["stdin"])
+        self.assertIn("sem cabeçalho adicional", call["stdin"])
+        self.assertLess(
+            call["stdin"].index("Você é o revisor adversarial"),
+            call["stdin"].index("-- Revise"),
+        )
         self.assertNotIn("OPENAI_API_KEY", call["env"])
         self.assertNotIn("GITHUB_TOKEN", call["env"])
         self.assertIn("CODEX_HOME", call["env"])
@@ -442,6 +457,29 @@ class CodexRunner(CodexRunnerBase):
                                    "--effort", "high", "--out-dir", out,
                                    "--prompt-file", self.prompt)[0], 2)
 
+    def test_reviewer_and_arbiter_receive_the_common_preamble(self):
+        code, result = self.review()
+        self.assertEqual(code, 0, result)
+        review_stdin = self.calls()[-1]["stdin"]
+        self.assertIn("Você é o revisor adversarial", review_stdin)
+        self.assertNotIn(sk_handoff.REPORT_HEADING, review_stdin)
+        self.assertIn("começando pelo primeiro heading dele", review_stdin)
+        self.assertIn("sem cabeçalho adicional", review_stdin)
+        self.assertIn("Não rode build nem testes", review_stdin)
+        self.assertIn("-- Revise", review_stdin)
+
+        self.set_arbiter_profile({"model": MODEL, "effort": "high", "runner": "codex"})
+        self.spec(effort="high")
+        code, result = self.arbitrate(call="prevoo")
+        self.assertEqual(code, 0, result)
+        arbiter_stdin = self.calls()[-1]["stdin"]
+        self.assertIn("Você é o árbitro", arbiter_stdin)
+        self.assertNotIn(sk_handoff.REPORT_HEADING, arbiter_stdin)
+        self.assertIn("começando pelo primeiro heading dele", arbiter_stdin)
+        self.assertIn("sem cabeçalho adicional", arbiter_stdin)
+        self.assertIn("Não rode build nem testes", arbiter_stdin)
+        self.assertIn("-- Revise", arbiter_stdin)
+
     def test_legacy_reviewer_calls_still_work_without_role(self):
         self.set_arbiter_profile({"model": MODEL, "effort": "high", "runner": "codex"})
         self.set_profile({"model": MODEL, "effort": EFFORT, "runner": "codex"})
@@ -486,8 +524,12 @@ class CodexImplementer(CodexRunnerBase):
         self.assertIn("--ignore-rules", call["args"])
         self.assertNotIn("-s", call["args"])
         self.assertIn("Você é o implementador", call["stdin"])
-        self.assertIn("user story do Demo", call["stdin"])
-        self.assertIn("Co-Authored-By: Codex gpt-6-luna", call["stdin"])
+        self.assertIn(sk_handoff.REPORT_HEADING, call["stdin"])
+        self.assertIn("docs/HISTORIAS.md", call["stdin"])
+        self.assertIn("comando build", call["stdin"])
+        self.assertIn(
+            "Co-Authored-By: gpt-6-luna <noreply@exemplo.test>", call["stdin"]
+        )
         self.assertNotIn("GITHUB_TOKEN", call["env"])
         self.assertEqual(Path(result["result_file"]).parent, self.run_dir / "evidence")
         record = json.loads((self.run_dir / "external-agents/US-999.json").read_text())

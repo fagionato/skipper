@@ -80,6 +80,8 @@ RUNTIME_FILES = (
     "sk_metrics.py",
     "sk_wait.py",
     "sk_config.py",
+    "sk_handoff.py",
+    "sk_preamble.py",
 )
 
 

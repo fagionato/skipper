@@ -444,6 +444,13 @@ Saída: checklist com o comando de correção de cada item, sempre com caminho a
 `~/.codex/skills/skipper`, OpenCode, Muse e DSH — os dois últimos confirmados por probe) e as
 definições globais de agente (`~/.claude/agents/skipper-*.md`, agentes do OpenCode).
 
+O runner OpenCode procura os agentes primeiro em `<worktree>/.opencode/agents/` e depois no
+diretório global (`~/.config/opencode/agents/` ou `$XDG_CONFIG_HOME/opencode/agents/`). Uma
+definição na worktree sombreia a global, a mesma precedência do próprio OpenCode; o runner
+valida a política de permissões contra o arquivo encontrado e só ela (o corpo do arquivo do
+projeto é confiável). O `doctor` (S8) deve avisar quando houver definição local `skipper-*`
+divergente da global instalada.
+
 ## 10. Convivência com as skills atuais
 
 - Nenhum arquivo das skills atuais é alterado. Nomes novos (`skipper`, `skipper-implementador`…)

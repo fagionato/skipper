@@ -34,9 +34,9 @@ from pathlib import Path
 
 import sk_claude_profile
 import sk_codex_profile
-import sk_config
+import sk_handoff
 import sk_opencode_runner as oc
-import sk_state
+import sk_preamble
 from sk_opencode_runner import Usage, git, now, terminate
 
 ROLE = "reviewer_risk"
@@ -63,29 +63,6 @@ GIT_NO_PUSH = (
     ("url.file:///dev/null/.pushInsteadOf", "ssh://"),
     ("url.file:///dev/null/.pushInsteadOf", "git@"),
 )
-PREAMBLE = """Você é o implementador (e, nas rodadas de correção, o corretor) de uma user story do {project}
-delegada pela skill `skipper`, rodando no Codex sem interação humana: o orquestrador lê
-somente a sua última mensagem e o que ficou no Git. Siga o pedido abaixo e os limites de
-`AGENTS.md` e `CLAUDE.md` da raiz desta worktree.
-
-Limites:
-- Trabalhe só nesta worktree e na branch atual. O sandbox nega o resto da pasta pessoal; não tente
-  contorná-lo.
-- Não publique, não abra PR nem faça merge: nada de `git push`, `pull`, `fetch`, `rebase`, `switch`,
-  `worktree`, `stash`, `clean`, `reset --hard`, `gh`, `curl` ou `wget`. Não reescreva histórico. Não
-  marque critérios em `STORIES.md`, não edite `SPEC.md` nem toque no checkout principal.
-- {verify_instruction}
-- Não faça perguntas: se faltar algo indispensável, preserve o que é seguro, pare e reporte.
-- Commits em PT-BR, curtos, com o trailer `Co-Authored-By: Codex {model} <noreply@openai.com>`.
-
-Deixe a árvore limpa antes de encerrar. Comece a última mensagem com o cabeçalho
-`## Relatório final` e inclua arquivos e motivos, commits, comandos e resultados, a evidência de
-cada critério, aprendizados candidatos e dúvidas.
-
----
-
-"""
-
 
 def nfc(value):
     return unicodedata.normalize("NFC", str(value))
@@ -497,38 +474,6 @@ def make_context(args):
                    args.env, state_root=state_root)
 
 
-def verify_instruction(config):
-    verify = config["verify"]
-    parts = []
-    if verify.get("build"):
-        parts.append(f"`{verify['build']}`")
-    if verify.get("focused"):
-        parts.append(f"`{verify['focused'].replace('{tests}', '...')}`")
-    if not parts:
-        return "Não há comandos de build/teste declarados em `[verify]` do `.skipper.toml`; não invente comandos e reporte o que precisar."
-    return "Rode " + " e ".join(parts) + " em primeiro plano; não rode a suíte completa."
-
-
-def project_label(run, worktree=None):
-    """Nome do projeto do run (state.project) ou do adaptador; fallback neutro."""
-    if run:
-        try:
-            state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
-            name = sk_state.project_name(state, default="")
-            if name:
-                return name
-        except (OSError, ValueError, AttributeError):
-            pass
-    if worktree:
-        try:
-            project = sk_state.configured_project(worktree)
-        except sk_config.ConfigError as exc:
-            raise Usage(str(exc)) from exc
-        if project and project.get("name"):
-            return project["name"]
-    return "Skipper"
-
-
 def cmd_run(args):
     arbiter = args.role == ARBITER
     implementer = args.role in IMPLEMENTER_ROLES
@@ -608,12 +553,8 @@ def cmd_run(args):
             label = f"{args.role}-{args.unit}"
         ticket = oc.final_review_ticket(args)
         prompt = oc.final_prompt(ticket, prompt)
-        if implementer:
-            prompt = PREAMBLE.format(
-                model=model,
-                project=project_label(args.run, ctx.worktree),
-                verify_instruction=verify_instruction(ctx.config),
-            ) + prompt
+        preamble = sk_preamble.build(ctx.config, args.role, RUNNER, model)
+        prompt = preamble.rstrip() + "\n\n---\n\n" + prompt
         result = execute(
             ctx, model, effort, prompt, oc.out_dir_for(args), label,
             args.run, args.unit, int(args.timeout_minutes * 60), int(args.idle_minutes * 60),
@@ -707,7 +648,7 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         result = args.handler(args)
-    except (Usage, OSError, subprocess.SubprocessError) as exc:
+    except (Usage, OSError, subprocess.SubprocessError, sk_handoff.HandoffError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sk_codex_profile
+import sk_handoff
 import sk_metrics
 import sk_muse_runner as runner
 import sk_quota
@@ -99,6 +100,15 @@ class MuseRunner(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Teste")
         self.git("config", "user.email", "teste@example.invalid")
+        (self.repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[docs]\nagent_rules = "GUIA.md"\nspec = "docs/ESPEC.md"\n'
+            'stories = "docs/HISTORIAS.md"\nbugs = "docs/DEFEITOS.md"\n\n'
+            '[commit]\nlang = "pt-BR"\n'
+            'trailer_template = "Co-Authored-By: {model} <noreply@exemplo.test>"\n\n'
+            '[verify]\nbuild = "comando build"\nfocused = "comando test {tests}"\n',
+            encoding="utf-8",
+        )
         (self.repo / "README.md").write_text("fixture\n", encoding="utf-8")
         self.git("add", ".")
         self.git("commit", "-qm", "Fixture")
@@ -227,6 +237,50 @@ class MuseRunner(unittest.TestCase):
         evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
         self.assertEqual(evidence["runner"], "muse")
         self.assertEqual(evidence["model"], MODEL)
+
+    def prompt_text(self, result):
+        path = Path(result["result_file"])
+        prompt = path.with_name(path.name.replace(".result.json", ".prompt.md"))
+        return prompt.read_text(encoding="utf-8")
+
+    def test_implementer_prompt_file_receives_the_common_preamble(self):
+        code, result = self.run_implementer()
+        self.assertEqual(code, 0, result)
+        text = self.prompt_text(result)
+        self.assertIn("Você é o implementador", text)
+        self.assertIn(sk_handoff.REPORT_HEADING, text)
+        self.assertIn("docs/HISTORIAS.md", text)
+        self.assertIn("Co-Authored-By: muse-ember-1.1 <noreply@exemplo.test>", text)
+        self.assertIn("Trabalhe na US-999.", text)
+        self.assertLess(
+            text.index("Você é o implementador"), text.index("Trabalhe na US-999.")
+        )
+
+    def test_reviewer_prompt_file_receives_read_only_preamble(self):
+        self.spec(text="Parecer da rodada.")
+        self.set_profile(self.roles(
+            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
+        ))
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 0, result)
+        text = self.prompt_text(result)
+        self.assertIn("Você é o revisor adversarial", text)
+        self.assertNotIn(sk_handoff.REPORT_HEADING, text)
+        self.assertIn("começando pelo primeiro heading dele", text)
+        self.assertIn("sem cabeçalho adicional", text)
+        self.assertIn("Não rode build nem testes", text)
+        self.assertIn("Trabalhe na US-999.", text)
+
+    def test_missing_adapter_keys_fail_closed_before_launch(self):
+        (self.repo / ".skipper.toml").unlink()
+        code, result = self.run_implementer()
+        self.assertEqual(code, 2, result)
+        self.assertIn("docs.stories", result["error"])
+        self.assertEqual(self.exec_argvs(), [])
 
     def test_implementer_dirty_tree_is_incomplete(self):
         self.spec(scenario="touch")

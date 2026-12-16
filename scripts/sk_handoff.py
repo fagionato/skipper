@@ -24,6 +24,8 @@ import sk_config
 import sk_queue
 
 REPORT_HEADING = "## Relatório final"
+# Caminho apenas calculado no import; o template é lido sob demanda em render_handoff/CLI.
+# Os runners usam só constantes e format_trailer, então o runtime copiado não precisa do arquivo.
 TEMPLATE_PATH = (
     Path(__file__).resolve().parents[1]
     / "skill"
