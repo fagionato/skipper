@@ -18,9 +18,9 @@ SKILL_DIR = REPO / "skill"
 REFERENCES = SKILL_DIR / "references"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 
-# Referências de harness/runner planejadas para a S6d; podem ser citadas no
-# SKILL.md desde que marcadas com "(S6d)" na linha da citação.
-PENDING_S6D = {
+# Referências de harness/runner entregues na S6d; o teste de subcomandos valida
+# todas as referências existentes (REFERENCES.glob("*.md")) contra o --help real.
+S6D_REFERENCES = {
     "harness-e-modelos.md",
     "harness-claude.md",
     "harness-codex.md",
@@ -31,6 +31,8 @@ PENDING_S6D = {
     "runner-muse.md",
     "runner-opencode.md",
 }
+# Pendências da S6c zeradas depois da entrega da S6d.
+PENDING_S6D = set()
 
 REFERENCE_RE = re.compile(r"references/([A-Za-z0-9_.-]+\.md)\b")
 SCRIPT_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(sk_[a-z0-9_]+\.py)\b")
@@ -353,7 +355,7 @@ class FrontmatterTests(unittest.TestCase):
 
 
 class ReferenceTests(unittest.TestCase):
-    def test_every_reference_cited_in_skill_exists_or_is_tagged_s6d(self):
+    def test_every_reference_cited_in_skill_exists(self):
         text = SKILL_MD.read_text(encoding="utf-8")
         cited = set()
         problems = []
@@ -362,11 +364,7 @@ class ReferenceTests(unittest.TestCase):
                 cited.add(name)
                 if (REFERENCES / name).is_file():
                     continue
-                if name in PENDING_S6D and "(S6d)" in line:
-                    continue
-                problems.append(
-                    f"linha {number}: references/{name} não existe ou não está marcada (S6d)"
-                )
+                problems.append(f"linha {number}: references/{name} não existe")
         self.assertEqual(problems, [])
         self.assertTrue(cited)
 
@@ -378,9 +376,26 @@ class ReferenceTests(unittest.TestCase):
         self.assertIn("handoff-templates.md", cited)
         self.assertIn("contrato-saida.md", cited)
 
-    def test_pending_s6d_list_only_contains_known_harness_runner_files(self):
-        for name in PENDING_S6D:
-            self.assertRegex(name, r"^(harness|runner)-[a-z0-9-]+\.md$")
+    def test_pending_s6d_list_is_empty_and_s6d_references_exist(self):
+        self.assertEqual(PENDING_S6D, set())
+        doc_names = {path.name for path in doc_files()}
+        for name in S6D_REFERENCES:
+            with self.subTest(name=name):
+                self.assertRegex(name, r"^(harness|runner)-[a-z0-9-]+\.md$")
+                self.assertTrue((REFERENCES / name).is_file())
+                self.assertIn(name, doc_names)
+
+    def test_cli_validation_covers_every_s6d_reference(self):
+        texts = {
+            str((REFERENCES / name).relative_to(REPO)): (REFERENCES / name).read_text(
+                encoding="utf-8"
+            )
+            for name in S6D_REFERENCES
+        }
+        for label, text in texts.items():
+            with self.subTest(label=label):
+                self.assertTrue(COMMAND_RE.search(text), f"{label} não cita comando/flag")
+        self.assertEqual(validate_documents(texts), [])
 
 
 class CliCitationTests(unittest.TestCase):
