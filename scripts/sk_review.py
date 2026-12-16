@@ -12,9 +12,14 @@ tem o próprio ciclo/orçamento, como no desenho original de bugs em etapas.
   (`approved`/`changes`);
 - `review-cancel` libera uma reserva ainda não vinculada sem consumir orçamento; se o
   revisor já foi vinculado, o cancelamento consome a rodada;
+- o primeiro lançamento de uma rodada reservada grava `launched_at`/pid/runner; um
+  segundo lançamento antes do bind é recusado, e relançar exige `review-cancel` (reserva
+  sem vínculo) + novo `review-begin`;
 - `resume` de um `error` com `step = review_limit` exige diagnóstico estruturado
   `{unit, cause, corrective_action, evidence}` (campos extras entram no fingerprint; o
-  objeto inteiro normalizado) e abre um novo ciclo; o mesmo fingerprint é recusado.
+  objeto inteiro normalizado; `evidence` precisa ser texto/lista/objeto não vazio — bool,
+  número, nulo e contêiner vazio são recusados) e abre um novo ciclo; o mesmo fingerprint
+  é recusado.
 - A rodada extra (`review_budget + 1`) só existe com `review_extra_with_author = true` e
   aprovação literal do autor. Faltar essa aprovação recusa a reserva sem gravar `error`
   (é pergunta ao autor); `error/review_limit` só ocorre quando o orçamento inteiro,
@@ -22,16 +27,19 @@ tem o próprio ciclo/orçamento, como no desenho original de bugs em etapas.
 
 O caminho Android (`sk_delivery.py`) continua com o próprio `review_limit` e orçamento
 de correção (2 + 3ª com aprovação do autor). Este módulo não altera nem substitui a
-máquina de entrega Android: comandos `review-*` recusam unidade `android` no
-`sk_state.py`, enquanto `review-final`/`test-gate`/`merge` Android seguem no
-`sk_delivery`. Os contadores são distintos (`state["reviews"]` × `queue[i].delivery`),
-então não disputam orçamento nem sobrescrevem um ao outro.
+máquina de entrega Android: comandos `review-*` valem também para a unidade Android
+regular (rodada 1 em paralelo à revisão final), mas para ela NUNCA leem nem incrementam
+`queue.*.rounds.review` — esse campo é a semente legada do `import_budget` do
+`sk_delivery` e o orçamento regular Android vive só em `state["reviews"]`. O caminho
+`--final-review`/`test-gate`/`merge` Android segue no `sk_delivery`, com contadores
+próprios (`queue[i].delivery`), sem disputar orçamento com este módulo.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 
 DIAGNOSIS_KEYS = ("unit", "cause", "corrective_action", "evidence")
@@ -117,6 +125,10 @@ def _unit(state: dict, unit_id: str) -> dict:
     raise ReviewError("review_unit", f"unidade {unit_id} não pertence à fila do run")
 
 
+def _is_android(unit: dict) -> bool:
+    return str(unit.get("platform") or "").strip().lower() == "android"
+
+
 def _entry(
     state: dict,
     unit_id: str,
@@ -134,7 +146,10 @@ def _entry(
     entry = reviews.get(review_key)
     if not isinstance(entry, dict):
         if legacy_rounds is None:
-            legacy = (unit.get("rounds") or {}).get("review", 0)
+            if _is_android(unit) or review_key != unit_id:
+                legacy = 0
+            else:
+                legacy = (unit.get("rounds") or {}).get("review", 0)
         else:
             legacy = legacy_rounds
         if isinstance(legacy, bool) or not isinstance(legacy, int) or legacy < 0:
@@ -325,9 +340,9 @@ def begin(
         "author_approval": approval if extra_author else None,
     }
     cycle.setdefault("rounds", []).append(record)
-    # O contador legado da unidade só vale para a revisão regular da unidade; etapas
-    # de bug mantêm contadores próprios e não inflam o orçamento legado Android.
-    if review_key == unit_id:
+    # O contador legado da unidade só vale para a revisão regular não Android; etapas
+    # de bug mantêm contadores próprios e a unidade Android usa só state["reviews"].
+    if review_key == unit_id and not _is_android(unit):
         rounds = unit.setdefault("rounds", {})
         if not isinstance(rounds, dict):
             rounds = {"review": 0, "fix": 0}
@@ -508,7 +523,7 @@ def cancel(
                 "consumed": False,
             }
         )
-        if review_key == unit_id:
+        if review_key == unit_id and not _is_android(unit):
             rounds = unit.get("rounds")
             if isinstance(rounds, dict):
                 previous = rounds.get("review", 0)
@@ -544,8 +559,16 @@ def require_reserved(
     round_no: int,
     *,
     key: str | None = None,
+    now: str | None = None,
+    pid: int | None = None,
+    runner: str | None = None,
+    mark: bool = True,
 ) -> dict:
-    """Confere, sem mutar o estado, que a rodada está reservada e é vinculável."""
+    """Confere a reserva e, por padrão, registra `launched_at` na rodada.
+
+    Uma mesma rodada não pode ser lançada duas vezes antes do bind; para relançar é
+    preciso `review-cancel` (reserva ainda sem vínculo) e novo `review-begin`.
+    """
     review_key = key or unit_id
     reviews = state.get("reviews") if isinstance(state, dict) else None
     entry = reviews.get(review_key) if isinstance(reviews, dict) else None
@@ -575,23 +598,42 @@ def require_reserved(
             f"{review_key}: rodada {round_no} está {record.get('status')!r}; "
             "só uma rodada reservada e ainda sem revisor é vinculável",
         )
+    if record.get("launched_at"):
+        raise ReviewError(
+            "review_relaunch",
+            f"{review_key}: rodada {round_no} já foi lançada em {record['launched_at']}"
+            + (
+                f" (pid {record.get('launch_pid')})"
+                if record.get("launch_pid") is not None
+                else ""
+            )
+            + "; para relançar use `review-cancel` e novo `review-begin`",
+        )
+    launched_at = None
+    if mark:
+        launched_at = now or datetime.now().astimezone().isoformat(
+            timespec="seconds"
+        )
+        record["launched_at"] = launched_at
+        if pid is not None:
+            record["launch_pid"] = pid
+        if runner:
+            record["launch_runner"] = runner
     return {
         "unit": unit_id,
         "key": review_key,
         "cycle": cycle.get("cycle"),
         "round": round_no,
-        "budget": None,
+        "launched_at": launched_at,
     }
 
 
 def _nonempty_evidence(value) -> bool:
-    if value is None:
-        return False
     if isinstance(value, str):
         return bool(value.strip())
     if isinstance(value, (list, dict)):
         return bool(value)
-    return True
+    return False
 
 
 def validate_diagnosis(diagnosis, expected_unit: str | None = None):

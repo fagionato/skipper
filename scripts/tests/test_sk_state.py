@@ -623,6 +623,42 @@ class ErrorStateTests(unittest.TestCase):
             proc = sk_state_script("set", "--run", run_dir, "status", "error")
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual((run_dir / "state.json").read_bytes(), original)
+            # Rounds de etapas do plano também são protegidos.
+            step_run = Path(tmp) / "runs" / "run-step-rounds"
+            step_run.mkdir(parents=True, exist_ok=True)
+            sk_state.save_state(
+                step_run,
+                {
+                    "schema": 1,
+                    "run_id": "run-step-rounds",
+                    "status": "running",
+                    "queue": [
+                        {
+                            "id": "BUG-224",
+                            "status": "in_progress",
+                            "execution_plan": {
+                                "current_step": "E1",
+                                "steps": [
+                                    {
+                                        "id": "E1",
+                                        "status": "implementing",
+                                        "rounds": {"review": 2, "fix": 1},
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                },
+            )
+            original = (step_run / "state.json").read_bytes()
+            for path, value in (
+                ("queue.0.execution_plan.steps.0.rounds.review", "0"),
+                ("queue.0.execution_plan.steps.0.rounds.fix", "0"),
+                ("queue.0.execution_plan.steps.0.rounds", '{"review": 0}'),
+            ):
+                proc = sk_state_script("set", "--run", step_run, path, value)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertEqual((step_run / "state.json").read_bytes(), original)
 
     def test_emit_transition_dispara_apos_salvar_e_init_emite_none_running(self):
         with tempfile.TemporaryDirectory() as tmp:

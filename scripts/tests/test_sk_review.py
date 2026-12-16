@@ -11,6 +11,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+import sk_review  # noqa: E402
 import sk_state  # noqa: E402
 
 
@@ -500,6 +501,23 @@ class ReviewResumeDiagnosisTests(ReviewBase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(len(self.state()["reviews"]["US-001"]["diagnoses"]), 2)
 
+    def test_diagnostico_recusa_evidence_booleana_numerica_ou_vazia(self):
+        self.trigger_limit()
+        base = {
+            "unit": "US-001",
+            "cause": "evidência inválida",
+            "corrective_action": "corrigir",
+            "evidence": "válida",
+        }
+        for bad in (False, True, 0, 1, 1.5, None, "", "   ", [], {}):
+            with self.subTest(evidence=bad):
+                proc = self.resume("continuar", dict(base, evidence=bad))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(self.state()["status"], "error")
+        # Texto/list/dict não vazios seguem válidos.
+        proc = self.resume("continuar", base)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
 
 class ReviewCancelTests(ReviewBase):
     def test_cancel_sem_revisor_devolve_orcamento_e_vinculado_consome(self):
@@ -547,8 +565,8 @@ class ReviewCancelTests(ReviewBase):
         self.bind(2, "rev-2")
 
 
-class ReviewAndroidRefusalTests(ReviewBase):
-    def test_comandos_review_recusam_unidade_android(self):
+class AndroidRegularReviewTests(ReviewBase):
+    def test_review_begin_bind_complete_funciona_para_android_sem_tocar_rounds_legado(self):
         state = self.state()
         state["queue"].append(
             {
@@ -556,31 +574,83 @@ class ReviewAndroidRefusalTests(ReviewBase):
                 "title": "Android",
                 "status": "pending",
                 "platform": "android",
+                "rounds": {"review": 2, "fix": 1},
             }
         )
         sk_state.save_state(self.run_dir, state)
-        report = self.report("android.md", "relatório")
-        for command in (
-            ["review-begin"],
-            ["review-bind", "--round", "1", "--reviewer-id", "rev-a"],
-            [
-                "review-complete",
-                "--round",
-                "1",
-                "--report",
-                str(report),
-                "--result",
-                "approved",
-            ],
-            ["review-cancel", "--round", "1"],
-        ):
-            proc = self.fails(
-                command[0], "--run", self.run_dir, "--unit", "US-003", *command[1:]
-            )
-            self.assertIn("android", proc.stderr.lower())
+        # rounds.review=2 legado não é lido como orçamento: rodada 1 nasce sem exigir aprovação.
+        first = self.ok(
+            "review-begin", "--run", self.run_dir, "--unit", "US-003"
+        )
+        self.assertEqual((first["round"], first["cycle"]), (1, 1))
         state = self.state()
-        self.assertEqual(state["status"], "running")
-        self.assertNotIn("US-003", state.get("reviews", {}))
+        unit = next(u for u in state["queue"] if u["id"] == "US-003")
+        self.assertEqual(unit["rounds"], {"review": 2, "fix": 1})
+        entry = state["reviews"]["US-003"]
+        self.assertEqual(entry["cycles"][0]["legacy_rounds"], 0)
+        self.bind(1, "rev-android", unit="US-003")
+        report = self.report("android-r1.md", "revisão regular android")
+        self.complete(1, report, "changes", unit="US-003")
+        state = self.state()
+        unit = next(u for u in state["queue"] if u["id"] == "US-003")
+        self.assertEqual(unit["rounds"], {"review": 2, "fix": 1})
+        second = self.ok(
+            "review-begin", "--run", self.run_dir, "--unit", "US-003"
+        )
+        self.assertEqual(second["round"], 2)
+        # O orçamento de correção Android em sk_delivery não é alterado por review-*.
+        import sk_delivery
+
+        self.assertEqual(
+            sk_delivery.round_approval(3, "aprovação do autor"), "aprovação do autor"
+        )
+        with self.assertRaises(sk_delivery.DeliveryError):
+            sk_delivery.round_approval(3, None)
+
+    def test_require_reserved_registra_launched_at_e_recusa_segundo_lancamento(self):
+        self.begin()
+        state = self.state()
+        result = sk_review.require_reserved(
+            state,
+            "US-001",
+            1,
+            now="2026-12-16T10:00:00-03:00",
+            pid=4321,
+            runner="teste",
+        )
+        self.assertEqual(result["launched_at"], "2026-12-16T10:00:00-03:00")
+        record = state["reviews"]["US-001"]["cycles"][0]["rounds"][0]
+        self.assertEqual(record["launch_pid"], 4321)
+        self.assertEqual(record["launch_runner"], "teste")
+        with self.assertRaises(sk_review.ReviewError) as caught:
+            sk_review.require_reserved(
+                state,
+                "US-001",
+                1,
+                now="2026-12-16T10:05:00-03:00",
+                pid=9999,
+                runner="teste",
+            )
+        self.assertEqual(caught.exception.check, "review_relaunch")
+        self.assertIn("review-cancel", caught.exception.detail)
+        self.assertIn("review-begin", caught.exception.detail)
+        # Relançamento explícito: review-cancel (reserva sem vínculo) + novo review-begin.
+        sk_state.save_state(self.run_dir, state)
+        self.ok(
+            "review-cancel", "--run", self.run_dir, "--unit", "US-001", "--round", "1"
+        )
+        again = self.begin()
+        self.assertEqual((again["round"], again["cycle"]), (1, 1))
+        state = self.state()
+        relaunch = sk_review.require_reserved(
+            state,
+            "US-001",
+            1,
+            now="2026-12-16T10:10:00-03:00",
+            pid=5555,
+            runner="teste",
+        )
+        self.assertEqual(relaunch["launched_at"], "2026-12-16T10:10:00-03:00")
 
 
 class StepBudgetMixin(ReviewBase):

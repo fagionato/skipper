@@ -510,8 +510,6 @@ def cmd_run(args):
             raise Usage("--unit é obrigatório (só o árbitro do pré-voo, sem --run, dispensa)")
     elif not oc.UNIT_ID.fullmatch(args.unit):
         raise Usage("unidade inválida")
-    if review and not args.final_review and args.run:
-        oc.require_review_reservation(args.run, args.unit, args.review_round)
     prompt = Path(args.prompt_file).read_text(encoding="utf-8")
     if not prompt.strip():
         raise Usage("prompt vazio")
@@ -549,6 +547,14 @@ def cmd_run(args):
                     "quota": quota}
     ctx = make_context(args)
     try:
+        if review and not args.final_review and args.run:
+            oc.require_review_reservation(
+                args.run,
+                args.unit,
+                args.review_round,
+                runner="codex",
+                mark=not args.dry_run,
+            )
         if args.dry_run:
             return {"dry_run": True,
                     "argv": ctx.exec_args(model, effort, "<last-message>", args.session),

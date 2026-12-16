@@ -1055,13 +1055,34 @@ def _guard_manual_state_update(before: dict, after: dict):
         for unit in after.get("queue", [])
         if isinstance(unit, dict)
     }
+    def step_rounds(unit: dict):
+        plan = unit.get("execution_plan") if isinstance(unit, dict) else None
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        if not isinstance(steps, list):
+            return None
+        return [
+            (
+                item.get("id", index) if isinstance(item, dict) else index,
+                item.get("rounds") if isinstance(item, dict) else None,
+            )
+            for index, item in enumerate(steps)
+        ]
+
     for uid in sorted(set(old_units) | set(new_units), key=str):
-        old_rounds = (old_units.get(uid) or {}).get("rounds")
-        new_rounds = (new_units.get(uid) or {}).get("rounds")
+        old_unit = old_units.get(uid) or {}
+        new_unit = new_units.get(uid) or {}
+        old_rounds = old_unit.get("rounds")
+        new_rounds = new_unit.get("rounds")
         if old_rounds != new_rounds:
             raise sk_delivery.DeliveryError(
                 "protected_evidence",
                 f"queue.{uid}.rounds: campo protegido; use `review-*`/`step`",
+            )
+        if step_rounds(old_unit) != step_rounds(new_unit):
+            raise sk_delivery.DeliveryError(
+                "protected_evidence",
+                f"queue.{uid}.execution_plan.steps.*.rounds: campo protegido; "
+                "use `step`/`review-*`",
             )
 
 
@@ -1594,18 +1615,6 @@ def _review_guard_running(state: dict, action: str) -> None:
         die(f"{action} exige run running; status atual: {status}")
 
 
-def _review_reject_android(state: dict, unit_id: str) -> None:
-    base = str(unit_id or "").split("#", 1)[0]
-    for unit in state.get("queue", []):
-        if isinstance(unit, dict) and unit.get("id") == base:
-            if str(unit.get("platform") or "").strip().lower() == "android":
-                die(
-                    f"{base} é unidade android; review-* não se aplica "
-                    "(use review-final/sk_delivery)"
-                )
-            return
-
-
 def cmd_review_begin(args) -> int:
     run_dir = resolve_run_dir(args)
     unit_id = str(args.unit or "").strip()
@@ -1614,7 +1623,6 @@ def cmd_review_begin(args) -> int:
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-begin")
-        _review_reject_android(state, unit_id)
         config = _state_config(state)
         try:
             result = sk_review.begin(
@@ -1648,7 +1656,6 @@ def cmd_review_bind(args) -> int:
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-bind")
-        _review_reject_android(state, unit_id)
         try:
             result = sk_review.bind(
                 state, unit_id, args.round, args.reviewer_id, now_local()
@@ -1673,7 +1680,6 @@ def cmd_review_complete(args) -> int:
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-complete")
-        _review_reject_android(state, unit_id)
         try:
             result = sk_review.complete(
                 state,
@@ -1704,7 +1710,6 @@ def cmd_review_cancel(args) -> int:
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-cancel")
-        _review_reject_android(state, unit_id)
         try:
             result = sk_review.cancel(
                 state,

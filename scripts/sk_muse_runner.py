@@ -586,8 +586,6 @@ def cmd_run(args):
     approval = oc.check_author_approval(
         args.review_round, args.author_approved, config
     )
-    if review and args.run:
-        oc.require_review_reservation(args.run, args.unit, args.review_round)
     model, effort = resolve_profile(args)
     branch = git(args.worktree, "branch", "--show-current")
     if branch in ("", "main", "master"):
@@ -624,6 +622,14 @@ def cmd_run(args):
                 "quota": quota,
             }
     ctx = Context(args.worktree)
+    if review and args.run:
+        oc.require_review_reservation(
+            args.run,
+            args.unit,
+            args.review_round,
+            runner="muse",
+            mark=not args.dry_run,
+        )
     if args.dry_run:
         out_dir = oc.out_dir_for(args)
         return {

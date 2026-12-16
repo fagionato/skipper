@@ -323,6 +323,9 @@ class MuseRunner(unittest.TestCase):
         self.assertIn("incomplete", [e["type"] for e in result["errors"]])
 
     def test_reviewer_exige_rodada_reservada_antes_de_lancar(self):
+        self.set_profile(self.roles(
+            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
+        ))
         state_path = self.run_dir / "state.json"
         state = json.loads(state_path.read_text())
         state.pop("reviews", None)

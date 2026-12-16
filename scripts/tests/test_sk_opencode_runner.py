@@ -820,6 +820,49 @@ class Runner(unittest.TestCase):
         self.assertEqual(code, 2, result)
         self.assertIn("orçamento", result["error"])
 
+    def test_reviewer_android_regular_usa_state_reviews_sem_inflar_rounds_legado(self):
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state["queue"] = [
+            {
+                "id": "US-999",
+                "title": "Android",
+                "status": "in_progress",
+                "platform": "android",
+                "rounds": {"review": 3, "fix": 1},
+            }
+        ]
+        state["reviews"] = reserved_reviews("US-999", (1,))
+        state_path.write_text(json.dumps(state))
+        with self.risk_reviewer():
+            code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "1")
+        self.assertEqual(code, 0, result)
+        saved = json.loads(state_path.read_text())
+        self.assertEqual(saved["queue"][0]["rounds"], {"review": 3, "fix": 1})
+        record = saved["reviews"]["US-999"]["cycles"][0]["rounds"][0]
+        self.assertIn("launched_at", record)
+        self.assertEqual(record["launch_pid"], os.getpid())
+        self.assertEqual(record["launch_runner"], "opencode")
+
+    def test_segundo_lancamento_da_mesma_rodada_antes_do_bind_e_recusado(self):
+        with self.risk_reviewer():
+            code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "1")
+            self.assertEqual(code, 0, result)
+            runner.record_path(
+                self.run_dir, "US-999", "reviewer_risk", 1
+            ).unlink()
+            launches = len(
+                [c for c in self.calls() if c["args"][:1] == ["run"]]
+            )
+            code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "1")
+        self.assertEqual(code, 2, result)
+        self.assertIn("review-cancel", result["error"])
+        self.assertIn("review-begin", result["error"])
+        self.assertEqual(
+            len([c for c in self.calls() if c["args"][:1] == ["run"]]),
+            launches,
+        )
+
     def test_reviewer_policy_denies_edits_commits_and_builds_and_cannot_disable_sandbox(self):
         rules = runner.parse_agent_rules(AGENT_FILE.with_name("skipper-revisor.md").read_text())
         self.assertEqual(

@@ -202,20 +202,42 @@ def check_author_approval(review_round, approval, config=None):
         raise Usage(exc.detail) from exc
 
 
-def require_review_reservation(run, unit, review_round):
-    """Exige rodada reservada e vinculável em `state["reviews"]` antes do revisor."""
+def require_review_reservation(
+    run, unit, review_round, *, runner="opencode", mark=True
+):
+    """Exige rodada reservada e vinculável e registra `launched_at` antes do revisor."""
     if not run:
         return None
-    try:
-        state = json.loads(
-            (Path(run) / "state.json").read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError) as exc:
-        raise Usage(f"estado do run ilegível para conferir reserva: {exc}") from exc
-    try:
-        return sk_review.require_reserved(state, unit, review_round)
-    except sk_review.ReviewError as exc:
-        raise Usage(exc.detail) from exc
+    run_dir = Path(run)
+    with sk_state.file_lock(run_dir):
+        try:
+            state = json.loads(
+                (run_dir / "state.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError) as exc:
+            raise Usage(
+                f"estado do run ilegível para conferir reserva: {exc}"
+            ) from exc
+        try:
+            result = sk_review.require_reserved(
+                state,
+                unit,
+                review_round,
+                now=sk_state.now_local(),
+                pid=os.getpid(),
+                runner=runner,
+                mark=mark,
+            )
+        except sk_review.ReviewError as exc:
+            raise Usage(exc.detail) from exc
+        if mark:
+            try:
+                sk_state.save_state(run_dir, state)
+            except SystemExit as exc:
+                raise Usage(
+                    "estado do run recusou registrar o lançamento da rodada"
+                ) from exc
+        return result
 
 
 # ---------------------------------------------------------------- política do agente
@@ -1345,8 +1367,6 @@ def cmd_run(args):
         approval = check_author_approval(
             args.review_round, args.author_approved, config
         )
-    if review and not args.final_review and args.run:
-        require_review_reservation(args.run, args.unit, args.review_round)
     model, variant = resolve_profile(args)
     agent = agent_for(args.role, config)
     failures = agent_file_check(args.worktree, agent, config=config)
@@ -1381,6 +1401,14 @@ def cmd_run(args):
             }
     ctx = make_context(args)
     try:
+        if review and not args.final_review and args.run:
+            require_review_reservation(
+                args.run,
+                args.unit,
+                args.review_round,
+                runner="opencode",
+                mark=not args.dry_run,
+            )
         if args.dry_run:
             return {
                 "dry_run": True,

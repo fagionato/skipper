@@ -34,8 +34,9 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   `waiting_user`.
 - `set`/`push` não tiram o run de `waiting_user`/`error` (só `resume`), não gravam
   `status = error` (só `fail`/review-limit) e protegem `reviews`, `resume_history`,
-  `error` e `queue.*.rounds` (e subchaves). `emit_transition(state, old, new)` é chamado
-  depois de persistir cada troca de status, inclusive `None → running` no `init`.
+  `error`, `queue.*.rounds` e `queue.*.execution_plan.steps.*.rounds` (e subchaves).
+  `emit_transition(state, old, new)` é chamado depois de persistir cada troca de status,
+  inclusive `None → running` no `init`.
 - `fail --step S --message M [--unit U] [--evidence E]` registra erro operacional/gate
   que não é pergunta ao autor. `resume --answer-file F [--diagnosis-file D]` só retoma
   `waiting_user`/`error` com resposta não vazia (gravada em `resume_history`); resposta
@@ -50,8 +51,9 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   `error` com `step = review_limit` só nasce quando o orçamento todo (inclusive a extra
   habilitada) esgotou ou quando não há extra.
 - Novo ciclo só com `resume` + diagnóstico `{unit, cause, corrective_action, evidence}`;
-  `evidence` aceita qualquer JSON não vazio, o objeto inteiro (inclusive chaves extras)
-  entra no fingerprint e fingerprint repetido é recusado.
+  `evidence` aceita texto não vazio, lista não vazia ou objeto não vazio (booleano,
+  número, nulo e contêiner vazio são recusados), o objeto inteiro (inclusive chaves
+  extras) entra no fingerprint e fingerprint repetido é recusado.
 - `step` (bug em etapas) usa `sk_review` com a chave `UNIDADE#ETAPA`: cada etapa tem o
   próprio ciclo/orçamento lido do adaptador; `--action review` exige `--reviewer-id`,
   `--report`, `--review-result` e `--action fix` respeita o mesmo orçamento (a 3ª rodada
@@ -59,12 +61,16 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   para `UNIDADE#ETAPA`).
 - Runners externos de revisor (`opencode`/`codex`/`muse`) conferem que a rodada está
   reservada e vinculável em `state["reviews"]` (`review-begin`) antes de lançar e derivam
-  `--review-round`/aprovação do orçamento do adaptador; `--final-review` Android continua
-  no `sk_delivery`.
+  `--review-round`/aprovação do orçamento do adaptador; o lançamento grava `launched_at`
+  (e pid/runner) na rodada reservada, e um segundo lançamento da mesma rodada antes do
+  bind é recusado (`review_relaunch`): para relançar use `review-cancel` na reserva sem
+  vínculo e novo `review-begin`. `--final-review` Android continua no `sk_delivery`.
 - O fluxo Android mantém o `review_limit` próprio em `sk_delivery.py` (correção 2 + 3ª
-  com aprovação do autor). O orçamento de `sk_review.py` vive em `state["reviews"]` e o
-  Android em `queue[i].delivery`; os comandos `review-*` recusam run fora de `running` e
-  unidade `android`, e não alteram o bloco `delivery` Android.
+  com aprovação do autor). `review-*` vale também para a unidade Android regular (rodada
+  1 em paralelo à revisão final) sem ler nem incrementar `queue.*.rounds.review` — esse
+  campo é semente legada do `import_budget` Android; o orçamento regular Android vive só
+  em `state["reviews"]`. O orçamento de correção/final Android vive em
+  `queue[i].delivery`; `review-*` exige run `running` e não altera o bloco Android.
 
 ## `sk_done.py`: `queue.on_done`
 
