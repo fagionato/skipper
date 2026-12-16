@@ -750,7 +750,7 @@ def dsh_state():
         "attempts": 0,
         "last_attempt_epoch": None,
         "heartbeat_seen": EPOCH - 3600,
-        "heartbeat_cron": "*/30 * * * *",
+        "heartbeat_cron": "7,37 * * * *",
         **sk_state.RECOVERY_DEFAULTS,
     }
     data["quota"] = quota.initial_state()
@@ -981,7 +981,7 @@ class DshPauseTests(unittest.TestCase):
 
     def test_valid_cron_enforces_charset_ranges_and_rejects_injection_payload(self):
         for valid in (
-            "*/30 * * * *",
+            "7,37 * * * *",
             "0 2 7 11 *",
             "1,2 5-10/2 1 12 0-7",
             "0 9 * * MON-FRI",
@@ -1004,7 +1004,7 @@ class DshPauseTests(unittest.TestCase):
             "* * * 13 *",
             "* * * * 8",
             "*/0 * * * *",
-            "*/30 * * * * #",
+            "7,37 * * * * #",
             "@daily",
             "0 9 * * FOOBAR",
             "0 9 * * MON-XXX",
@@ -1027,7 +1027,7 @@ class DshPauseTests(unittest.TestCase):
         pause = quota.dsh_pause_plan(data, schedule)
         restore = quota.dsh_restore_plan(data, data["recovery"]["quota_pause"])
         for plan in (pause, restore):
-            self.assertEqual(plan["restore_cron"], "*/30 * * * *")
+            self.assertEqual(plan["restore_cron"], "7,37 * * * *")
             self.assertNotIn("PWNED", plan.get("restore_command", ""))
             self.assertNotIn(";", plan.get("restore_command", ""))
         self.assertEqual(
@@ -1036,7 +1036,7 @@ class DshPauseTests(unittest.TestCase):
         )
         self.assertEqual(
             restore["command"],
-            "paseo heartbeat update hb-1 --cron '*/30 * * * *' --timezone America/Sao_Paulo",
+            "paseo heartbeat update hb-1 --cron '7,37 * * * *' --timezone America/Sao_Paulo",
         )
 
     def test_dst_ambiguous_wake_shifts_to_first_unambiguous_minute_both_folds(self):
@@ -1154,21 +1154,21 @@ class DshPauseTests(unittest.TestCase):
         self.assertEqual(pause["wake_at"], wake)
         self.assertEqual(pause["timezone"], "America/Sao_Paulo")
         self.assertEqual(pause["cron_once"], cron)
-        self.assertEqual(pause["restore_cron"], "*/30 * * * *")
+        self.assertEqual(pause["restore_cron"], "7,37 * * * *")
         self.assertEqual(
             pause["update_command"],
             f"paseo heartbeat update hb-1 --cron '{cron}' --timezone America/Sao_Paulo",
         )
         self.assertEqual(
             pause["restore_command"],
-            "paseo heartbeat update hb-1 --cron '*/30 * * * *' --timezone America/Sao_Paulo",
+            "paseo heartbeat update hb-1 --cron '7,37 * * * *' --timezone America/Sao_Paulo",
         )
         saved = sk_state.load_state(self.run_dir)
         self.assertEqual(
             saved["recovery"]["quota_pause"],
             {
                 "wake_at": wake,
-                "restore_cron": "*/30 * * * *",
+                "restore_cron": "7,37 * * * *",
                 "timezone": "America/Sao_Paulo",
             },
         )
@@ -1218,9 +1218,9 @@ class DshPauseTests(unittest.TestCase):
         released = quota.check(self.run_dir, dsh_collector(False), wake)
         self.assertEqual(released["action"], "continue")
         self.assertNotIn("dsh_pause", released)
-        self.assertEqual(released["dsh_restore"]["restore_cron"], "*/30 * * * *")
+        self.assertEqual(released["dsh_restore"]["restore_cron"], "7,37 * * * *")
         self.assertIn(
-            "paseo heartbeat update hb-1 --cron '*/30 * * * *' --timezone America/Sao_Paulo",
+            "paseo heartbeat update hb-1 --cron '7,37 * * * *' --timezone America/Sao_Paulo",
             released["dsh_restore"]["command"],
         )
         saved = sk_state.load_state(self.run_dir)
@@ -1232,7 +1232,7 @@ class DshPauseTests(unittest.TestCase):
         data = dsh_state()
         data["recovery"]["quota_pause"] = {
             "wake_at": wake,
-            "restore_cron": "*/30 * * * *",
+            "restore_cron": "7,37 * * * *",
             "timezone": "America/Sao_Paulo",
         }
         data["quota"] = {"action": "wait", "paused": True, "blocked": [], "warnings": []}
@@ -1289,10 +1289,10 @@ class DshPauseTests(unittest.TestCase):
             result["dsh_restore"],
             {
                 "heartbeat_id": "hb-1",
-                "restore_cron": "*/30 * * * *",
+                "restore_cron": "7,37 * * * *",
                 "timezone": "America/Sao_Paulo",
                 "command": (
-                    "paseo heartbeat update hb-1 --cron '*/30 * * * *' "
+                    "paseo heartbeat update hb-1 --cron '7,37 * * * *' "
                     "--timezone America/Sao_Paulo"
                 ),
             },
@@ -1307,7 +1307,7 @@ class DshPauseTests(unittest.TestCase):
         data = dsh_state()
         data["recovery"]["quota_pause"] = {
             "wake_at": wake,
-            "restore_cron": "*/30 * * * *",
+            "restore_cron": "7,37 * * * *",
             "timezone": "America/Sao_Paulo",
         }
         sk_state.save_state(self.run_dir, data)
@@ -1342,10 +1342,10 @@ class DshPauseTests(unittest.TestCase):
                 self.run_dir, "hb-1", wake, mode="heartbeat", quota_only=True
             )
         self.assertEqual(result["action"], "continue")
-        self.assertEqual(result["dsh_restore"]["restore_cron"], "*/30 * * * *")
+        self.assertEqual(result["dsh_restore"]["restore_cron"], "7,37 * * * *")
         self.assertEqual(
             result["dsh_restore"]["command"],
-            "paseo heartbeat update hb-1 --cron '*/30 * * * *' "
+            "paseo heartbeat update hb-1 --cron '7,37 * * * *' "
             "--timezone America/Sao_Paulo",
         )
         saved = sk_state.load_state(self.run_dir)
@@ -1370,7 +1370,7 @@ class DshPauseTests(unittest.TestCase):
                 self.run_dir, "hb-1", EPOCH + 120, mode="heartbeat", quota_only=True
             )
         self.assertEqual(result["action"], "continue")
-        self.assertEqual(result["dsh_restore"]["restore_cron"], "*/30 * * * *")
+        self.assertEqual(result["dsh_restore"]["restore_cron"], "7,37 * * * *")
         saved = sk_state.load_state(self.run_dir)
         self.assertNotIn("quota_pause", saved["recovery"])
         self.assertNotIn("restore_pending", saved["recovery"])
@@ -1394,10 +1394,10 @@ class DshPauseTests(unittest.TestCase):
                 self.run_dir, "hb-1", wake + 60, mode="heartbeat", quota_only=True
             )
         self.assertEqual(result["action"], "continue")
-        self.assertEqual(result["dsh_restore"]["restore_cron"], "*/30 * * * *")
+        self.assertEqual(result["dsh_restore"]["restore_cron"], "7,37 * * * *")
         self.assertEqual(
             result["dsh_restore"]["command"],
-            "paseo heartbeat update hb-1 --cron '*/30 * * * *' "
+            "paseo heartbeat update hb-1 --cron '7,37 * * * *' "
             "--timezone America/Sao_Paulo",
         )
         saved = sk_state.load_state(self.run_dir)
@@ -1458,7 +1458,7 @@ class DshPauseTests(unittest.TestCase):
         data = dsh_state()
         data["recovery"]["quota_pause"] = {
             "wake_at": wake,
-            "restore_cron": "*/30 * * * *",
+            "restore_cron": "7,37 * * * *",
             "timezone": "America/Sao_Paulo",
         }
         sk_state.save_state(self.run_dir, data)
@@ -1480,7 +1480,7 @@ class DshPauseTests(unittest.TestCase):
         data["recovery"].update(
             quota_pause={
                 "wake_at": wake,
-                "restore_cron": "*/30 * * * *",
+                "restore_cron": "7,37 * * * *",
                 "timezone": "America/Sao_Paulo",
             },
             attempts=3,
@@ -1498,7 +1498,7 @@ class DshPauseTests(unittest.TestCase):
             )
         self.assertEqual(result["action"], "stop")
         self.assertEqual(result["reason"], "resume_limit")
-        self.assertEqual(result["dsh_restore"]["restore_cron"], "*/30 * * * *")
+        self.assertEqual(result["dsh_restore"]["restore_cron"], "7,37 * * * *")
         self.assertIn("paseo heartbeat update hb-1", result["dsh_restore"]["command"])
         saved = sk_state.load_state(self.run_dir)
         self.assertEqual(saved["status"], "error")
@@ -1509,7 +1509,7 @@ class DshPauseTests(unittest.TestCase):
         data = state("codex")
         data["recovery"]["quota_pause"] = {
             "wake_at": EPOCH + 60,
-            "restore_cron": "*/30 * * * *",
+            "restore_cron": "7,37 * * * *",
             "timezone": "America/Sao_Paulo",
         }
         sk_state.save_state(self.run_dir, data)
