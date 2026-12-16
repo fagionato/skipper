@@ -16,8 +16,9 @@ mínimo e timeout curto, e imprime um JSON `{probe, ok, evidence, degraded_to}`:
   all            roda todos os probes; `evidence.probes` traz o resultado individual
 
 `ok: false` nunca vira suposição: `degraded_to` documenta a degradação correspondente (ver
-`skill/references/harness-muse.md`). Saída 0 = probe ok; 1 = capacidade não confirmada;
-2 = uso/erro. Nenhum teste unitário chama o `muse` real (subprocess é substituído).
+`skill/references/harness-muse.md`). Saída 0 = probe ok; 1 = capacidade não confirmada ou
+erro do probe; 2 = uso inválido (argparse/`--timeout`). Nenhum teste unitário chama o
+`muse` real (subprocess é substituído).
 """
 
 from __future__ import annotations
@@ -58,12 +59,14 @@ DEGRADED = {
         "continuação silenciosa; reconcilie pelo estado e pare para avisar o autor"
     ),
     "wake": (
-        "session-message indisponível ou não entregou: retomada degradada para sentinela "
-        "externa + aviso ao autor (sem injeção automática de mensagem)"
+        "session-message não confirmado a partir do contexto do probe (sem remetente "
+        "verificado): retomada degradada para sentinela externa + aviso ao autor (sem "
+        "injeção automática de mensagem)"
     ),
     "cron_create": (
-        "cron_create da sessão indisponível: retomada degradada para sentinela externa + "
-        "aviso ao autor (sem session-message se o probe wake também falhar)"
+        "cron_create/cron_delete da sessão não confirmados: não confie no cron para "
+        "retomada; faça degradação para sentinela externa + aviso ao autor e remova "
+        "manualmente o job se ficou resíduo"
     ),
     "background_wake": (
         "bash em segundo plano não acordou a sessão: use sk_wait.py em primeiro plano; sem "
@@ -175,8 +178,10 @@ def tool_results(events: list[dict]) -> list[dict]:
     ]
 
 
-def exec_args(model, effort, workspace, prompt_path, session_id, max_steps):
-    return [
+def exec_args(
+    model, effort, workspace, prompt_path, session_id, max_steps, no_session_log=False
+):
+    args = [
         MUSE,
         "exec",
         "--model",
@@ -190,21 +195,44 @@ def exec_args(model, effort, workspace, prompt_path, session_id, max_steps):
         "--prompt-file",
         str(prompt_path),
         "--json",
-        "--session-id",
-        session_id,
-        "--max-model-steps",
-        str(max_steps),
     ]
+    if no_session_log:
+        args.append("--no-session-log")
+    elif session_id is not None:
+        args.extend(["--session-id", session_id])
+    args.extend(["--max-model-steps", str(max_steps)])
+    return args
 
 
-def run_exec(workspace, model, effort, prompt, session_id, max_steps, timeout, filename):
+def run_exec(
+    workspace,
+    model,
+    effort,
+    prompt,
+    session_id,
+    max_steps,
+    timeout,
+    filename,
+    *,
+    no_session_log=False,
+    env=None,
+):
     workspace = Path(workspace)
     prompt_path = workspace / filename
     prompt_path.write_text(prompt.rstrip() + "\n", encoding="utf-8")
     proc = run_cmd(
-        exec_args(model, effort, workspace, prompt_path, session_id, max_steps),
+        exec_args(
+            model,
+            effort,
+            workspace,
+            prompt_path,
+            session_id,
+            max_steps,
+            no_session_log=no_session_log,
+        ),
         timeout=timeout,
         cwd=workspace,
+        env=env,
     )
     events = parse_events(proc.stdout)
     return {
@@ -213,6 +241,30 @@ def run_exec(workspace, model, effort, prompt, session_id, max_steps, timeout, f
         "output": exec_output(events),
         "stderr": proc.stderr or "",
     }
+
+
+def isolated_env(tmp, base=None):
+    """Ambiente com `XDG_DATA_HOME` temporário: sessões/crons do probe não ficam no store."""
+    data = Path(tmp) / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ if base is None else base)
+    env["XDG_DATA_HOME"] = str(data)
+    return env
+
+
+def observed_session_ids(events: list[dict]) -> set[str]:
+    """Ids de sessão efetivamente observados no stream JSONL do `muse exec`."""
+    ids = set()
+    for event in events:
+        stream = event.get("stream")
+        if (
+            isinstance(stream, dict)
+            and stream.get("kind") == "session"
+            and isinstance(stream.get("id"), str)
+            and stream["id"]
+        ):
+            ids.add(stream["id"])
+    return ids
 
 
 # ---------------------------------------------------------------- probes
@@ -295,17 +347,19 @@ def probe_usage(timeout=QUICK_TIMEOUT):
             )
         ):
             ok = True
+
+            def types(item):
+                return {
+                    "keys": sorted(item.keys()),
+                    "usedPercent": type(item["usedPercent"]).__name__,
+                    "resetsAtMs": type(item["resetsAtMs"]).__name__,
+                }
+
             evidence.update(
                 schema_version=1,
                 allowance_keys=sorted(allowance.keys()),
-                window={
-                    "usedPercent": window["usedPercent"],
-                    "resetsAtMs": window["resetsAtMs"],
-                },
-                weekly={
-                    "usedPercent": weekly["usedPercent"],
-                    "resetsAtMs": weekly["resetsAtMs"],
-                },
+                window=types(window),
+                weekly=types(weekly),
             )
         else:
             evidence["error"] = "usage JSON não tem schema 1 com allowance.window/weekly"
@@ -330,6 +384,7 @@ def probe_continue(timeout=DEFAULT_TIMEOUT, model=None, effort=None):
         "session_masked": mask_session(session_id),
     }
     with tempfile.TemporaryDirectory(prefix="skipper-muse-probe-continue-") as tmp:
+        env = isolated_env(tmp)
         first = run_exec(
             tmp,
             model,
@@ -339,7 +394,11 @@ def probe_continue(timeout=DEFAULT_TIMEOUT, model=None, effort=None):
             2,
             timeout,
             "prompt1.txt",
+            env=env,
         )
+        prompt1 = Path(tmp) / "prompt1.txt"
+        prompt1.unlink(missing_ok=True)
+        first_prompt_removed = not prompt1.exists()
         second = run_exec(
             tmp,
             model,
@@ -350,17 +409,27 @@ def probe_continue(timeout=DEFAULT_TIMEOUT, model=None, effort=None):
             2,
             timeout,
             "prompt2.txt",
+            env=env,
         )
     first_ok = first["rc"] == 0 and "OK" in first["output"]
     second_token = CONTINUE_TOKEN in second["output"]
+    observed_first = observed_session_ids(first["events"])
+    observed_second = observed_session_ids(second["events"])
+    same_session_id = (
+        observed_first == {session_id}
+        and observed_second == {session_id}
+    )
     evidence.update(
         first_rc=first["rc"],
         second_rc=second["rc"],
         first_has_ack=first_ok,
         second_has_token=second_token,
-        same_session_id=True,
+        first_prompt_removed=first_prompt_removed,
+        first_session_observed=bool(observed_first),
+        second_session_observed=bool(observed_second),
+        same_session_id=same_session_id,
     )
-    ok = first_ok and second["rc"] == 0 and second_token
+    ok = first_ok and second["rc"] == 0 and second_token and same_session_id
     return {
         "probe": "continue",
         "ok": ok,
@@ -388,6 +457,7 @@ def probe_wake(timeout=DEFAULT_TIMEOUT, model=None, effort=None):
             ],
             timeout=min(timeout, 30.0),
             input=f"Responda APENAS com a palavra {WAKE_TOKEN} e encerre o turno.",
+            env=getattr(session, "env", None),
         )
         data = {}
         try:
@@ -425,55 +495,76 @@ def probe_wake(timeout=DEFAULT_TIMEOUT, model=None, effort=None):
 
 
 def _cron_tool_probe(tmp, model, effort, timeout):
-    session_id = str(uuid.uuid4())
     prompt = (
         "Liste exatamente os nomes das ferramentas disponíveis para você nesta sessão, "
         "um por linha. Depois use a ferramenta muse.cron_create com a expressão exata "
-        "'7,37 * * * *' e prompt 'Responda apenas CRON-PROBE.' e em seguida use "
-        "muse.cron_list. Ao final responda os nomes das ferramentas disponíveis, um por "
-        "linha. Não use outras ferramentas."
+        "'7,37 * * * *' e prompt 'Responda apenas CRON-PROBE.'; em seguida use "
+        "muse.cron_list e confira o job criado; depois use muse.cron_delete para apagar "
+        "exatamente o job criado (use o id devolvido); em seguida use muse.cron_list "
+        "novamente e confirme que a lista está vazia. Ao final responda os nomes das "
+        "ferramentas disponíveis, um por linha. Não use outras ferramentas."
     )
     result = run_exec(
-        tmp, model, effort, prompt, session_id, 6, timeout, "prompt-cron.txt"
+        tmp,
+        model,
+        effort,
+        prompt,
+        None,
+        8,
+        timeout,
+        "prompt-cron.txt",
+        env=isolated_env(tmp),
     )
     events = result["events"]
     results = tool_results(events)
     created_id = None
     listed = False
-    create_seen = list_seen = False
+    delete_seen = False
+    final_list_seen = False
+    final_empty = False
+    create_seen = False
     for payload in results:
         facts = payload.get("correlation_facts")
         name = facts.get("tool_name") if isinstance(facts, dict) else None
+        outcome = facts.get("outcome") if isinstance(facts, dict) else None
         text = str(payload.get("text", ""))
         if name == "cron_create":
             create_seen = True
             match = re.search(r"Scheduled\s+([A-Za-z0-9_-]+)", text)
-            if match and (not isinstance(facts, dict) or facts.get("outcome") == "success"):
+            if match and outcome == "success":
                 created_id = match.group(1)
         elif name == "cron_list":
-            list_seen = True
             try:
                 data = json.loads(text)
             except (ValueError, TypeError):
                 data = None
             jobs = data.get("jobs") if isinstance(data, dict) else None
-            if isinstance(jobs, list) and created_id is not None:
-                listed = any(
-                    isinstance(job, dict)
-                    and job.get("id") == created_id
-                    and job.get("cron") == "7,37 * * * *"
-                    for job in jobs
-                )
+            if isinstance(jobs, list):
+                if created_id is not None and not delete_seen:
+                    listed = any(
+                        isinstance(job, dict)
+                        and job.get("id") == created_id
+                        and job.get("cron") == "7,37 * * * *"
+                        for job in jobs
+                    )
+                if delete_seen:
+                    final_list_seen = True
+                    final_empty = jobs == []
+        elif name == "cron_delete":
+            delete_seen = True
     tools_reported = [
         line.strip()
         for line in result["output"].splitlines()
         if TOOLS_RE.match(line.strip())
     ]
-    ok = bool(created_id) and create_seen and list_seen and listed
+    deleted = bool(delete_seen and final_list_seen and final_empty)
+    ok = bool(created_id) and create_seen and listed and deleted
     evidence = {
         "ok": ok,
         "cron_created": create_seen and bool(created_id),
         "cron_listed": listed,
+        "cron_deleted": deleted,
+        "cron_list_empty_after_delete": final_empty,
         "cron_masked": (
             f"{created_id[:4]}…" if created_id and len(created_id) > 4 else None
         ),
@@ -484,7 +575,6 @@ def _cron_tool_probe(tmp, model, effort, timeout):
 
 
 def _background_wake_probe(tmp, model, effort, timeout):
-    session_id = str(uuid.uuid4())
     marker = Path(tmp) / "bg-wake-marker.txt"
     prompt = (
         "Use a ferramenta muse.bash em segundo plano (run_in_background=true ou equivalente; "
@@ -495,7 +585,16 @@ def _background_wake_probe(tmp, model, effort, timeout):
         "terminar."
     )
     result = run_exec(
-        tmp, model, effort, prompt, session_id, 4, timeout, "prompt-bg.txt"
+        tmp,
+        model,
+        effort,
+        prompt,
+        None,
+        4,
+        timeout,
+        "prompt-bg.txt",
+        no_session_log=True,
+        env=isolated_env(tmp),
     )
     results = tool_results(result["events"])
     background_running = any(
@@ -511,16 +610,6 @@ def _background_wake_probe(tmp, model, effort, timeout):
         for index, text in enumerate(terminals)
         if index > first_index
     )
-    if not terminals:
-        outputs = [
-            str(event.get("payload", {}).get("text", ""))
-            for event in result["events"]
-            if event.get("payload_type") == "run.output.delta"
-            and isinstance(event.get("payload"), dict)
-        ]
-        woke_after_turn = len(outputs) >= 2 and any(
-            BG_WAKE_TOKEN in text for text in outputs[1:]
-        )
     ok = bool(background_running and marker_ok and woke_after_turn)
     evidence = {
         "ok": ok,
@@ -532,8 +621,20 @@ def _background_wake_probe(tmp, model, effort, timeout):
     return ok, evidence
 
 
+HOOK_TOOL_NAMES = frozenset({
+    "hook_create",
+    "hook_end_turn",
+    "end_turn_hook",
+    "stop_hook",
+})
+
+
+def _is_hook_tool(name: str) -> bool:
+    base = str(name or "").rsplit(".", 1)[-1]
+    return base in HOOK_TOOL_NAMES
+
+
 def _hook_probe(tmp, model, effort, timeout):
-    session_id = str(uuid.uuid4())
     marker = Path(tmp) / "hook-marker.txt"
     prompt = (
         "Se existir nesta sessão uma ferramenta de hook de fim de turno, use-a agora com "
@@ -541,17 +642,32 @@ def _hook_probe(tmp, model, effort, timeout):
         "responda exatamente SEM_HOOK_TOOL e não chame ferramentas."
     )
     result = run_exec(
-        tmp, model, effort, prompt, session_id, 4, timeout, "prompt-hook.txt"
+        tmp,
+        model,
+        effort,
+        prompt,
+        None,
+        4,
+        timeout,
+        "prompt-hook.txt",
+        no_session_log=True,
+        env=isolated_env(tmp),
     )
     results = tool_results(result["events"])
     hook_tool_result = False
+    hook_tool_names = []
     for payload in results:
         facts = payload.get("correlation_facts")
         name = str(facts.get("tool_name", "")) if isinstance(facts, dict) else ""
-        if re.search(r"hook|stop|end_turn", name, re.IGNORECASE):
+        if _is_hook_tool(name):
             hook_tool_result = True
+            hook_tool_names.append(name)
     marker_ok = marker.is_file() and HOOK_TOKEN in marker.read_text(encoding="utf-8")
-    plugins = run_cmd([MUSE, "plugins", "list", "--json"], timeout=min(timeout, QUICK_TIMEOUT))
+    plugins = run_cmd(
+        [MUSE, "plugins", "list", "--json"],
+        timeout=min(timeout, QUICK_TIMEOUT),
+        env=isolated_env(tmp),
+    )
     installed = []
     if plugins.returncode == 0:
         try:
@@ -564,6 +680,7 @@ def _hook_probe(tmp, model, effort, timeout):
     evidence = {
         "ok": ok,
         "hook_tool_result": hook_tool_result,
+        "hook_tool_names": hook_tool_names,
         "marker_written": marker_ok,
         "plugins_installed": len(installed),
         "model_reported_missing": "SEM_HOOK_TOOL" in result["output"],
@@ -624,11 +741,11 @@ def probe_session_tools(timeout=DEFAULT_TIMEOUT, model=None, effort=None):
 class LiveTuiSession:
     """Sessão TUI mínima em PTY para ser alvo de `muse session-message send`."""
 
-    def __init__(self, workspace, master, pid, timeout):
+    def __init__(self, workspace, master, pid, env):
         self.workspace = Path(workspace)
         self.master = master
         self.pid = pid
-        self.timeout = timeout
+        self.env = env
         self.buffer = b""
         self.trusted = False
         self.session_id = None
@@ -667,7 +784,9 @@ class LiveTuiSession:
     def wait_for_session(self, deadline):
         while time.monotonic() < deadline:
             self.pump(0.1)
-            proc = run_cmd([MUSE, "sessions", "--json"], timeout=10.0)
+            proc = run_cmd(
+                [MUSE, "sessions", "--json"], timeout=10.0, env=self.env
+            )
             try:
                 data = json.loads(proc.stdout or "")
             except (ValueError, TypeError):
@@ -684,20 +803,6 @@ class LiveTuiSession:
                     self.session_id = str(item["sessionId"])
                     return self.session_id
         raise RuntimeError("sessão TUI não apareceu em `muse sessions --json`")
-
-    def send_message(self, body, timeout):
-        return run_cmd(
-            [
-                MUSE,
-                "session-message",
-                "send",
-                "--target",
-                self.session_id,
-                "--json",
-            ],
-            timeout=timeout,
-            input=body,
-        )
 
     def wait_for(self, token, timeout):
         deadline = time.monotonic() + timeout
@@ -735,9 +840,6 @@ class LiveTuiSession:
             except OSError:
                 pass
             self.master = None
-        if self.session_id is not None:
-            # O arquivo de sessão fica no store do Muse; o diretório temporário é descartado.
-            pass
 
 
 def open_live_tui_session(model, effort, timeout=DEFAULT_TIMEOUT):
@@ -754,7 +856,7 @@ def open_live_tui_session(model, effort, timeout=DEFAULT_TIMEOUT):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 120, 0, 0))
     except OSError:
         pass
-    env = os.environ.copy()
+    env = isolated_env(tmp.name, base=os.environ)
     env["TERM"] = "xterm-256color"
     pid = os.fork()
     if pid == 0:
@@ -788,8 +890,7 @@ def open_live_tui_session(model, effort, timeout=DEFAULT_TIMEOUT):
         finally:
             os._exit(127)
     os.close(slave)
-    session = LiveTuiSession(workspace, master, pid, timeout)
-    session._tmp = tmp  # mantém o diretório vivo até close()
+    session = LiveTuiSession(workspace, master, pid, env)
     try:
         deadline = time.monotonic() + min(timeout, 25.0)
         session.wait_for_session(deadline)
@@ -797,7 +898,6 @@ def open_live_tui_session(model, effort, timeout=DEFAULT_TIMEOUT):
         session.close()
         tmp.cleanup()
         raise
-    session._tmp = tmp
     original_close = session.close
 
     def close():

@@ -3,9 +3,12 @@
 Execução real em 2026-12-16 nesta máquina (macOS, CLI Muse logado, Muse Code 1.5.0
 `1.5.0-R11039.1`). Cada probe foi rodado com
 `python3 scripts/sk_muse_probe.py <probe>` a partir do checkout, em diretório temporário
-fora de repositório, modelo/esforço do orquestrador normal (`muse-ember-1.1` `high`);
-ids de sessão/cron foram mascarados pelo próprio probe e não há ids de conta, e-mail ou
-caminho de usuário nestas saídas.
+fora de repositório, modelo/esforço do orquestrador normal (`muse-ember-1.1` `high`).
+Probes de sessão usam `XDG_DATA_HOME` temporário (sessões/crons não ficam no store do
+usuário; o `continue` mantém o session log dentro desse temporário para a segunda
+chamada, e o probe de cron também usa session logging porque a ferramenta de cron exige
+isso). Ids de sessão/cron foram mascarados pelo próprio probe; não há ids de conta,
+e-mail, caminho de usuário, percentual ou timestamp real de cota nestas saídas.
 
 ## `catalog` — ok
 
@@ -72,12 +75,20 @@ estão entre eles.
       "window"
     ],
     "window": {
-      "usedPercent": 20,
-      "resetsAtMs": 1797438741000
+      "keys": [
+        "resetsAtMs",
+        "usedPercent"
+      ],
+      "usedPercent": "int",
+      "resetsAtMs": "int"
     },
     "weekly": {
-      "usedPercent": 38,
-      "resetsAtMs": 1797811200000
+      "keys": [
+        "resetsAtMs",
+        "usedPercent"
+      ],
+      "usedPercent": "int",
+      "resetsAtMs": "int"
     }
   },
   "degraded_to": null
@@ -85,7 +96,8 @@ estão entre eles.
 ```
 
 `muse usage --json` é legível com `schemaVersion == 1` e janelas `window`/`weekly`
-(`usedPercent`/`resetsAtMs`); o leitor `sk_quota` já usa essa fonte.
+(`usedPercent`/`resetsAtMs` numéricos); o probe publica só chaves e tipos, não os
+valores da conta. O leitor `sk_quota` já usa essa fonte.
 
 ## `continue` — ok
 
@@ -97,11 +109,14 @@ estão entre eles.
     "method": "exec --session-id",
     "model": "muse-ember-1.1",
     "effort": "high",
-    "session_masked": "31d436c3…",
+    "session_masked": "9aaedb5b…",
     "first_rc": 0,
     "second_rc": 0,
     "first_has_ack": true,
     "second_has_token": true,
+    "first_prompt_removed": true,
+    "first_session_observed": true,
+    "second_session_observed": true,
     "same_session_id": true
   },
   "degraded_to": null
@@ -109,8 +124,11 @@ estão entre eles.
 ```
 
 Dois `muse exec` com o **mesmo** `--session-id` mantiveram o contexto: o primeiro
-memorizou o código de verificação e o segundo o devolveu. `muse resume` é a TUI
-interativa; a continuação headless usa `--session-id`.
+memorizou o código de verificação e o segundo o devolveu. O `prompt1.txt` (fonte do
+código) é apagado antes da segunda chamada (`first_prompt_removed: true`) e o
+`same_session_id` é derivado dos eventos `stream.kind == session` observados nas duas
+execuções, não fixado. `muse resume` é a TUI interativa; a continuação headless usa
+`--session-id`.
 
 ## `wake` — falhou (`sender_unverified`)
 
@@ -126,15 +144,17 @@ interativa; a continuação headless usa `--session-id`.
     "error_code": "sender_unverified",
     "delivered": false
   },
-  "degraded_to": "session-message indisponível ou não entregou: retomada degradada para sentinela externa + aviso ao autor (sem injeção automática de mensagem)"
+  "degraded_to": "session-message não confirmado a partir do contexto do probe (sem remetente verificado): retomada degradada para sentinela externa + aviso ao autor (sem injeção automática de mensagem)"
 }
 ```
 
 O alvo TUI vivo apareceu em `muse sessions --json`/`muse session-message list --json`,
-mas `muse session-message send --target <sessão> --json` recusou a entrega com
-`sender_unverified` (também observado com sessão `exec` viva como remetente e com o
-binário direto). **Decisão de degradação:** a retomada não pode depender de
-`session-message`; sem cron, a degradação é **sentinela externa + aviso ao autor**.
+mas `muse session-message send --target <sessão> --json` foi recusado com
+`sender_unverified` **a partir do contexto do probe** (processo Python sem sessão
+remetente Muse verificada; a recusa pode ser artefato desse contexto, não uma
+incapacidade absoluta da CLI numa sessão remetente). **Decisão de degradação:** não
+contar com `session-message`; a degradação segura é **sentinela externa + aviso ao
+autor**.
 
 ## `session_tools` — cron e background confirmados; hook ausente
 
@@ -156,7 +176,9 @@ binário direto). **Decisão de degradação:** a retomada não pode depender de
         "ok": true,
         "cron_created": true,
         "cron_listed": true,
-        "cron_masked": "723a…",
+        "cron_deleted": true,
+        "cron_list_empty_after_delete": true,
+        "cron_masked": "d82d…",
         "cadence": "7,37 * * * *",
         "tools_reported": [
           "muse.workflow",
@@ -182,6 +204,7 @@ binário direto). **Decisão de degradação:** a retomada não pode depender de
           "muse.create_goal",
           "muse.update_goal",
           "muse.report_progress",
+          "muse.asset_generation",
           "muse.image_generation",
           "muse.read_skill",
           "muse.work_status",
@@ -207,6 +230,7 @@ binário direto). **Decisão de degradação:** a retomada não pode depender de
       "evidence": {
         "ok": false,
         "hook_tool_result": false,
+        "hook_tool_names": [],
         "marker_written": false,
         "plugins_installed": 0,
         "model_reported_missing": true
@@ -220,16 +244,21 @@ binário direto). **Decisão de degradação:** a retomada não pode depender de
 
 Evidência por efeito (`tool.result`/arquivo), não pela palavra do modelo:
 
-- **`cron_create`: ok.** O `tool.result` de `muse.cron_create` devolveu
-  `Scheduled <id> (7,37 * * * *)` e o `tool.result` de `muse.cron_list` listou o mesmo
-  job com a expressão `7,37 * * * *` (cadência de 30 min fora de `:00`/`:30`). O probe
-  confirma a ferramenta e a expressão; o cron é da sessão viva (o `muse exec` encerra o
-  processo ao fim do turno), como o cron do Claude Code.
-- **`background_wake`: ok.** `muse.bash` em segundo plano devolveu
+- **`cron_create` (criação/listagem/remoção confirmadas; disparo não observado).** O
+  `tool.result` de `muse.cron_create` devolveu `Scheduled <id> (7,37 * * * *)`; o
+  primeiro `muse.cron_list` listou o mesmo job com a expressão `7,37 * * * *`; o
+  `tool.result` de `muse.cron_delete` apagou o job; o segundo `muse.cron_list` veio com
+  `jobs: []` (`cron_deleted: true`, `cron_list_empty_after_delete: true`). O probe não
+  observou o disparo do cron ao longo do tempo; a retomada por cron é tratada como
+  "criação/listagem/remoção confirmadas; disparo não observado" com sentinela externa
+  armada como rede de segurança.
+- **`background_wake`: ok (sleep 2).** `muse.bash` em segundo plano devolveu
   `background_running`; o turno terminou com `AGUARDANDO`; depois do `sleep 2` o arquivo
   com `BG-WAKE-PROBE-OK` existia e a sessão acordou sozinha (dois `terminal.completed`,
-  segundo com o token). Isso habilita `sk_wait.py` e `quota sleep` em segundo plano.
-- **`end_of_turn_hook`: ausente.** Nenhum `tool.result` de hook, marcador não escrito,
+  segundo com o token). Duração longa (minutos/horas de `sk_wait.py`/`sk_quota.py sleep`)
+  não foi observada; use a mesma primitiva mantendo a sentinela externa.
+- **`end_of_turn_hook`: ausente.** Nenhum `tool.result` de ferramenta de hook conhecida
+  (`hook_tool_names: []`; `muse.work_stop` não conta), marcador não escrito,
   `muse plugins list --json` vazio (0 plugins instalados) e só há hooks internos de
   plugin (evento `Stop` etc.) fora do contrato da skill. Não usar hook como retomada.
 
@@ -240,7 +269,7 @@ Evidência por efeito (`tool.result`/arquivo), não pela palavra do modelo:
 | `catalog` | ok | perfil `agents.muse` com `muse-ember-1.1` `high`/`max` confirmado |
 | `usage` | ok | `sk_quota` lê `muse usage --json` (schema 1) |
 | `continue` | ok | continuação headless por `muse exec --session-id` |
-| `wake` | falhou (`sender_unverified`) | sem `session-message`: degradar para sentinela externa + aviso ao autor |
-| `cron_create` | ok | retomada por cron da sessão (`arm --cron-id` + `claim`, cadência `7,37 * * * *`, só ociosa) |
-| `background_wake` | ok | `sk_wait.py` e `quota sleep` em segundo plano acordando a sessão |
+| `wake` | falhou no contexto do probe (`sender_unverified`) | sem confirmação de `session-message`: degradar para sentinela externa + aviso ao autor |
+| `cron_create` | ok (criou/listou/apagou; disparo não observado) | retomada por cron da sessão (`arm --cron-id` + `claim`) com sentinela externa como rede; claim registra a primeira execução; 2× a cadência sem claim gera aviso da sentinela |
+| `background_wake` | ok para sleep 2 (duração longa não observada) | `sk_wait.py` e `quota sleep` em segundo plano acordando a sessão |
 | `end_of_turn_hook` | ausente | não usar hook; cair no cron da sessão ou na degradação |
