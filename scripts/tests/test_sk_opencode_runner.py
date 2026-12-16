@@ -450,6 +450,28 @@ class Runner(unittest.TestCase):
         self.assertIn(f'(subpath "{outside}")', profile)
         self.assertIn(f'(subpath "{xcode}")', profile)
 
+    def test_sandbox_profile_le_destino_de_agente_e_skill_instalados_por_symlink(self):
+        home = self.base / "home"
+        worktree = home / "proj/wt"
+        worktree.mkdir(parents=True)
+        clone = self.base / "skipper-clone"
+        (clone / "agents").mkdir(parents=True)
+        (clone / "skill").mkdir()
+        agent = clone / "agents" / "skipper-implementador.md"
+        agent.write_text("x", encoding="utf-8")
+        (home / ".config/opencode/agents").mkdir(parents=True)
+        (home / ".config/opencode/skills").mkdir(parents=True)
+        (home / ".config/opencode/agents/skipper-implementador.md").symlink_to(agent)
+        (home / ".config/opencode/skills/skipper").symlink_to(clone / "skill")
+        (home / ".config/opencode/agents/quebrado.md").symlink_to(clone / "nao-existe.md")
+        for read_only in (False, True):
+            profile = runner.sandbox_profile(
+                worktree, home / "proj/.git", home=home, read_only=read_only
+            )
+            self.assertIn(f'(subpath "{agent.resolve()}")', profile)
+            self.assertIn(f'(subpath "{(clone / "skill").resolve()}")', profile)
+            self.assertNotIn("nao-existe", profile)
+
     def test_sandbox_profile_confines_home_and_lists_only_needed_exceptions(self):
         home = self.base / "home"
         worktree = home / "proj/wt"
