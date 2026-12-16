@@ -18,7 +18,8 @@ Uso:
 `foundation`/`opus_marker` marcam os metadados `**[fundação]**`/`**[Opus]**` no título ou no fim da
 prosa da US (não menções em código/citação/nota descritiva) fora dos critérios (`opus` é a marca da
 §16, só com `--spec`). No Android, `foundation` e as marcas `[Opus]` selecionam
-`implementer_risk` + `reviewer_risk` (D-029); no iOS só `opus` sobe o implementador. `ambos` ainda não
+`implementer_risk` + `reviewer_risk` (D-029/D1); `[Opus]` da §16 eleva o risco em ambas as
+plataformas e a seleção de papéis sobe implementador e revisor para toda unidade complexa. `ambos` ainda não
 é suportado: o resolve encerra com erro citando o P5.1, sem degradar para um lado.
 Com `--spec`, `opus` vale para a US ou o bug citado num item da §16 marcado `[Opus]` (notas em itálico
 não contam).

@@ -341,10 +341,14 @@ implementador da unidade.
 | | Implementador | Muse Ember 1.1 `max` | GPT-6.2 Sol `medium` (Codex) |
 | | Revisor | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
 | | Árbitro | GPT-6.2 Sol `high` (Codex) | GLM-5.3 `high` |
-| **Muse** (novo) | Orquestrador | Muse Ember 1.1 `high` | Muse Ember 1.1 `max` |
+| **Muse** (novo) | Orquestrador (recomendado) | Muse Ember 1.1 `high` | Muse Ember 1.1 `max` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
 | | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |
 | | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
+
+A fonte da tabela é `profiles/agents.toml`; esta tabela em `docs/DESIGN.md` é espelho e um teste
+garante que as duas não divirjam. A ordem de força de "mais fraco que o árbitro" (D2) fica em
+`[rank]` no TOML.
 
 Override por repo: `[agents.<harness>.<nível>.<papel>] model/effort/runner` no `.skipper.toml`,
 validado no `init`; modelo indisponível nunca é trocado em silêncio. Na v1 nenhum repo sobrescreve.

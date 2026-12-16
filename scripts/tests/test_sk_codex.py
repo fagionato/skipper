@@ -121,26 +121,20 @@ class CodexTests(unittest.TestCase):
                     self.assertEqual(result['review']['runner'], 'opencode')
                     self.assertEqual(result['review']['effort'], 'max')
 
-    def test_android_high_risk_without_foundation_keeps_the_common_implementer(self):
+    def test_android_high_risk_without_foundation_selects_both_risk_roles(self):
         for profile, label in ((confirmed(), 'legado'), (self.modern(), 'moderno')):
             with self.subTest(profile=label):
                 result = self.roles_for_profile(profile, platform='android', risk='alto')
-                self.assertEqual(result['implementation_role'], 'implementer')
-                self.assertEqual(result['review_role'], 'reviewer_risk')
-
-    def test_ios_high_risk_without_opus_keeps_the_common_implementer_in_modern_profile(self):
-        for unit in ({'risk': 'alto'}, {'platform': 'ios', 'risk': 'alto'}):
-            with self.subTest(unit=unit):
-                result = self.roles_for_profile(self.modern(), **unit)
-                self.assertEqual(result['implementation_role'], 'implementer')
-                self.assertEqual(result['review_role'], 'reviewer_risk')
-
-    def test_legacy_codex_profile_keeps_high_risk_implementer_for_ios(self):
-        for unit in ({'risk': 'alto'}, {'platform': 'ios', 'risk': 'alto'}):
-            with self.subTest(unit=unit):
-                result = self.roles_for_profile(confirmed(), **unit)
                 self.assertEqual(result['implementation_role'], 'implementer_risk')
                 self.assertEqual(result['review_role'], 'reviewer_risk')
+
+    def test_ios_high_risk_without_opus_selects_both_risk_roles_d1(self):
+        for profile, label in ((confirmed(), 'legado'), (self.modern(), 'moderno')):
+            for unit in ({'risk': 'alto'}, {'platform': 'ios', 'risk': 'alto'}):
+                with self.subTest(profile=label, unit=unit):
+                    result = self.roles_for_profile(profile, **unit)
+                    self.assertEqual(result['implementation_role'], 'implementer_risk')
+                    self.assertEqual(result['review_role'], 'reviewer_risk')
 
     def test_ios_opus_selects_the_risk_implementer(self):
         for profile in (confirmed(), self.modern()):
@@ -158,7 +152,7 @@ class CodexTests(unittest.TestCase):
         sk_state.validate_profile(p)
         cases = [
             ({'risk': 'normal'}, ('orchestrator', 'implementer', 'reviewer', 'arbiter')),
-            ({'risk': 'alto'}, ('orchestrator_risk', 'implementer', 'reviewer_risk', 'arbiter_risk')),
+            ({'risk': 'alto'}, ('orchestrator_risk', 'implementer_risk', 'reviewer_risk', 'arbiter_risk')),
             ({'risk': 'normal', 'opus': True},
              ('orchestrator_risk', 'implementer_risk', 'reviewer_risk', 'arbiter_risk')),
         ]

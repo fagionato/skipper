@@ -9,7 +9,7 @@ O guard sk_quota mantém apenas a avaliação de cota, sob o lock compartilhado.
 Uso principal:
   sk_state.py init --root R --scope "fase 12" --kind phase --queue-file q.json \
       --canonical <dir> [--worktrees-base <dir>] --orchestrator-session ses_... \
-      [--harness opencode|claude|codex] [--model M] [--profile-file perfil.json]
+      [--harness opencode|claude|codex|dsh|muse] [--model M] [--profile-file perfil.json]
       # sem --worktrees-base: <canonical>-worktrees/<run-id> (registrada no RUN_LOG.md)
   sk_state.py find --root R
   sk_state.py get  --run D [dot.path]
@@ -50,7 +50,7 @@ import sk_queue
 import sk_config
 
 ACTIVE_STATUSES = {"running", "waiting_user"}
-HARNESSES = ("opencode", "claude", "codex")
+HARNESSES = ("opencode", "claude", "codex", "dsh", "muse")
 # Retomada por cron Claude/heartbeat Codex: checa a cada 30 min (cada disparo é um turno
 # pago de modelo; o progresso normal vem das notificações de fim de tarefa); só retoma com
 # heartbeat parado há 2 min e 5 min desde a última tentativa; 3 tentativas sem
@@ -80,6 +80,7 @@ RUNTIME_FILES = (
     "sk_metrics.py",
     "sk_wait.py",
     "sk_config.py",
+    "sk_profiles.py",
     "sk_handoff.py",
     "sk_preamble.py",
 )
@@ -364,8 +365,8 @@ def queue_from_resolved(data) -> list:
         opus = bool(item.get("opus", False))
         foundation = bool(item.get("foundation", False))
         opus_marker = bool(item.get("opus_marker", False))
-        # Fundação ([fundação]) ou [Opus] de fase Android roda no perfil de risco alto (D-029).
-        # iOS continua como antes: o pré-voo eleva `risk` quando a §16 manda.
+        # Fundação ([fundação]) ou [Opus] de fase Android roda no perfil de risco alto (D-029);
+        # o pré-voo eleva `risk` das demais unidades quando a §16 manda.
         high_risk = opus or foundation or opus_marker
         risk = "alto" if platform == "android" and high_risk else "normal"
         queue.append(
@@ -530,10 +531,16 @@ CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
 def validate_profile(profile: dict):
     """Runner OpenCode: implementador, revisores e árbitro no Claude Code; papéis externos do Codex.
     Runner Codex: qualquer papel do Claude Code menos o orquestrador, ou o árbitro no OpenCode.
-    Runner Claude: árbitro do OpenCode."""
+    Runner Claude: árbitro do OpenCode. DSH/Muse aceitam os runners externos dos papéis do perfil."""
     roles = profile.get("roles")
     if not isinstance(roles, dict):
         raise ValueError("perfil sem roles")
+    if profile.get("harness") != "codex":
+        for role, spec in roles.items():
+            if not isinstance(spec, dict) or not all(
+                isinstance(spec.get(k), str) and spec[k].strip() for k in ("model", "effort")
+            ):
+                raise ValueError(f"perfil sem modelo/esforço em {role}")
     # Orquestrador único do run (harness-e-modelos.md § Orquestrador único do run): a fila pedia mais
     # de um orquestrador e o autor confirmou o mais forte para o run inteiro, sem troca por unidade.
     if "orchestrator_scope" in profile:
@@ -578,6 +585,7 @@ def validate_profile(profile: dict):
         if role == "arbiter" and "runner" in (spec or {}) and not (
             (spec["runner"] in ("codex", "claude") and harness == "opencode")
             or (spec["runner"] in ("codex", "opencode") and harness == "claude")
+            or (spec["runner"] == "codex" and harness in ("dsh", "muse"))
         ):
             raise ValueError(
                 "arbiter: nativo (Claude Code, Codex), runner: codex (Claude Code, OpenCode), "
@@ -621,6 +629,9 @@ def validate_profile(profile: dict):
         if spec["runner"] == "codex":
             codex_ok = (harness == "claude" and role in CLAUDE_CODEX_ROLES) or (
                 role == "arbiter" and harness == "opencode"
+            ) or (
+                harness in ("dsh", "muse")
+                and role not in ("orchestrator", "orchestrator_risk")
             )
             if (not codex_ok or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(spec.get("model")))
                     or CLAUDE_MODEL.fullmatch(model)):
@@ -640,6 +651,9 @@ def validate_profile(profile: dict):
             role == "reviewer_risk" or (
                 "orchestrator_risk" in roles and role in ("implementer_risk", "reviewer")
             )
+        )
+        allowed |= profile.get("harness") in ("dsh", "muse") and role not in (
+            "orchestrator", "orchestrator_risk"
         )
         if not allowed or spec["runner"] != "opencode" or not re.fullmatch(
             r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+", str(spec.get("model"))

@@ -21,6 +21,8 @@ Chaves desta fase:
   [prompt.caps] briefing_lines=40, implementer_kb=8, reviewer_kb=6, arbiter_kb=6
   [harness.<nome>] reviewer_may_run_tests (claude=true, demais=false),
             agent_prefix (só OpenCode; padrão "skipper", "ac" na convivência legada)
+  [agents.<harness>.<normal|complexo>.<papel>] override da tabela global (§6.2) com
+            model/effort/runner (runner vazio = nativo); chave desconhecida é erro
   [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600,
             bootstrap_timeout_s=900, qa_build_timeout_s=3600
   [hygiene] ignore_generated=[]
@@ -46,6 +48,8 @@ import sys
 import tomllib
 import unicodedata
 from pathlib import Path
+
+import sk_profiles
 
 CONFIG_FILENAME = ".skipper.toml"
 DEFAULT_STATE_ROOT_PARTS = ("Library", "Developer", "skipper", "runs")
@@ -96,6 +100,7 @@ _DEFAULT_SECTIONS = {
     "commit": dict(DEFAULT_COMMIT),
     "prompt": {"caps": dict(DEFAULT_PROMPT_CAPS)},
     "harness": copy.deepcopy(DEFAULT_HARNESSES),
+    "agents": {},
     "verify": {
         "bootstrap": [],
         "build": "",
@@ -405,6 +410,12 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
                 )
             entry["agent_prefix"] = prefix.strip()
 
+    agents_raw = _table(raw, "agents", path)
+    try:
+        agents = sk_profiles.validate_config_agents(agents_raw)
+    except sk_profiles.ProfileError as exc:
+        raise ConfigError(f"{exc} em {path}") from exc
+
     verify_raw = _table(raw, "verify", path)
     verify = dict(verify_raw)
     verify.update(
@@ -538,6 +549,7 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
         "commit": commit,
         "prompt": prompt,
         "harness": harness,
+        "agents": agents,
         "verify": verify,
         "hygiene": hygiene,
         "gate": gate,
