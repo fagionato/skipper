@@ -1,0 +1,35 @@
+## <US-NNN> — <título>
+
+Refs: <§x.y da docs/spec/EXEMPLO-SPEC.md> · Fase <...> · Plataforma: <ios|android> · Story: `docs/backlog/HISTORIAS.md`.
+
+### O que mudou
+<2–4 bullets por área>
+
+### Verificação do orquestrador
+- <critério> → <evidência: teste/comando/arquivo:linha>
+- Gate: `make check-all` (iOS) | `make android-unit` + `make android-parity` + `make candidate-suite` no SHA
+  mesclado (Android, <ID>) — <verde / retry registrado: ...>
+- Árbitro (se houve): <critérios comprovados / divergência e como foi resolvida>
+
+### Implementação
+- <papel/modelo/esforço conforme perfil do run>
+
+### Review adversarial
+- Rodada 1 (<harness/modelo/esforço>; risco <normal/alto>): <n achados> → aceitos: <lista> ·
+  rejeitados: <achado — motivo>
+- Android: revisão final em paralelo com a rodada 1 (<review_id>, mesmo SHA) — <veredito, achados,
+  aceitos/rejeitados>; revisão final após a correção (rodada 2) — <fechamento + auditoria completa>
+- Rodada 2 (iOS, se houve, escopo estreito): <fechamento> · ou "dispensada: só minor/nit aceitos,
+  conferidos pelo orquestrador no diff <sha>..<sha>"
+- Rodada 3 (se houve, dentro do orçamento, escopo estreito): <fechamento — aprovação registrada
+  no registro da rodada>
+- **Majors rejeitados (auditar):** <achado — motivo da rejeição — árbitro: confirmou/não houve> (ou "nenhum")
+
+### Aprendizados e decisões
+- <docs/spec/EXEMPLO-SPEC.md §0 #NNN (resumo) / docs/ARQ-EXEMPLO.md / ... / "nenhum">
+
+### Pendência (se houver)
+- <QA do autor: checklist resumido / asset: ...>
+
+Commit base: `<sha>` · Verificação inicial da main: `<sha origin/main>` ·
+Fluxo autorizado pela skill `skipper` (autorização permanente da invocação, <data>).

@@ -21,7 +21,7 @@ Refs: <§x.y da docs/spec/EXEMPLO-SPEC.md> · Fase <...> · Plataforma: <ios|and
   aceitos/rejeitados>; revisão final após a correção (rodada 2) — <fechamento + auditoria completa>
 - Rodada 2 (iOS, se houve, escopo estreito): <fechamento> · ou "dispensada: só minor/nit aceitos,
   conferidos pelo orquestrador no diff <sha>..<sha>"
-- Rodada 3 (se houve, extra do orçamento 2+1 autorizada pelo autor, escopo estreito): <fechamento — aprovação registrada
+- Rodada 3 (se houve, autorizada pelo autor, escopo estreito): <fechamento — aprovação registrada
   no registro da rodada>
 - **Majors rejeitados (auditar):** <achado — motivo da rejeição — árbitro: confirmou/não houve> (ou "nenhum")
 

@@ -3,7 +3,6 @@ Você é o revisor adversarial da <US-NNN> no app Projeto Exemplo. Não edite na
   Worktree: <WT absoluto>   Branch: <feature/us-nnn-slug>   Plataforma: <ios|android>
   Diff:  `git -C <WT> log --oneline origin/main..HEAD` e `git -C <WT> diff origin/main...HEAD`
   US:    <US-NNN> em docs/backlog/HISTORIAS.md | Refs: <§x.y> | Rodada: <n> | Risco: <normal/alto>
-  Orçamento de revisão: até 2 rodada(s); a rodada extra (2+1) só com aprovação explícita do autor.
 
 Bloco da unidade:
 <bloco da US colado literal, com casos de borda>

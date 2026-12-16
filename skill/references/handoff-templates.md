@@ -325,7 +325,9 @@ Você é o revisor adversarial da {{unit.id}} no app {{project.name}}. Não edit
   Worktree: {{run.worktree}}   Branch: {{branches.story}}   Plataforma: {{unit.platform}}
   Diff:  `git -C {{run.wt}} log --oneline origin/{{project.main_branch}}..HEAD` e `git -C {{run.wt}} diff origin/{{project.main_branch}}...HEAD`
   US:    {{unit.id}} em {{docs.stories}} | Refs: <{{unit.refs}}> | Rodada: {{run.round}} | Risco: {{unit.risk}}
-  Orçamento de revisão: até {{delivery.review_budget}} rodada(s){{#if review_extra_with_author}}; a rodada extra ({{delivery.review_budget}}+1) só com aprovação explícita do autor{{else}}; sem rodada extra{{/if}}.
+{{#if review_budget_nondefault}}
+  Orçamento de revisão: {{review.budget_line}}
+{{/if}}
 
 Bloco da unidade:
 {{unit.block}}
@@ -346,7 +348,7 @@ revisão; nunca `{{verify.full}}`).{{else}}.{{/if}}
 {{#if android_candidate}}Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
 contra ele e {{run.android_brief_context}}, sem exigir leitura da {{docs.spec_stem}} inteira. {{/if}}Leia as seções da {{docs.spec_stem}} citadas e,
 do {{docs.agent_rules_name}}, {{guardrails.source}}{{docs.reviewer_docs_clause}}.{{#if harness.reviewer_may_run_tests}} Você pode rodar build e testes focados que não alterem arquivos versionados; não rode a suíte completa.{{/if}} Audite:
-{{#if reviewer_round}}Esta é a rodada {{run.round}} (orçamento {{delivery.review_budget}}{{#if review_extra_with_author}} + rodada extra só com aprovação explícita do autor{{else}}, sem rodada extra{{/if}}). A rodada anterior teve estes achados ACEITOS pelo orquestrador: {{run.accepted_refs}}.
+{{#if reviewer_round}}Esta é a rodada {{run.round}} ({{review.rounds_phrase}}). A rodada anterior teve estes achados ACEITOS pelo orquestrador: {{run.accepted_refs}}.
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
 `git -C {{run.wt}} diff {{run.previous_sha}}..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
 Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada critério aberto tem implementação correta e evidência real (não tautológica) no diff/testes?
@@ -558,11 +560,15 @@ Refs: <{{unit.refs}} da {{docs.spec_stem}}> · Fase {{unit.phase}} · Plataforma
 {{#if android_candidate}}- Android: revisão final em paralelo com a rodada 1 ({{run.review_final_id}}, mesmo SHA) — {{run.review_final_outcome}}; revisão final após a correção (rodada 2) — {{run.review_final_correction}}
 - Rodada 2 (iOS, se houve, escopo estreito): {{run.review_round2}} · ou "dispensada: só minor/nit aceitos,
   conferidos pelo orquestrador no diff {{run.review_round2_diff}}"
-{{#if review_extra_with_author}}- Rodada 3 (se houve, extra do orçamento {{delivery.review_budget}}+1 autorizada pelo autor, escopo estreito): {{run.review_round3}}{{else}}- Rodada extra não existe (orçamento {{delivery.review_budget}}, sem extra){{/if}}
-{{else}}- Rodada 2 (se houve, escopo estreito): {{run.review_round2}} · ou "dispensada: só minor/nit aceitos,
+{{#if review_round3_extra}}- Rodada 3 (se houve, autorizada pelo autor, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_round3_in_budget}}- Rodada 3 (se houve, dentro do orçamento, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_no_round3}}- Rodada 3 não existe (orçamento {{delivery.review_budget}}, sem extra)
+{{/if}}{{else}}- Rodada 2 (se houve, escopo estreito): {{run.review_round2}} · ou "dispensada: só minor/nit aceitos,
   conferidos pelo orquestrador no diff {{run.review_round2_diff}}"
-{{#if review_extra_with_author}}- Rodada 3 (se houve, extra do orçamento {{delivery.review_budget}}+1 autorizada pelo autor, escopo estreito): {{run.review_round3}}{{else}}- Rodada extra não existe (orçamento {{delivery.review_budget}}, sem extra){{/if}}
-{{/if}}- **Majors rejeitados (auditar):** {{run.rejected_majors}}
+{{#if review_round3_extra}}- Rodada 3 (se houve, autorizada pelo autor, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_round3_in_budget}}- Rodada 3 (se houve, dentro do orçamento, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_no_round3}}- Rodada 3 não existe (orçamento {{delivery.review_budget}}, sem extra)
+{{/if}}{{/if}}- **Majors rejeitados (auditar):** {{run.rejected_majors}}
 
 ### Aprendizados e decisões
 - {{docs.learnings_example}}
