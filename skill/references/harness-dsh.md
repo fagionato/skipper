@@ -37,9 +37,9 @@ Regras:
   ver `harness-e-modelos.md` § Orquestrador único do run.
 - Overrides `[agents.dsh.<normal|complexo>.<papel>]` valem como nos demais harnesses (ver
   `harness-e-modelos.md`); o validador aceita `runner: codex`/`runner: opencode` em papéis que não
-  sejam orquestrador, mas **não** aceita `runner: muse` no DSH (o runner Muse é só do harness
-  Codex). O implementador Muse normal é lançado direto no harness headless, não pelo
-  `sk_muse_runner.py` (que exige `runner: muse` no Codex e esforço `high`).
+  sejam orquestrador, mas **não** aceita `runner: muse` no DSH (o runner Muse é só dos harnesses
+  Codex e Claude Code). O implementador Muse normal é lançado direto no harness headless, não pelo
+  `sk_muse_runner.py` (que exige `runner: muse` no Codex ou no Claude Code e esforço `high`/`max`).
 
 ### Probes antes do `init`
 

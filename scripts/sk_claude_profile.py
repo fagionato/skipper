@@ -128,10 +128,8 @@ def expected_for(role, run):
     profile_base = PROFILE.get(base)
     if profile_base and "agent_type" in profile_base:
         expected["agent_type"] = profile_base["agent_type"]
-    if confirmed.get("runner") == "opencode":
-        expected["runner"] = "opencode"
-    if confirmed.get("runner") == "codex":
-        expected["runner"] = "codex"
+    if confirmed.get("runner") in ("opencode", "codex", "muse"):
+        expected["runner"] = confirmed["runner"]
     return expected
 
 
@@ -207,6 +205,10 @@ def main():
             if runner == "codex":
                 raise LookupError(
                     f"{args.role} deste run roda no Codex: use sk_codex_runner.py verify --role {args.role}"
+                )
+            if runner == "muse":
+                raise LookupError(
+                    f"{args.role} deste run roda no Muse: use sk_muse_runner.py verify --role {args.role}"
                 )
             if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", args.id):
                 raise LookupError("ID de agente inválido")

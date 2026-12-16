@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Agentes externos do Skipper no Muse Code (harness Codex, papel com `runner: muse`).
+"""Agentes externos do Skipper no Muse Code (harness Codex ou Claude Code, papel com `runner: muse`).
 
-`run` lança `muse exec` headless confinado ao workspace da unidade, com modelo/esforço fixos do
-comando validado (``muse-ember-1.1``/``high``), guarda eventos e resultado como evidência e confere
-a sessão real exportada (`muse export`): modelo, sessão e workspace. O revisor roda somente leitura
+`run` lança `muse exec` headless confinado ao workspace da unidade, com modelo/esforço do papel
+no perfil confirmado (`muse-ember-1.1` com `high` ou `max`, os dois aceitos pelo catálogo/probe),
+guarda eventos e resultado como evidência e confere a sessão real exportada (`muse export`):
+modelo, sessão, effort observado e workspace. O revisor roda somente leitura
 (`--disable-write --disable-shell`); o sandbox interno do Muse fica sempre ativo — nenhum modo de
 desligar aprovação/sandbox além de `--approval-mode never` é aceito aqui. `verify` repete a
 conferência, `probe` valida a cadeia antes do `init`, `status` mostra agentes Muse ainda ativos.
@@ -32,16 +33,19 @@ import sk_config
 import sk_handoff
 import sk_opencode_runner as oc
 import sk_preamble
+import sk_profiles
 from sk_opencode_runner import Usage, alive, git, now, terminate
 
 RUNNER = "muse"
 MODEL = "muse-ember-1.1"
 EFFORT = "high"
+EFFORTS = ("high", "max")
 IMPLEMENTER_ROLES = ("implementer", "implementer_risk")
 REVIEW_ROLES = ("reviewer", "reviewer_risk")
 EXTERNAL_ROLES = (*IMPLEMENTER_ROLES, *REVIEW_ROLES)
 READ_ONLY_ROLES = REVIEW_ROLES
-# Os papéis externos que o harness Codex pode delegar; o validador de sk_state.py espelha a regra.
+# Os papéis externos que o Codex e o Claude Code podem delegar ao Muse; o validador
+# de sk_state.py espelha a regra.
 CODEX_MUSE_ROLES = ("implementer", "implementer_risk", "reviewer", "reviewer_risk")
 PROBE_PROMPT = "Responda apenas com a palavra OK. Não use ferramentas."
 UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -56,7 +60,7 @@ def nfc(value):
 
 
 def resolve_profile(args):
-    """Modelo/esforço do papel: do perfil confirmado do run (Codex) ou explícitos, sempre fixos."""
+    """Modelo/esforço do papel: do perfil confirmado do run (Codex/Claude) ou explícitos."""
     if bool(args.run) == bool(args.model):
         raise Usage(
             "informe --run (perfil confirmado do run) ou --model (explícito), não os dois"
@@ -69,10 +73,19 @@ def resolve_profile(args):
             )
             profile = state.get("profile") or {}
             harness = (state.get("orchestrator") or {}).get("harness")
-            if profile.get("harness") != "codex" or harness != "codex":
-                raise LookupError("o runner Muse atende só run do harness Codex")
+            if (
+                profile.get("harness") not in ("codex", "claude")
+                or harness != profile.get("harness")
+            ):
+                raise LookupError(
+                    "o runner Muse atende só run dos harnesses Codex e Claude Code"
+                )
             roles = profile.get("roles") or {}
-            if getattr(args, "unit", None) and "orchestrator_risk" in roles:
+            if (
+                harness == "codex"
+                and getattr(args, "unit", None)
+                and "orchestrator_risk" in roles
+            ):
                 selection = sk_codex_profile.selected_roles(args.run, args.unit)
                 key = (
                     "review_role" if role in REVIEW_ROLES else "implementation_role"
@@ -81,7 +94,7 @@ def resolve_profile(args):
                     raise LookupError(
                         f"{args.unit}: papel esperado é {selection[key]}, recebido {role}"
                     )
-            expected = sk_codex_profile.expected_for(role, args.run)
+            expected = sk_profiles.state_role_spec(state, role)
         except (KeyError, LookupError, OSError, ValueError, TypeError) as exc:
             raise Usage(f"perfil do run ilegível: {exc}") from exc
         if expected.get("runner") != RUNNER:
@@ -90,9 +103,9 @@ def resolve_profile(args):
     else:
         model = args.model
         effort = args.effort or EFFORT
-    if model != MODEL or effort != EFFORT:
+    if model != MODEL or effort not in EFFORTS:
         raise Usage(
-            f"runner Muse executa só {MODEL} com esforço {EFFORT} "
+            f"runner Muse executa só {MODEL} com esforço em {', '.join(EFFORTS)} "
             "(comando headless validado); ajuste o perfil do papel"
         )
     return model, effort
@@ -778,7 +791,10 @@ def parser():
         )
         p.add_argument("--role", choices=EXTERNAL_ROLES, default="implementer")
         p.add_argument("--model", help=f"Modelo explícito (sem --run); exige {MODEL}")
-        p.add_argument("--effort", help=f"Esforço explícito; exige {EFFORT}")
+        p.add_argument(
+            "--effort",
+            help=f"Esforço explícito; exige um de {', '.join(EFFORTS)} (padrão {EFFORT})",
+        )
         p.add_argument("--worktree", required=True)
         if name == "verify":
             p.add_argument("--session", required=True)

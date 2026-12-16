@@ -87,7 +87,7 @@ perfil e o `Co-Authored-By:` de cada papel (sempre com o modelo real de quem com
   passe modelo/esforço efetivos ao `check-orchestrator` (D2 nunca recusa). Retomada por
   cron da sessão (`arm`/`claim`), espera por evento e cota estão em `harness-muse.md`;
   `session-message` e hook só valem se o probe correspondente confirmar. Para o Muse
-  como runner externo de papéis do Codex, leia [`runner-muse.md`](runner-muse.md).
+  como runner externo de papéis do Codex ou do Claude Code, leia [`runner-muse.md`](runner-muse.md).
 
 ## Perfil em dois níveis
 
