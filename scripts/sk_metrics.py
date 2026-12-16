@@ -807,16 +807,40 @@ class Sources:
             samples = parse_muse_session(read_lines(found[0]))
             if not samples:
                 raise MetricsError("log do Muse sem bloco `usage`")
-            return samples, "muse session log"
+            return samples, "muse session.jsonl"
 
         return self._cached(("mus", str(session)), load)
+
+    def muse_orchestrator(self, session=None, transcript=None):
+        """Orquestrador Muse: `session.jsonl` direto ou pela sessão registrada."""
+        if transcript and Path(transcript).is_file():
+            return self.muse_file(transcript)
+        if session and str(session).endswith(".jsonl") and Path(str(session)).is_file():
+            return self.muse_file(str(session))
+
+        def load():
+            path = None
+            if session:
+                found = sorted(
+                    (muse_home() / "sessions").glob(f"*/*/*/{session}/session.jsonl")
+                )
+                if len(found) == 1:
+                    path = found[0]
+            if path is None:
+                raise MetricsError("log da sessão do Muse ausente ou ambíguo")
+            samples = parse_muse_session(read_lines(path))
+            if not samples:
+                raise MetricsError("log do Muse sem bloco `usage`")
+            return samples, "muse session.jsonl"
+
+        return self._cached(("muso", str(session), str(transcript)), load)
 
     def muse_file(self, path):
         def load():
             samples = parse_muse_session(read_lines(path))
             if not samples:
                 raise MetricsError("log do Muse sem bloco `usage`")
-            return samples, "muse session log"
+            return samples, "muse session.jsonl"
 
         return self._cached(("muf", str(path)), load)
 
@@ -848,15 +872,84 @@ def runner_kind(runner):
     return None
 
 
-def session_kind(session):
+def origin_kind(path):
+    """Harness deduzido pela origem do arquivo de transcrição (nunca só pelo UUID)."""
+    if not path:
+        return None
+    text = str(path).replace("\\", "/")
+    name = text.rsplit("/", 1)[-1].lower()
+    if name.endswith(".zstd") or name.startswith("session.v4.jsonl"):
+        return "dsh"
+    if name == "session.jsonl":
+        return "muse"
+    if name.startswith("rollout-") and name.endswith(".jsonl"):
+        return "codex"
+    if name.startswith("agent-") and name.endswith(".jsonl"):
+        return "claude"
+    if name.endswith(".jsonl") and "/projects/" in text:
+        return "claude"
+    try:
+        sample = Path(text)
+        if sample.is_file():
+            with sample.open("r", encoding="utf-8", errors="replace") as handle:
+                for _ in range(20):
+                    line = handle.readline()
+                    if not line:
+                        break
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    if "recorded_at" in entry:
+                        return "muse"
+                    payload = entry.get("payload")
+                    if isinstance(payload, dict) and "event" in payload:
+                        return "muse"
+                    kind = entry.get("type")
+                    if kind in ("session_meta", "response_item", "event_msg", "turn_context"):
+                        return "codex"
+                    if kind in ("assistant", "user", "system") and "message" in entry:
+                        return "claude"
+    except OSError:
+        pass
+    return None
+
+
+def session_kind(session, transcript=None, origin=None):
+    """Classifica a sessão por origem; UUID sozinho é ambíguo (Codex/Muse/Claude)."""
     session = str(session or "")
+    from_path = origin_kind(origin if origin is not None else transcript)
+    if from_path:
+        return from_path
     if session.startswith("ses_"):
         return "opencode"
-    if UUID_RE.match(session):
-        return "codex"
     if CLAUDE_AGENT_RE.match(session):
         return "claude"
+    if UUID_RE.match(session):
+        return None
     return None
+
+
+def find_muse_session_path(session, home=None):
+    if not UUID_RE.match(str(session or "")):
+        return None
+    root = (home or muse_home()) / "sessions"
+    if not root.is_dir():
+        return None
+    found = sorted(root.glob(f"*/*/*/{session}/session.jsonl"))
+    return found[0] if len(found) == 1 else None
+
+
+def find_claude_transcript(session, projects=None):
+    if not UUID_RE.match(str(session or "")):
+        return None
+    projects = projects or claude_profile.projects_dir()
+    if not projects.is_dir():
+        return None
+    found = sorted(projects.glob(f"*/{session}.jsonl"))
+    return found[0] if found else None
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1027,8 +1120,20 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
     session = agent.get("session")
     runner = agent.get("runner")
     verification = agent.get("verification") if isinstance(agent.get("verification"), dict) else {}
-    kind = runner_kind(runner) or session_kind(session)
-    if verification.get("transcript") and kind is None:
+    transcript = verification.get("transcript")
+    kind = runner_kind(runner) or session_kind(session, transcript)
+    if kind is None and isinstance(agent, dict):
+        explicit = agent.get("harness") or agent.get("runner_harness")
+        if explicit in ("muse", "codex", "claude", "opencode", "dsh"):
+            kind = explicit
+    if kind is None and session and UUID_RE.match(str(session)):
+        if find_codex_rollout(str(session), getattr(sources, "codex", None)):
+            kind = "codex"
+        elif find_muse_session_path(str(session)):
+            kind = "muse"
+        elif find_claude_transcript(str(session), getattr(sources, "projects", None)):
+            kind = "claude"
+    if transcript and kind is None:
         kind = "codex"
     entry = {
         "role": agent.get("role"),
@@ -1134,6 +1239,18 @@ def collect_orchestrator(state, item, start, end, sources, args_since, args_unti
             if not orch.get("session_id"):
                 raise MetricsError("run sem session_id do orquestrador")
             samples, source = sources.codex_orchestrator(str(orch["session_id"]))
+        elif harness == "muse":
+            session = orch.get("session_id") or orch.get("session")
+            transcript = (
+                transcript_override
+                or orch.get("transcript")
+                or orch.get("session_path")
+            )
+            if not session and not transcript:
+                raise MetricsError("run sem session_id do orquestrador")
+            samples, source = sources.muse_orchestrator(
+                str(session) if session else None, transcript
+            )
         else:
             if not orch.get("session_id"):
                 raise MetricsError("run sem session_id do orquestrador")
@@ -1566,11 +1683,88 @@ def render_summary_markdown(summary):
 # escaped
 # --------------------------------------------------------------------------------------------------
 
-BLOCK_RE = re.compile(r"^## (BUG-\d+)\s*$", re.M)
+def parser_id_patterns(state=None, config=None):
+    """Padrões de ID do parser do adaptador/run (`id_patterns` do parser)."""
+    parser_name = None
+    options = {}
+    if isinstance(config, dict):
+        queue = config.get("queue") or {}
+        parser_name = queue.get("parser") or parser_name
+        options = queue.get("options") or options
+    if isinstance(state, dict):
+        source = state.get("queue_source")
+        if isinstance(source, dict):
+            parser_name = parser_name or source.get("parser")
+            if not options and isinstance(source.get("options"), dict):
+                options = source["options"]
+        canonical = ((state.get("repo") or {}).get("canonical_dir")
+                     if isinstance(state.get("repo"), dict) else None)
+        if canonical and not config:
+            try:
+                import sk_config
+
+                loaded = sk_config.try_load(canonical)
+            except Exception:
+                loaded = None
+            if isinstance(loaded, dict):
+                queue = loaded.get("queue") or {}
+                parser_name = parser_name or queue.get("parser")
+                options = options or queue.get("options") or {}
+    try:
+        import sk_queue
+
+        if parser_name:
+            module = sk_queue.load_parser(parser_name)
+        else:
+            from queue_parsers import stories_md as module
+        function = getattr(module, "id_patterns", None)
+        if callable(function):
+            patterns = function(options)
+            if isinstance(patterns, dict) and patterns:
+                return patterns
+    except Exception:
+        pass
+    try:
+        from queue_parsers import stories_md
+
+        return stories_md.id_patterns()
+    except Exception:
+        return {"bug": r"BUG-\d+"}
 
 
-def split_bug_blocks(text):
-    matches = list(BLOCK_RE.finditer(text))
+def _bug_pattern(state=None, config=None, id_patterns=None):
+    if isinstance(id_patterns, str) and id_patterns.strip():
+        return id_patterns.strip()
+    if isinstance(id_patterns, (list, tuple)):
+        values = [str(item).strip().strip("^$") for item in id_patterns if str(item).strip()]
+        if values:
+            return "(?:" + "|".join(values) + ")"
+        id_patterns = None
+    if isinstance(id_patterns, dict):
+        patterns = id_patterns
+    else:
+        patterns = parser_id_patterns(state, config)
+    pattern = patterns.get("bug") if isinstance(patterns, dict) else None
+    if not pattern and isinstance(patterns, dict):
+        # Parser sem unidade de bug: usa o padrão do parser de stories para o BUG_REPORTS.
+        try:
+            from queue_parsers import stories_md
+
+            pattern = stories_md.id_patterns().get("bug")
+        except Exception:
+            pattern = None
+    if not pattern:
+        raise MetricsError("parser sem padrão de ID para bug")
+    return str(pattern).strip("^$")
+
+
+def split_bug_blocks(text, bug_pattern=None, id_patterns=None):
+    if isinstance(bug_pattern, (dict, list, tuple)):
+        id_patterns = id_patterns or bug_pattern
+        bug_pattern = None
+    pattern = bug_pattern or _bug_pattern(id_patterns=id_patterns)
+    block_re = re.compile(rf"^##\s+({pattern})\s*$", re.M)
+    matches = list(block_re.finditer(text))
     blocks = []
     for pos, match in enumerate(matches):
         end = matches[pos + 1].start() if pos + 1 < len(matches) else len(text)
@@ -1578,7 +1772,7 @@ def split_bug_blocks(text):
     return blocks
 
 
-def find_escaped(state, text):
+def find_escaped(state, text, id_patterns=None, config=None):
     refs = []  # (rótulo da citação, regex, unidade)
     for item in state.get("queue") or []:
         if item.get("status") != "merged":
@@ -1588,8 +1782,9 @@ def find_escaped(state, text):
         pr = item.get("pr") if isinstance(item.get("pr"), dict) else {}
         if pr.get("number"):
             refs.append((f"PR #{pr['number']}", re.compile(rf"(?<![\w&]){'#'}{pr['number']}(?!\d)"), unit))
+    bug_pattern = _bug_pattern(state, config=config, id_patterns=id_patterns)
     found = []
-    for bug, block in split_bug_blocks(text):
+    for bug, block in split_bug_blocks(text, bug_pattern=bug_pattern):
         for label, regex, unit in refs:
             if label == bug:
                 continue  # o bug não escapou dele mesmo

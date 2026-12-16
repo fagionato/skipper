@@ -84,6 +84,22 @@ def parser_options(options=None) -> dict:
     return merged
 
 
+def id_patterns(options=None) -> dict[str, str]:
+    """Padrões regex dos IDs canônicos dos tipos habilitados em `queue.options.kinds`."""
+    opts = parser_options(options)
+    mapping = {
+        "US": ("story", r"US-\d+"),
+        "TASK": ("task", r"TASK-\d+"),
+        "BUG": ("bug", r"BUG-\d+"),
+        "EP": ("epic", r"EP-\d+"),
+    }
+    patterns = {}
+    for prefix in opts["kinds"]:
+        kind, pattern = mapping[prefix]
+        patterns[kind] = pattern
+    return patterns
+
+
 def canonical_id(raw: str, allowed=("US", "TASK", "BUG")) -> str:
     match = ID_RE.match(raw.strip())
     if not match or match.group(1).upper() not in allowed:

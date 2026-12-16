@@ -101,6 +101,15 @@ def parser_options(options=None) -> dict:
     return merged
 
 
+def id_patterns(options=None) -> dict[str, str]:
+    """Padrões regex dos IDs canônicos deste parser (sem âncoras)."""
+    parser_options(options)
+    return {
+        "story": r"US-\d+",
+        "bug": r"BUG-\d+",
+    }
+
+
 def normalize_platform(raw: str, unit_id: str = "", options=None) -> str:
     """`Plataformas`/`plataformas` → plataforma validada; vazio usa o default do adaptador."""
     opts = parser_options(options)

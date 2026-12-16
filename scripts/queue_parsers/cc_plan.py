@@ -103,6 +103,17 @@ def _patterns(options=None):
     }
 
 
+def id_patterns(options=None) -> dict[str, str]:
+    """Padrões regex dos IDs canônicos deste parser (`<prefixo>-US/SPIKE-NNN`)."""
+    opts = parser_options(options)
+    prefix = re.escape(opts["id_prefix"])
+    return {
+        "story": rf"{prefix}-US-\d{{3}}",
+        "spike": rf"{prefix}-SPIKE-\d{{3}}",
+        "bug": rf"(?:{prefix}-)?BUG-\d{{3}}",
+    }
+
+
 def git(repo, *args):
     result = subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True

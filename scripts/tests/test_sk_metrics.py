@@ -1,10 +1,12 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sk_metrics as m  # noqa: E402
@@ -496,6 +498,180 @@ class SummaryEscapedTests(unittest.TestCase):
         pairs = {(f["bug"], f["cited"]) for f in found}
         self.assertEqual(pairs, {("BUG-10", "US-12"), ("BUG-11", "PR #55")})
         self.assertTrue(all(f["line"] > 0 for f in found))
+
+
+class S6aMetricsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.projects = self.root / "projects"
+        self.codex = self.root / "codex"
+        self.projects.mkdir()
+        self.codex.mkdir()
+
+    def make_run(self, state):
+        run = self.root / "run"
+        run.mkdir(exist_ok=True)
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (run / "RUN_LOG.md").write_text("# run\n\n## Log\n", encoding="utf-8")
+        return run
+
+    def muse_frame(self, ts_iso, inp, out, cached, reasoning=0):
+        return {
+            "recorded_at": int(m.parse_ts(ts_iso) * 1_000_000),
+            "payload": {"event": {"usage": {
+                "input_tokens": inp, "output_tokens": out,
+                "cached_tokens": cached, "reasoning_tokens": reasoning,
+            }}},
+        }
+
+    def test_muse_orchestrator_reads_session_jsonl_and_missing_is_null(self):
+        muse_home = self.root / "muse-home"
+        session_dir = muse_home / "sessions" / "2026" / "11" / "01" / UUID
+        session_dir.mkdir(parents=True)
+        (session_dir / "session.jsonl").write_text(
+            "\n".join(json.dumps(frame) for frame in (
+                self.muse_frame("2026-11-01T10:05:00Z", 100, 10, 60, 4),
+                self.muse_frame("2026-11-01T10:10:00Z", 50, 5, 20),
+            )) + "\n",
+            encoding="utf-8",
+        )
+        state = {
+            "run_id": "muse-run",
+            "created_at": "2026-11-01T09:00:00+00:00",
+            "status": "completed",
+            "orchestrator": {"harness": "muse", "session_id": UUID, "model": "muse-ember-1.1"},
+            "queue": [{"id": "US-1", "title": "x", "status": "merged", "agents": []}],
+        }
+        run = self.make_run(state)
+        sources = m.Sources(run, projects=self.projects, codex=self.codex, opencode_export=None)
+        with mock.patch.dict(os.environ, {"MUSE_HOME": str(muse_home)}):
+            data = m.collect_unit(
+                run, "US-1", since="2026-11-01T10:00:00Z", until="2026-11-01T11:00:00Z",
+                sources=sources,
+            )
+        orch = data["agents"][0]
+        self.assertEqual(orch["papel"], "orquestrador")
+        self.assertEqual(orch["source"], "muse session.jsonl")
+        self.assertEqual(orch["turns"], 2)
+        self.assertEqual(orch["tokens"]["input"], 40 + 30)
+        self.assertEqual(orch["tokens"]["output"], 15)
+        self.assertEqual(orch["tokens"]["cache_read"], 80)
+        self.assertEqual(orch["tokens"]["reasoning"], 4)
+
+        missing_state = {**state, "orchestrator": {**state["orchestrator"], "session_id": "11111111-1111-1111-1111-111111111111"}}
+        run_missing = self.root / "run-missing"
+        run_missing.mkdir()
+        (run_missing / "state.json").write_text(json.dumps(missing_state), encoding="utf-8")
+        empty_sources = m.Sources(run_missing, projects=self.projects, codex=self.codex, opencode_export=None)
+        with mock.patch.dict(os.environ, {"MUSE_HOME": str(muse_home)}):
+            missing = m.collect_unit(
+                run_missing, "US-1", since="2026-11-01T10:00:00Z",
+                until="2026-11-01T11:00:00Z", sources=empty_sources,
+            )
+        self.assertIsNone(missing["agents"][0]["tokens"])
+        self.assertTrue(any("orquestrador (muse)" in w for w in missing["warnings"]))
+
+    def test_uuid_session_is_classified_by_origin_not_always_codex(self):
+        self.assertIsNone(m.session_kind(UUID))
+        claude_uuid = "22222222-2222-2222-2222-222222222222"
+        muse_uuid = "33333333-3333-3333-3333-333333333333"
+        codex_uuid = "44444444-4444-4444-4444-444444444444"
+        claude_path = self.projects / "-cwd-x" / f"{claude_uuid}.jsonl"
+        claude_path.parent.mkdir(parents=True)
+        claude_path.write_text(
+            "\n".join(jl(claude_line("m1", "2026-11-01T10:05:00Z", 2, 10, 100, 5))),
+            encoding="utf-8",
+        )
+        muse_home = self.root / "muse-home"
+        muse_path = muse_home / "sessions" / "2026" / "11" / "01" / muse_uuid / "session.jsonl"
+        muse_path.parent.mkdir(parents=True)
+        muse_path.write_text(
+            json.dumps(self.muse_frame("2026-11-01T10:05:00Z", 30, 7, 10)) + "\n",
+            encoding="utf-8",
+        )
+        codex_dir = self.codex / "sessions" / "2026" / "11" / "01"
+        codex_dir.mkdir(parents=True)
+        (codex_dir / f"rollout-2026-11-01T10-00-00-{codex_uuid}.jsonl").write_text(
+            "\n".join(jl(codex_count("2026-11-01T10:05:00Z", 100, 60, 9))),
+            encoding="utf-8",
+        )
+        state = {
+            "run_id": "uuid-run",
+            "created_at": "2026-11-01T09:00:00+00:00",
+            "status": "completed",
+            "orchestrator": {"harness": "claude", "session_id": "local_hostid", "model": "x"},
+            "queue": [{
+                "id": "US-1", "title": "x", "status": "merged",
+                "agents": [
+                    {"role": "reviewer", "session": claude_uuid,
+                     "started_at": "2026-11-01T10:00:00Z", "ended_at": "2026-11-01T10:20:00Z",
+                     "verification": {"transcript": str(claude_path)}},
+                    {"role": "coder", "session": muse_uuid,
+                     "started_at": "2026-11-01T10:00:00Z", "ended_at": "2026-11-01T10:20:00Z"},
+                    {"role": "arbiter", "session": codex_uuid,
+                     "started_at": "2026-11-01T10:00:00Z", "ended_at": "2026-11-01T10:20:00Z"},
+                ],
+            }],
+        }
+        run = self.make_run(state)
+        sources = m.Sources(run, projects=self.projects, codex=self.codex, opencode_export=None)
+        with mock.patch.dict(os.environ, {"MUSE_HOME": str(muse_home)}):
+            data = m.collect_unit(run, "US-1", sources=sources)
+        by_session = {a["session"]: a for a in data["agents"][1:]}
+        self.assertEqual(by_session[claude_uuid]["tokens"]["output"], 10)
+        self.assertEqual(by_session[claude_uuid]["source"], "claude subagent")
+        self.assertEqual(by_session[muse_uuid]["tokens"]["output"], 7)
+        self.assertEqual(by_session[muse_uuid]["source"], "muse session.jsonl")
+        self.assertEqual(by_session[codex_uuid]["tokens"]["output"], 9)
+        self.assertEqual(by_session[codex_uuid]["source"], "codex rollout")
+
+    def test_three_parsers_expose_id_patterns_and_escaped_uses_parser_pattern(self):
+        import re
+        from queue_parsers import backlog_dir, cc_plan, stories_md
+
+        stories = stories_md.id_patterns()
+        self.assertTrue(re.fullmatch(stories["story"], "US-012"))
+        self.assertTrue(re.fullmatch(stories["bug"], "BUG-012"))
+
+        backlog = backlog_dir.id_patterns({"kinds": ["US", "TASK"]})
+        self.assertEqual(set(backlog), {"story", "task"})
+        self.assertTrue(re.fullmatch(backlog["task"], "TASK-003"))
+        self.assertNotIn("bug", backlog)
+        full_backlog = backlog_dir.id_patterns()
+        self.assertEqual({"story", "task", "bug", "epic"}, set(full_backlog))
+        self.assertTrue(re.fullmatch(full_backlog["bug"], "BUG-007"))
+
+        cc = cc_plan.id_patterns({"id_prefix": "ZZ"})
+        self.assertTrue(re.fullmatch(cc["story"], "ZZ-US-003"))
+        self.assertTrue(re.fullmatch(cc["spike"], "ZZ-SPIKE-001"))
+        self.assertTrue(re.fullmatch(cc["bug"], "ZZ-BUG-042"))
+
+        repo = self.root / "repo"
+        repo.mkdir()
+        (repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[queue]\nparser = "cc_plan"\n\n'
+            '[queue.options]\nexecution_dir = "docs/execution"\nid_prefix = "ZZ"\n',
+            encoding="utf-8",
+        )
+        state = {
+            "repo": {"canonical_dir": str(repo)},
+            "queue": [
+                {"id": "ZZ-US-003", "status": "merged", "pr": {"number": 77}},
+            ],
+        }
+        text = (
+            "# BUG_REPORTS.md\n\n"
+            "## ZZ-BUG-042\n\n```yaml\n"
+            "sintoma: |\n  regressão da ZZ-US-003 no fluxo\n"
+            "```\n"
+        )
+        found = m.find_escaped(state, text)
+        self.assertEqual([(item["bug"], item["unit"]) for item in found],
+                         [("ZZ-BUG-042", "ZZ-US-003")])
+        self.assertEqual(m.parser_id_patterns(state)["story"], cc["story"])
 
 
 if __name__ == "__main__":
