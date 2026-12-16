@@ -59,6 +59,7 @@ if __name__ == "__main__":
     sys.modules.setdefault("sk_unit", sys.modules[__name__])
 
 import sk_config
+import sk_done
 import sk_state
 import sk_delivery
 import sk_merge_lock
@@ -831,9 +832,13 @@ def finish_merged(ctx: Ctx, pr: dict, pending: bool):
     )
     already = bool(info.get("already"))
     completion_notified = bool(info.get("completion_notified"))
+    post_merge = sk_done.is_post_merge(ctx.config)
 
     def record(state, unit):
-        unit["status"] = "merged"
+        if post_merge and not unit.get("documentation_synced"):
+            unit["status"] = "implemented"
+        else:
+            unit["status"] = "merged"
         if completion_notified:
             unit["completion_notified"] = True
         unit["pr"] = {**(unit.get("pr") if isinstance(unit.get("pr"), dict) else {}),
@@ -843,11 +848,26 @@ def finish_merged(ctx: Ctx, pr: dict, pending: bool):
 
     ctx.mutate(record)
     ctx.done.append("estado")
-    if not already:
+    delivered_now = not (post_merge and not ctx.unit.get("documentation_synced"))
+    if delivered_now and not already:
         sk_state.notify(ctx.run_dir, "US concluída",
                         f"{ctx.unit_id} — {ctx.unit.get('title', '')} (PR #{pr['number']})")
         ctx.done.append("notificado")
     ctx.out(pr=ctx.unit["pr"], cleanup_pending=pending)
+
+def output_docs_sync(ctx: Ctx, cleanup_data):
+    """Expõe no JSON de `merge`/`reconcile`/`qa-green` o resultado do `sync-docs`."""
+    if not isinstance(cleanup_data, dict):
+        return
+    docs_sync = cleanup_data.get("docs_sync")
+    if not isinstance(docs_sync, dict):
+        return
+    ctx.out(
+        docs_sync=docs_sync,
+        documentation_synced=bool(docs_sync.get("documentation_synced")),
+        needs_review=bool(docs_sync.get("needs_review")),
+    )
+
 
 def cmd_merge(ctx: Ctx, args):
     ctx.need_open()
@@ -864,6 +884,7 @@ def cmd_merge(ctx: Ctx, args):
         raise Usage("merge do perfil não devolveu o PR")
     cleanup_data = _run_hook_data(ctx, "post_merge_cleanup", pr)
     pending = bool(cleanup_data.get("pending", False))
+    output_docs_sync(ctx, cleanup_data)
     finish_merged(ctx, pr, pending)
 
 def cmd_reconcile(ctx: Ctx, args):
@@ -884,6 +905,7 @@ def cmd_reconcile(ctx: Ctx, args):
         raise Usage("reconcile do perfil não devolveu o PR")
     cleanup_data = _run_hook_data(ctx, "post_merge_cleanup", pr)
     pending = bool(cleanup_data.get("pending", False))
+    output_docs_sync(ctx, cleanup_data)
     finish_merged(ctx, pr, pending)
 
 

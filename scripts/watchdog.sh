@@ -6,8 +6,8 @@
 # --stall, com o heartbeat parado, injeta um prompt de retomada na própria
 # sessão (com a skill anexada). Funciona como polling: quando os créditos/API
 # voltam, a retomada acontece sozinha. Sai quando o status deixa de ser
-# "running"; após --max-hours de estagnação contínua, vira waiting_user,
-# notifica e sai.
+# "running"; após --max-hours de estagnação contínua, vira error
+# (watchdog_timeout), notifica e sai.
 #
 # Uso: watchdog.sh <run-dir> [--poll 1800] [--stall 600] [--cooldown 600]
 #                  [--max-hours 24] [--dry-run] [--once]
@@ -80,24 +80,10 @@ give_up() { # <reason> <question>
     log "dry-run: desistiria (reason=$reason): $question"
     return 0
   fi
-  RUN_DIR="$RUN_DIR" STATE_PY="$STATE_PY" REASON="$reason" QUESTION="$question" python3 - <<'PY'
-import json, os, subprocess
-from datetime import datetime
-run_dir = os.environ["RUN_DIR"]
-state_py = os.environ["STATE_PY"]
-waiting = {
-    "reason": os.environ["REASON"],
-    "questions": [os.environ["QUESTION"]],
-    "checklist": [],
-    "since": datetime.now().astimezone().isoformat(timespec="seconds"),
-}
-def call(*args):
-    subprocess.run(["python3", state_py, *args], check=False)
-call("set", "--run", run_dir, "status", "waiting_user")
-call("set", "--run", run_dir, "waiting", json.dumps(waiting))
-call("log", "--run", run_dir, "--tag", "watchdog",
-     f"watchdog desistiu (reason={os.environ['REASON']}): {os.environ['QUESTION']}")
-PY
+  python3 "$STATE_PY" fail --run "$RUN_DIR" --step watchdog_timeout \
+    --message "$question" --evidence "$reason" >/dev/null 2>&1 || true
+  python3 "$STATE_PY" log --run "$RUN_DIR" --tag watchdog \
+    "watchdog desistiu (reason=$reason): $question" >/dev/null 2>&1 || true
   notify "skipper: run parado — retome com /skipper continuar"
 }
 
@@ -131,8 +117,8 @@ while :; do
   status="$(state_get status)"
   case "$status" in
     running) : ;;
-    waiting_user)
-      log "status=waiting_user; watchdog encerra (aguardando o autor)"
+    waiting_user|error)
+      log "status=$status; watchdog encerra (aguardando o autor)"
       exit 0 ;;
     completed|aborted)
       log "status=$status; watchdog encerra"

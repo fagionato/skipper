@@ -11,8 +11,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import sk_sentinel
 import sk_state
 import sk_unit
 
@@ -275,6 +277,273 @@ class OldStateTests(unittest.TestCase):
                 (run_dir / "state.json").read_text(encoding="utf-8")
             )
             self.assertNotIn("platform", estado_em_disco["queue"][0])
+
+
+class ErrorStateTests(unittest.TestCase):
+    def make_run(self, tmp, **extra):
+        root = Path(tmp) / "runs"
+        run_dir = root / "run-error"
+        run_dir.mkdir(parents=True)
+        state = {
+            "schema": 1,
+            "run_id": "run-error",
+            "status": "running",
+            "scope": {"input": "teste"},
+            "queue": [
+                {
+                    "id": "US-001",
+                    "title": "Unidade",
+                    "status": "in_progress",
+                    "rounds": {"review": 0, "fix": 0},
+                }
+            ],
+            "repo": {"canonical_dir": str(Path(tmp) / "repo")},
+        }
+        state.update(extra)
+        sk_state.save_state(run_dir, state)
+        return root, run_dir
+
+    def test_fail_cria_error_ativo_e_resume_exige_resposta_real(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, run_dir = self.make_run(tmp)
+            proc = sk_state_script(
+                "fail",
+                "--run",
+                run_dir,
+                "--step",
+                "gate",
+                "--message",
+                "gate vermelho",
+                "--unit",
+                "US-001",
+                "--evidence",
+                '{"check": "build"}',
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["status"], "error")
+            error = state["error"]
+            self.assertEqual(error["step"], "gate")
+            self.assertEqual(error["message"], "gate vermelho")
+            self.assertEqual(error["unit"], "US-001")
+            self.assertEqual(error["evidence"], {"check": "build"})
+            self.assertIn("at", error)
+            self.assertIn("error", sk_state.ACTIVE_STATUSES)
+
+            # find conta error entre os ativos.
+            found = sk_state_script("find", "--root", root)
+            self.assertEqual(found.returncode, 0, found.stderr)
+            payload = json.loads(found.stdout)
+            self.assertEqual(payload["active"]["status"], "error")
+            self.assertEqual(payload["all_active"][0]["run_id"], "run-error")
+
+            # Resposta vazia mantém a espera e não grava histórico.
+            empty = Path(tmp) / "empty.txt"
+            empty.write_text("  \n\t", encoding="utf-8")
+            proc = sk_state_script(
+                "resume", "--run", run_dir, "--answer-file", empty
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["status"], "error")
+            self.assertEqual(state["error"]["step"], "gate")
+            self.assertNotIn("resume_history", state)
+
+            # Sem --answer-file também não retoma.
+            proc = sk_state_script("resume", "--run", run_dir)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(
+                json.loads((run_dir / "state.json").read_text(encoding="utf-8"))["status"],
+                "error",
+            )
+
+            answer = Path(tmp) / "answer.txt"
+            answer.write_text("corrigi o ambiente\n", encoding="utf-8")
+            proc = sk_state_script(
+                "resume", "--run", run_dir, "--answer-file", answer
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["status"], "running")
+            self.assertIsNone(state["error"])
+            history = state["resume_history"][-1]
+            self.assertEqual(history["answer"], "corrigi o ambiente")
+            self.assertEqual(history["from_status"], "error")
+            self.assertEqual(history["error"]["step"], "gate")
+
+    def test_run_antigo_sem_campos_novos_aceita_error_e_retomada(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
+            (run_dir / "state.json").write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "run_id": "antigo",
+                        "status": "running",
+                        "queue": [{"id": "US-001", "status": "pending"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            proc = sk_state_script(
+                "fail", "--run", run_dir, "--step", "uso", "--message", "falha"
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual((state["status"], state["error"]["step"]), ("error", "uso"))
+            answer = Path(tmp) / "answer.txt"
+            answer.write_text("ok", encoding="utf-8")
+            proc = sk_state_script(
+                "resume", "--run", run_dir, "--answer-file", answer
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                json.loads((run_dir / "state.json").read_text(encoding="utf-8"))["status"],
+                "running",
+            )
+
+    def test_error_nao_e_retomado_por_sentinela_watchdog_nem_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, run_dir = self.make_run(
+                tmp,
+                status="error",
+                error={
+                    "step": "gate",
+                    "message": "parado",
+                    "unit": "US-001",
+                    "evidence": None,
+                    "at": sk_state.now_local(),
+                },
+                recovery={
+                    "mode": "cron",
+                    "cron_id": "cron-1",
+                    "attempts": 0,
+                    "max_attempts": 3,
+                    "stall_seconds": 120,
+                    "cooldown_seconds": 300,
+                    "last_attempt_epoch": None,
+                },
+                last_heartbeat_epoch=1,
+            )
+            # Sentinela observa, registra e encerra sem notificar.
+            notified = []
+            episode = sk_sentinel.Episode()
+            code = sk_sentinel.step(
+                run_dir,
+                episode,
+                1800000000,
+                3600,
+                False,
+                lambda *args: notified.append(args),
+            )
+            self.assertEqual(code, "exit")
+            self.assertEqual(notified, [])
+            self.assertIn(
+                "run error; encerrando",
+                (run_dir / "sentinel.log").read_text(encoding="utf-8"),
+            )
+
+            # Watchdog externo encerra sem injetar retomada.
+            proc = subprocess.run(
+                ["bash", str(SCRIPTS / "watchdog.sh"), str(run_dir), "--once"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            log = (run_dir / "watchdog.log").read_text(encoding="utf-8")
+            self.assertIn("status=error; watchdog encerra", log)
+            self.assertNotIn("retomada injetada", log)
+            self.assertEqual(
+                json.loads((run_dir / "state.json").read_text(encoding="utf-8"))["status"],
+                "error",
+            )
+
+            # Retomada automática por cron/heartbeat também não relança.
+            with mock.patch.object(
+                sk_state.sk_quota, "check", return_value={"action": "continue", "warnings": []}
+            ):
+                result = sk_state.claim(run_dir, "cron-1", 1800000000)
+            self.assertEqual((result["action"], result["reason"]), ("stop", "error"))
+            self.assertEqual(
+                json.loads((run_dir / "state.json").read_text(encoding="utf-8"))["status"],
+                "error",
+            )
+
+    def test_claim_sem_heartbeat_no_limite_vira_error_watchdog_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, run_dir = self.make_run(
+                tmp,
+                recovery={
+                    "mode": "cron",
+                    "cron_id": "cron-1",
+                    "attempts": 3,
+                    "max_attempts": 3,
+                    "stall_seconds": 120,
+                    "cooldown_seconds": 300,
+                    "last_attempt_epoch": 100,
+                    "heartbeat_seen": 0,
+                },
+                last_heartbeat_epoch=0,
+            )
+            with (
+                mock.patch.object(
+                    sk_state.sk_quota,
+                    "check",
+                    return_value={"action": "continue", "warnings": []},
+                ),
+                mock.patch.object(sk_state, "notify"),
+            ):
+                result = sk_state.claim(run_dir, "cron-1", 1000000)
+            self.assertEqual((result["action"], result["reason"]), ("stop", "resume_limit"))
+            state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["status"], "error")
+            self.assertEqual(state["error"]["step"], "watchdog_timeout")
+            self.assertEqual(state["error"]["evidence"]["attempts"], 3)
+            self.assertIsNone(state["waiting"])
+
+    def test_emit_transition_ponto_unico_em_toda_troca_de_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, run_dir = self.make_run(tmp)
+            seen = []
+            with (
+                mock.patch.object(
+                    sk_state,
+                    "emit_transition",
+                    side_effect=lambda state, old, new: seen.append((old, new)),
+                ),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                sk_state.cmd_set(
+                    SimpleNamespace(run=str(run_dir), path="status", value='"waiting_user"')
+                )
+                sk_state.cmd_fail(
+                    SimpleNamespace(
+                        run=str(run_dir),
+                        step="gate",
+                        message="falhou",
+                        unit=None,
+                        evidence=None,
+                    )
+                )
+                answer = Path(tmp) / "answer.txt"
+                answer.write_text("resposta", encoding="utf-8")
+                sk_state.cmd_resume(
+                    SimpleNamespace(
+                        run=str(run_dir),
+                        answer_file=str(answer),
+                        diagnosis_file=None,
+                    )
+                )
+            self.assertEqual(
+                seen,
+                [
+                    ("running", "waiting_user"),
+                    ("waiting_user", "error"),
+                    ("error", "running"),
+                ],
+            )
 
 
 if __name__ == "__main__":
