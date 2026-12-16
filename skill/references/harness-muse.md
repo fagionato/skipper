@@ -70,8 +70,8 @@ suposição: mostre o `degraded_to` e siga a degradação documentada.
 | `catalog` | `muse exec --list-models` + `muse model-profile show <modelo> --effort <tier>` para os modelos do bloco `agents.muse` | pare e peça ao autor confirmar modelo/esforço antes do `init`; não invente suporte |
 | `usage` | `muse usage --json` no schema 1 (`allowance.window`/`weekly` com `usedPercent`/`resetsAtMs`) | `sk_quota` usa amostra recente com aviso (nunca 0%) e o run prossegue degradado |
 | `continue` | `muse exec --session-id <UUID>` repetido na mesma sessão mantém contexto | não trate sessão nova como continuação silenciosa; reconcilie pelo estado e pare para avisar o autor |
-| `wake` | `muse session-message send --target <sessão TUI viva>` entrega e acorda a sessão | sem injeção de mensagem: `session-message` não é usado como retomada; sentinela externa + aviso ao autor |
-| `session_tools` | por evidência (`tool.result`/arquivo), `cron_create`/`cron_list`, bash em segundo plano acordando após o turno, e hook de fim de turno | veja cada capacidade abaixo; o `ok` geral é `false` se qualquer uma faltar |
+| `wake` | `muse session-message send --target <sessão TUI viva>` entrega e acorda a sessão (o probe tenta a partir de processo sem sessão remetente Muse verificada) | sem confirmação de injeção de mensagem: `session-message` não é usado como retomada; sentinela externa + aviso ao autor |
+| `session_tools` | por evidência (`tool.result`/arquivo): `cron_create`/`cron_list`/`cron_delete` (criação/listagem/remoção confirmadas; disparo não observado), bash em segundo plano acordando após o turno, e hook de fim de turno | veja cada capacidade abaixo; o `ok` geral é `false` se qualquer uma faltar |
 
 Resultado real nesta máquina (detalhe e saídas em `docs/probes/muse.md`) e decisões:
 
@@ -80,19 +80,23 @@ Resultado real nesta máquina (detalhe e saídas em `docs/probes/muse.md`) e dec
 - **`usage` ok**: schema 1 legível; `sk_quota` já lê `muse usage --json`.
 - **`continue` ok**: a continuação headless é `muse exec --session-id` (o `muse resume` é
   a TUI interativa e não serve de continuação headless).
-- **`wake` falhou** (`sender_unverified`): `muse session-message send` não entrega.
-  Decisão: **não** usar `session-message` na retomada; a degradação é sentinela externa
-  + aviso ao autor.
-- **`session_tools`**: `cron_create` ok (aceitou `7,37 * * * *` e `cron_list` listou o
-  job), `background_wake` ok (bash em segundo plano concluiu depois do fim do turno e a
-  sessão acordou com o resultado) e `end_of_turn_hook` ausente (sem ferramenta de hook;
-  `plugins list` vazio). Decisão: retomada primária pelo **cron da sessão**; espera e
-  pausa de cota por processo em segundo plano; **não** usar hook.
+- **`wake` falhou no contexto do probe** (`sender_unverified`): o envio parte de um
+  processo Python sem sessão remetente Muse verificada; a recusa pode ser artefato desse
+  contexto. Decisão: **não** contar com `session-message` na retomada; a degradação é
+  sentinela externa + aviso ao autor.
+- **`session_tools`**: `cron_create` ok (criou com `7,37 * * * *`, `cron_list` listou o
+  job e `cron_delete` apagou; segundo `cron_list` vazio — **criação/listagem/remoção
+  confirmadas; disparo não observado**), `background_wake` ok com `sleep 2` (bash em
+  segundo plano concluiu depois do fim do turno e a sessão acordou com o resultado;
+  duração longa não observada) e `end_of_turn_hook` ausente (sem ferramenta de hook
+  conhecida; `muse.work_stop` não conta; `plugins list` vazio). Decisão: retomada
+  primária pelo **cron da sessão** com sentinela externa armada como rede de segurança;
+  espera e pausa de cota por processo em segundo plano; **não** usar hook.
 
-Se `cron_create` falhar em outro ambiente, a retomada degrada para sentinela externa +
-`session-message` **somente se o probe `wake` tiver passado**; senão sentinela externa
-+ aviso ao autor (é o caso desta máquina). Se `background_wake` falhar, use `sk_wait.py`
-e a pausa de cota em primeiro plano (ver § Cota).
+Se `cron_create`/`cron_delete` falhar em outro ambiente, a retomada degrada para
+sentinela externa + `session-message` **somente se o probe `wake` tiver passado**; senão
+sentinela externa + aviso ao autor (é o caso desta máquina). Se `background_wake`
+falhar, use `sk_wait.py` e a pausa de cota em primeiro plano (ver § Cota).
 
 ## Subagentes externos e espera por evento
 
@@ -101,7 +105,9 @@ perfil. Monte o prompt pelo template e lance o runner em segundo plano usando o 
 gerenciado do Muse (`muse.bash` com execução em segundo plano; o `tool.result` traz
 `background_running` e o processo não deve ser sondado). A conclusão de comando em
 segundo plano é entregue automaticamente como contexto e **acorda a sessão mesmo depois
-de encerrar o turno** (confirmado pelo probe `background_wake`):
+de encerrar o turno** (confirmado pelo probe `background_wake` com `sleep 2`; duração
+longa — minutos/horas de `sk_wait.py`/`sk_quota.py sleep` — não foi observada, use a
+mesma primitiva mantendo a sentinela externa):
 
 - Espere o processo externo com `sk_wait.py` em segundo plano, encerrando o turno em
   seguida; a saída do processo acorda a sessão com o evento:
@@ -122,11 +128,12 @@ de encerrar o turno** (confirmado pelo probe `background_wake`):
 
 ## Retomada automática — cron da sessão
 
-Com o probe `cron_create` ok, depois do `init` e do primeiro `beat`, crie um cron
-recorrente **na sessão do orquestrador** com o tool `muse.cron_create`, a cada 30
-minutos **fora de `:00`/`:30`** (`7,37 * * * *`) e que só age com a sessão **ociosa**
-(entre turnos; se houver agente ativo, encerre o turno sem outra ação). Confira com
-`muse.cron_list` o id e a expressão aceitos e registre com:
+Com o probe `cron_create` ok (criação/listagem/remoção confirmadas; disparo não
+observado), depois do `init` e do primeiro `beat`, crie um cron recorrente **na sessão
+do orquestrador** com o tool `muse.cron_create`, a cada 30 minutos **fora de
+`:00`/`:30`** (`7,37 * * * *`) e que só age com a sessão **ociosa** (entre turnos; se
+houver agente ativo, encerre o turno sem outra ação). Confira com `muse.cron_list` o id
+e a expressão aceitos e registre com:
 
 ```bash
 python3 "$S/sk_state.py" arm --run "$RUN_DIR" --cron-id <id-do-cron> \
@@ -134,10 +141,10 @@ python3 "$S/sk_state.py" arm --run "$RUN_DIR" --cron-id <id-do-cron> \
 ```
 
 `arm` aceita `--cron-id` para harness `muse` (como no Claude Code), exige run
-`running`, grava `recovery` (`mode: cron`, `cron_id`, `session`, `armed_at`, `attempts:
-0`, defaults comuns `poll_seconds=1800`, `stall_seconds=120`, `cooldown_seconds=300`,
-`max_attempts=3`) e copia os scripts para `$RUN_DIR/runtime/`. O prompt do cron contém
-caminhos/IDs concretos e:
+`running`, grava `recovery` (`mode: cron`, `cron_id`, `session`, `armed_at`,
+`armed_at_epoch`, `attempts: 0`, defaults comuns `poll_seconds=1800`,
+`stall_seconds=120`, `cooldown_seconds=300`, `max_attempts=3`) e copia os scripts para
+`$RUN_DIR/runtime/`. O prompt do cron contém caminhos/IDs concretos e:
 
 ```text
 [skipper] Retomada automática do run em <RUN_DIR>, cron <id>. Se algum agente do run
@@ -153,29 +160,36 @@ quota.warnings, confira o perfil/estado real e continue do checkpoint.
 O `claim` decide `stop`/`skip`/`continue` pelas regras comuns de `state-e-retomada.md`
 (cooldown, heartbeat recente `< stall_seconds`, `watchdog_timeout` após `max_attempts`
 tentativas sem heartbeat novo e cota); `--quota-only` consulta cota sem reservar
-tentativa. O cron do Muse vive só na memória da sessão viva; some ao fechar a TUI/app e
-expira conforme a sessão. Em toda retomada e antes de operações longas, confira
-`muse.cron_list`; se faltar, crie outro com o mesmo prompt (novo id), rode `arm` de novo
-e remova o antigo (nunca dois crons do mesmo run). Ao entrar em `waiting_user`, concluir
-ou abandonar, remova o cron; pausa expressa do autor usa `sk_state.py disarm --run
-"$RUN_DIR" --reason "<pedido literal>"`.
-
-**Degradação sem cron** (probe `cron_create` falhou ou cron sumiu sem como recriar):
-não invente retomada. Ligue a sentinela externa, que só observa e notifica:
+tentativa. Na primeira invocação válida do cron, o `claim` grava
+`recovery.first_claim_at`/`first_claim_epoch` e registra no `RUN_LOG.md`
+`primeira execução do cron <id> registrada`. O disparo não foi observado pelo probe; por
+isso a **sentinela externa continua armada mesmo com o cron** como rede de segurança:
 
 ```bash
 nohup python3 "$RUN_DIR/runtime/sk_sentinel.py" --run "$RUN_DIR" >> "$RUN_DIR/sentinel.log" 2>&1 &
 disown
 ```
 
-Ela avisa quando não há sinal de vida por mais de `--stall` (padrão 3600 s) ou quando o
+Além da estagnação e da cota, a sentinela avisa quando não houve claim em **2× a
+cadência** (`2 * poll_seconds`, 60 min no padrão) desde o `arm` sem
+`first_claim_epoch` (`cron_missed`), degradando para aviso ao autor (`/skipper
+continuar`). Em toda retomada e antes de operações longas, confira `muse.cron_list`; se
+o cron tiver sumido, crie outro com o mesmo prompt (novo id), rode `arm` de novo e
+remova o antigo (nunca dois crons do mesmo run). Ao entrar em `waiting_user`, concluir
+ou abandonar, remova o cron; pausa expressa do autor usa `sk_state.py disarm --run
+"$RUN_DIR" --reason "<pedido literal>"`.
+
+**Degradação sem cron** (probe `cron_create`/`cron_delete` falhou ou cron sumiu sem como
+recriar): não invente retomada. Ligue a sentinela externa (comando acima), que só
+observa e notifica. Ela avisa quando não há sinal de vida por mais de `--stall` (padrão
+3600 s), quando não há primeiro claim em 2× a cadência (`cron_missed`) ou quando o
 despertar de cota passou de `wake_at` + 600 s sem sinal de vida (`quota_wake_missed`),
 com repetição em 2 h/6 h e saída após 24 h; uma por run (`sentinel.lock/`). Se o probe
 `wake` tiver passado e o autor abrir a sessão, combine `muse session-message send` com
-o aviso; **nesta máquina `wake` falhou (`sender_unverified`)**, então a degradação é
-sentinela externa **+ aviso ao autor** (o autor retoma com `/skipper continuar`). Sem
-canal de notificação configurado, a sentinela só grava em `sentinel.log`: diga isso ao
-autor.
+o aviso; **nesta máquina `wake` falhou no contexto do probe (`sender_unverified`, sem
+remetente verificado)**, então a degradação é sentinela externa **+ aviso ao autor** (o
+autor retoma com `/skipper continuar`). Sem canal de notificação configurado, a
+sentinela só grava em `sentinel.log`: diga isso ao autor.
 
 ## Cota e pausa (Muse)
 

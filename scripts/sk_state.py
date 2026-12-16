@@ -1555,6 +1555,7 @@ def cmd_arm(args) -> int:
             "automation_id" if automation_id else "cron_id": automation_id or cron_id,
             "session": args.session,
             "armed_at": now_local(),
+            "armed_at_epoch": now_epoch(),
             "attempts": 0,
             "last_attempt_epoch": None,
             "heartbeat_seen": state.get("last_heartbeat_epoch"),
@@ -1590,6 +1591,20 @@ def claim(
             return {"action": "stop", "reason": "automation_mismatch" if mode == "heartbeat" else "cron_mismatch"}
         if mode == "heartbeat" and rec.get("quota_hook"):
             return {"action": "skip", "reason": "quota_hook"}
+        if (
+            mode == "cron"
+            and not rec.get("first_claim_at")
+            and rec.get("first_claim_epoch") is None
+        ):
+            rec["first_claim_at"] = now_local()
+            rec["first_claim_epoch"] = epoch
+            state["recovery"] = rec
+            save_state(run_dir, state)
+            log_line(
+                run_dir,
+                "resume",
+                f"primeira execução do cron {cron_id} registrada",
+            )
         harness = (state.get("orchestrator") or {}).get("harness")
         pause = None
         pending = None

@@ -850,7 +850,7 @@ class MuseOrchestratorStateTests(unittest.TestCase):
                 "--canonical",
                 canonical,
                 "--orchestrator-session",
-                "01a27f6b-d001-7883-bad5-3c05c2a8e832",
+                "sess-muse",
                 "--harness",
                 "muse",
                 "--model",
@@ -865,7 +865,7 @@ class MuseOrchestratorStateTests(unittest.TestCase):
             self.assertEqual(state["orchestrator"]["model"], "muse-ember-1.1")
             self.assertEqual(
                 state["orchestrator"]["session_id"],
-                "01a27f6b-d001-7883-bad5-3c05c2a8e832",
+                "sess-muse",
             )
             self.assertEqual(state["profile"]["harness"], "muse")
             self.assertEqual(state["profile"]["roles"]["orchestrator"]["model"], "muse-ember-1.1")
@@ -894,6 +894,7 @@ class MuseOrchestratorStateTests(unittest.TestCase):
             self.assertEqual(recovery["session"], "sess-muse")
             self.assertEqual(recovery["attempts"], 0)
             self.assertEqual(recovery["max_attempts"], 3)
+            self.assertIsInstance(recovery["armed_at_epoch"], int)
             self.assertTrue((run_dir / "runtime" / "sk_state.py").is_file())
             with (
                 mock.patch.object(
@@ -906,7 +907,12 @@ class MuseOrchestratorStateTests(unittest.TestCase):
                 result = sk_state.claim(run_dir, "cron-muse-1", 1800000000)
             self.assertEqual(result["action"], "continue")
             self.assertEqual(result["attempt"], 1)
-            self.assertEqual(sk_state.load_state(run_dir)["recovery"]["attempts"], 1)
+            saved = sk_state.load_state(run_dir)
+            self.assertEqual(saved["recovery"]["attempts"], 1)
+            self.assertEqual(saved["recovery"]["first_claim_epoch"], 1800000000)
+            self.assertTrue(saved["recovery"]["first_claim_at"])
+            log = (run_dir / "RUN_LOG.md").read_text(encoding="utf-8")
+            self.assertIn("primeira execução do cron cron-muse-1 registrada", log)
             # Cron errado/não armado para o Muse para sem reservar tentativa.
             with mock.patch.object(sk_state, "notify"):
                 stopped = sk_state.claim(run_dir, "outro-cron", 1800000001)
@@ -940,6 +946,9 @@ class MuseOrchestratorStateTests(unittest.TestCase):
             self.assertEqual(result["reason"], "quota")
             state = sk_state.load_state(run_dir)
             self.assertEqual(state["recovery"]["attempts"], 0)
+            self.assertEqual(state["recovery"]["first_claim_epoch"], 1800000000)
+            log = (run_dir / "RUN_LOG.md").read_text(encoding="utf-8")
+            self.assertIn("primeira execução do cron cron-muse-1 registrada", log)
 
 
 if __name__ == "__main__":

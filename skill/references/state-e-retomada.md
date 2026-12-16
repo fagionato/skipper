@@ -359,7 +359,7 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
   `running`; valida `--cron-id` para harness `claude`/`muse`, `--automation-id` para
   `codex`/`dsh` (no Codex a sessão precisa ser a do orquestrador), valida cron de 5
   campos/timezone, copia os scripts para `$RUN_DIR/runtime/` e grava `recovery`
-  (`mode: cron|heartbeat`, id, sessão, armed_at, attempts 0, defaults
+  (`mode: cron|heartbeat`, id, sessão, `armed_at`/`armed_at_epoch`, attempts 0, defaults
   `poll_seconds=1800`, `stall_seconds=120`, `cooldown_seconds=300`, `max_attempts=3`).
   Devolve `{"action":"armed","runtime":...}`. OpenCode não usa `arm`: usa o watchdog externo
   (`scripts/watchdog.sh`, S6d); Muse usa cron da sessão (`harness-muse.md`).
@@ -376,16 +376,24 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
   `step=watchdog_timeout` e devolve `stop resume_limit`; tentativa válida incrementa `attempts`, zera watchdog resume e
   grava o log. `--quota-only` consulta cota/limpa pendências de cota sem reservar
   tentativa. O lock de claim impede duas retomadas simultâneas (`claim_in_progress`).
+  No modo `cron`, a primeira invocação válida (id/modo baterem, run `running`) grava
+  `recovery.first_claim_at`/`first_claim_epoch` e registra no `RUN_LOG.md` a primeira
+  execução do cron; o `claim` é quem prova o disparo do cron (o probe de habilidade só
+  confirma criação/listagem/remoção).
 - `sk_state.py disarm --run "$RUN_DIR" --reason "<texto>"` marca `recovery.mode =
   "manual"` e grava o motivo no log; usa só para pausa expressa do autor. `claim`/cota
   retornam `stop` com `recovery_disarmed`.
 - A sentinela externa (`sk_sentinel.py --run "$RUN_DIR" [--poll 300] [--stall 3600]
   [--once] [--dry-run]`) só **observa**: sem modelo e sem rede além de `notify.sh`; nunca
   grava `state.json` (só `sentinel.log` e `sentinel.lock/`); avisa o autor quando não há
-  sinal de vida do run por mais de `--stall`, ou quando a espera de cota deveria ter
-  acabado e a sessão não acordou; uma notificação por episódio, repetida com 2 h e 6 h de
-  estagnação contínua; após 24 h notifica uma última vez e sai; sai 0 quando o run deixa
-  de estar `running`. Mecanismo de retomada por harness em S6d.
+  sinal de vida do run por mais de `--stall`, quando um run com `recovery.mode == "cron"`
+  completa 2× a cadência (`2 * poll_seconds`) desde o `arm` sem primeiro claim
+  (`cron_missed`, degradação para sentinela externa + aviso ao autor), ou quando a
+  espera de cota deveria ter acabado e a sessão não acordou; uma notificação por
+  episódio, repetida com 2 h e 6 h de estagnação contínua; após 24 h notifica uma última
+  vez e sai; sai 0 quando o run deixa de estar `running`. Com cron armado a sentinela
+  continua ligada como rede de segurança. Mecanismo de retomada por harness em S6d e
+  `harness-muse.md`.
 - `sk_wait.py` (referência em `runbook-execucao.md` §3) espera **evento** de processo
   local/Paseo; não grava estado nem faz `beat`. O cron/heartbeat/watchdog de 30 min (1.800 s)
   é rede de segurança para queda, não a cadência normal entre passos.

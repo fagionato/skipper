@@ -124,6 +124,54 @@ class EpisodeTests(Fixture):
             lambda run_dir, tag, text: self.sent.append((tag, text)),
         )
 
+    def test_cron_missed_apos_duas_cadencias_sem_primeiro_claim(self):
+        def cron_state(armed, **extra):
+            return {
+                "status": "running",
+                "recovery": {
+                    "mode": "cron",
+                    "armed_at_epoch": armed,
+                    "poll_seconds": 1800,
+                    **extra,
+                },
+            }
+
+        state = cron_state(NOW - 3601)
+        self.assertEqual(
+            sentinel.assess(state, NOW - 10, NOW, 3600), "cron_missed"
+        )
+        self.assertEqual(
+            sentinel.stagnation_since(state, NOW - 10, "cron_missed"), NOW - 1
+        )
+        within = cron_state(NOW - 3599)
+        self.assertIsNone(sentinel.assess(within, NOW - 10, NOW, 3600))
+        claimed = cron_state(NOW - 7200, first_claim_epoch=NOW - 1000)
+        self.assertIsNone(sentinel.assess(claimed, NOW - 10, NOW, 3600))
+        paused = {
+            **cron_state(NOW - 7200),
+            "quota": {"paused": True, "wait": {"wake_at": NOW + 1000}},
+        }
+        self.assertIsNone(sentinel.assess(paused, NOW - 10, NOW, 3600))
+
+    def test_step_notifica_cron_missed_com_motivo_e_pedido_de_retomada(self):
+        self.state.update({
+            "recovery": {
+                "mode": "cron",
+                "armed_at_epoch": NOW - 3601,
+                "poll_seconds": 1800,
+            },
+            "last_heartbeat_epoch": NOW - 10,
+        })
+        self.write(self.state, NOW - 10)
+        self.assertEqual(self.step(NOW), "continue")
+        self.assertEqual(len(self.sent), 1)
+        tag, text = self.sent[0]
+        self.assertEqual(tag, "sentinela")
+        self.assertIn("cron_missed", text)
+        self.assertIn("2× a cadência", text)
+        self.assertIn("/skipper continuar", text)
+        self.assertIn("sentinela externa + aviso ao autor", text)
+
     def test_one_notification_per_episode_then_2h_6h_and_final_24h(self):
         life = NOW - 7200  # heartbeat e state.json envelhecidos
         self.assertEqual(self.step(life + 3700), "continue")

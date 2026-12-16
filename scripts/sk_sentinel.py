@@ -5,9 +5,10 @@ Uso: sk_sentinel.py --run D [--poll 300] [--stall 3600] [--once] [--dry-run]
 
 Sem modelo e sem rede além do notify.sh. Nunca grava state.json (só sentinel.log e o lock
 sentinel.lock/). Avisa o autor quando não há sinal de vida do run por mais de --stall
-segundos, ou quando a espera de cota deveria ter acabado e a sessão não acordou. Uma
-notificação por episódio, repetida com 2 h e 6 h de estagnação contínua; após 24 h
-notifica uma última vez e sai. Sai 0 quando o run deixa de estar running.
+segundos, quando um run com recovery.mode == "cron" passa de 2× a cadência desde o arm
+sem primeiro claim (cron_missed), ou quando a espera de cota deveria ter acabado e a
+sessão não acordou. Uma notificação por episódio, repetida com 2 h e 6 h de estagnação
+contínua; após 24 h notifica uma última vez e sai. Sai 0 quando o run deixa de estar running.
 """
 
 from __future__ import annotations
@@ -25,11 +26,13 @@ from pathlib import Path
 POLL_SECONDS = 300
 STALL_SECONDS = 3600
 QUOTA_WAKE_GRACE_SECONDS = 600
+DEFAULT_CRON_CADENCE_SECONDS = 1800
 # Idade da estagnação (s) em que se notifica; a última também encerra a sentinela.
 NOTIFY_TIERS = (0, 2 * 3600, 6 * 3600, 24 * 3600)
 FINAL_TIER = NOTIFY_TIERS[-1]
 REASONS = {
     "stalled": "o run está parado",
+    "cron_missed": "o cron da sessão não executou o claim em 2× a cadência",
     "quota_wake_missed": "a espera de cota acabou e a sessão não acordou",
 }
 
@@ -148,14 +151,48 @@ def quota_wake_at(state):
     return None
 
 
+def cron_missed_deadline(state):
+    """Prazo (arm + 2× cadência) sem primeira execução do cron, ou None."""
+    rec = state.get("recovery") if isinstance(state, dict) else None
+    if not isinstance(rec, dict) or rec.get("mode") != "cron":
+        return None
+    first_epoch = rec.get("first_claim_epoch")
+    if isinstance(first_epoch, (int, float)) and not isinstance(first_epoch, bool):
+        return None
+    if isinstance(rec.get("first_claim_at"), str) and rec["first_claim_at"].strip():
+        return None
+    armed = rec.get("armed_at_epoch")
+    if not isinstance(armed, (int, float)) or isinstance(armed, bool):
+        raw = rec.get("armed_at")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            from datetime import datetime
+
+            armed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    cadence = rec.get("poll_seconds", DEFAULT_CRON_CADENCE_SECONDS)
+    if (
+        not isinstance(cadence, (int, float))
+        or isinstance(cadence, bool)
+        or cadence <= 0
+    ):
+        cadence = DEFAULT_CRON_CADENCE_SECONDS
+    return float(armed) + 2 * float(cadence)
+
+
 def assess(state, life, now, stall):
-    """None (saudável) ou o motivo da estagnação: 'stalled' | 'quota_wake_missed'."""
+    """None (saudável) ou o motivo da estagnação: 'stalled' | 'cron_missed' | 'quota_wake_missed'."""
     wake_at = quota_wake_at(state)
     if wake_at is not None:
         if now <= wake_at + QUOTA_WAKE_GRACE_SECONDS:
             return None
         if life < wake_at:
             return "quota_wake_missed"
+    deadline = cron_missed_deadline(state)
+    if deadline is not None and now >= deadline:
+        return "cron_missed"
     return "stalled" if now - life > stall else None
 
 
@@ -163,6 +200,8 @@ def stagnation_since(state, life, reason):
     """Instante em que a estagnação começou (base da idade e dos degraus de aviso)."""
     if reason == "quota_wake_missed":
         return max(life, quota_wake_at(state) + QUOTA_WAKE_GRACE_SECONDS)
+    if reason == "cron_missed":
+        return cron_missed_deadline(state) or life
     return life
 
 
@@ -174,6 +213,12 @@ def human(seconds):
 
 
 def message(run_dir, state, reason, age):
+    if reason == "cron_missed":
+        return (
+            f"Run {state.get('run_id') or run_dir.name}: {REASONS[reason]} ({reason}), "
+            f"há {human(age)} sem claim. Confira a sessão/cron e diga `/skipper continuar` "
+            "(degradação: sentinela externa + aviso ao autor)."
+        )
     return (
         f"Run {state.get('run_id') or run_dir.name}: {REASONS[reason]} ({reason}), "
         f"sem sinal de vida há {human(age)}. "
