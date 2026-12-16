@@ -44,7 +44,7 @@ WINDOWS = ("short", "weekly")
 SLEEP_SLICE_SECONDS = 60
 SLEEP_DEFAULT_MAX_HOURS = 26
 DEFAULT_TIMEZONE = "America/Sao_Paulo"
-DEFAULT_RESTORE_CRON = "*/30 * * * *"
+DEFAULT_RESTORE_CRON = "7,37 * * * *"
 
 
 def sources_for(state):

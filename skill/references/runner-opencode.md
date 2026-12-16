@@ -1,0 +1,267 @@
+# Runner OpenCode — papéis externos, sandbox e métricas
+
+Leia se o perfil do run tem `runner: opencode` em algum papel. Leia junto a referência do harness
+orquestrador ([`harness-claude.md`](harness-claude.md), [`harness-codex.md`](harness-codex.md),
+[`harness-dsh.md`](harness-dsh.md) ou [`harness-opencode.md`](harness-opencode.md)) e a parte comum
+[`harness-e-modelos.md`](harness-e-modelos.md). Use `S="$SKIPPER_DIR/scripts"`.
+
+## Papéis aceitos e pré-requisitos
+
+Este runner atende os papéis externos que o validador do perfil aceitar como `runner: opencode`:
+no Claude Code, `implementer`, `reviewer`, `reviewer_risk` e `arbiter` (implementador complexo é
+nativo); no Codex, `implementer` e `reviewer_risk` sempre, mais `implementer_risk` e `reviewer`
+somente quando o perfil tem `orchestrator_risk` (perfil por risco; `implementer_fallback` não é
+aceito); no DSH/Muse, qualquer papel que não seja orquestrador (nos defaults do Muse,
+`implementer`, `reviewer`, `reviewer_risk` e `arbiter_risk`). Nota de motor (S6d): `resolve_profile` com `--run`
+usa `sk_codex_profile` quando o perfil é `codex` e `sk_claude_profile.expected_for` nos demais, que
+só aceita `profile.harness == "claude"`; perfis `dsh`/`muse` com `runner: opencode` saem `2`
+apesar de aceitos pelo validador — pare em `waiting_user` (`other`) e reporte, sem contornar com
+`--model`/`--variant` explícitos. O `sk_profiles.py resolve`/`sk_state.py init` recusa o runner
+em papel/harness/modelo fora dessa lista, citando a chave; modelo da OpenAI nunca vai pelo runner
+OpenCode (use `runner-codex.md`). O perfil confirmado manda no modelo/variante; o runner nunca
+inventa modelo nem troca por fallback.
+
+Pré-requisitos: `opencode` no `PATH` com credencial do provider já guardada (`opencode auth list`;
+o runner nunca lê nem imprime a chave); no macOS, `sandbox-exec` disponível (sem ele o contexto
+falha, salvo `--no-sandbox` explícito); definição do agente presente na worktree ou instalada
+globalmente (abaixo). O consumo da cota do provider (`opencode-go/...` ou prefixo `opencode-go/`)
+entra no guard de [`cotas-e-pausa.md`](cotas-e-pausa.md) como fonte `opencode`.
+
+## Definições dos agentes e precedência
+
+As definições do repo estão em `agents/opencode/`:
+
+- `skipper-implementador.md` (`mode: subagent`, `hidden: true`) — implementador/corretor;
+- `skipper-revisor.md` — revisor somente leitura;
+- `skipper-arbitro.md` — árbitro somente leitura.
+
+O runner procura o arquivo primeiro em `<worktree>/.opencode/agents/<agente>.md` e depois no
+diretório global do OpenCode (`~/.config/opencode/agents/<agente>.md`, ou
+`$XDG_CONFIG_HOME/opencode/agents` quando `XDG_CONFIG_HOME` estiver definido). Uma definição na
+worktree **sombreia** a global, a mesma precedência do próprio OpenCode; a política é validada
+contra o arquivo encontrado (o corpo do arquivo do projeto é confiável). Arquivo ausente nos dois
+lugares falha fechado com instrução para integrar `origin/main` ou instalar os agentes globais do
+Skipper. O prefixo dos agentes é `[harness.opencode].agent_prefix` do adaptador: `skipper` por
+padrão, ou `ac` para convivência com a skill legada (o runner mapeia os nomes nesse prefixo).
+
+A política esperada está nas definições: nega tudo por padrão e libera leitura, busca (`glob`,
+`grep`), edição e shell do implementador; nega `.env`/`.env.*`, edição de `.opencode/agents/`,
+`external_directory`, `git push|pull|fetch|rebase|switch|worktree|stash|clean|reset --hard`,
+`git branch -D`, `git checkout -b`, `git checkout main`, `gh`, `curl`, `wget`, `ssh`, `scp`, MCP,
+web, subagentes e perguntas. Para papéis somente leitura (revisor/árbitro) a política esperada
+transforma as regras de edição em `deny`, nega os comandos de shell que o adaptador libera para o
+implementador (bootstrap/build/testes focados) e mantém só a allowlist de inspeção (`git diff`,
+`status`, `log`, `show`, `rev-parse`) além de leitura/glob/grep. O `probe` também valida a
+**política resolvida** por `opencode debug agents`, que inclui a configuração global do usuário:
+uma regra global que amplie o permitido reprova o probe.
+
+## Probe antes do `init`
+
+Junto dos demais probes, com o modelo/variante (ou papel, se o run já existe) confirmados:
+
+```bash
+python3 "$S/sk_opencode_runner.py" probe --worktree "$CANONICAL" \
+  --model opencode-go/deepseek-v4.1-flash --variant max
+# com o run já criado, o perfil do papel define modelo/variante:
+python3 "$S/sk_opencode_runner.py" probe --run "$RUN_DIR" --worktree "$WT" --role implementer
+```
+
+`probe` confere em sequência: `opencode --version`; `sandbox-exec` ativo (ou explicitamente
+desligado por `--no-sandbox`, que não é permitido aos papéis somente leitura); existência e
+política do arquivo do agente encontrado; permissões resolvidas; cota do provider (se bloqueada,
+devolve `status: quota_paused` e sai `10` sem chamar modelo); resposta mínima do modelo (`OK`); e
+`verification.match` da sessão exportada (modelo provider/model, variante, agente e diretório da
+worktree). Ao final apaga a sessão de probe. Saída `0` com `ok: true` libera a cadeia; `ok: false`
+ou saída `2` é erro de capacidade/perfil: mostre o check que falhou e peça decisão ao autor
+(corrigir, trocar modelo/variante ou escolher o papel nativo) — nunca substitua sozinho. Se o
+primeiro probe falhar com "agente não encontrado", repita uma vez antes de tratar como erro de
+capacidade (transitório conhecido). Em `--dry-run` o `run` só imprime o argv/ambiente/perfil de
+sandbox.
+
+## Invocação do `run`
+
+### Implementador e corretor
+
+```bash
+python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+  --role implementer --prompt-file "$RUN_DIR/prompts/<ID>-coder.md"
+# complexo/risco:
+python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+  --role implementer_risk --prompt-file "$RUN_DIR/prompts/<ID>-coder.md"
+# correção/retomada: mesma sessão devolvida pelo runner, template Fixer
+python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+  --role implementer --session <ses_…> --prompt-file "$RUN_DIR/prompts/<ID>-fixer.md"
+```
+
+O prompt vem do template em `handoff-templates.md` (§1/§3) em arquivo; o runner não injeta
+preâmbulo (a camada de limites é a definição do agente em `.opencode/agents/`). Internamente ele
+chama `opencode run --standalone --agent <agente> --model <provider/model>#<variante> --format
+json --title skipper-<role>-<unit> [--session <ses_…>] <prompt>`, com o agente escolhido pelo papel e
+prefixo do adaptador. Unit ID aceita `US-NNN`/`BUG-NNN` (3+ dígitos); a worktree precisa estar em
+branch de escopo (não `main`/`master`/HEAD destacado).
+
+Em unidade `android`, acrescente ao `run` o bloco de toolchain de `handoff-templates.md` §0.2 /
+`runbook-execucao.md` §3 (`--allow-ro`, `--allow-rw`, `--env` do adaptador). O delta deste runner: o
+cache Gradle do implementador tem de ser o diretório isolado irmão da worktree (não
+`$HOME/.gradle`), e o runner recusa cache global, symlink, cache fora do padrão ou
+`GRADLE_USER_HOME` que não seja o próprio cache isolado. Sem toolchain, pare e reporte.
+
+### Revisor
+
+Sessão **nova** por rodada; `--session` é recusado. Reserve a rodada antes com
+`sk_state.py review-begin --run "$RUN_DIR" --unit <ID>` (o runner confere a reserva, grava
+`launched_at`/pid/runner e recusa relançar a mesma rodada antes do bind; use `review-cancel` e novo
+`review-begin` se precisar relançar):
+
+```bash
+python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+  --role reviewer --review-round <N> --prompt-file "$RUN_DIR/prompts/<ID>-review-r<N>.md"
+# rodada extra/3: somente com o texto literal da aprovação do autor
+python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+  --role reviewer --review-round 3 --author-approved "<texto literal>" \
+  --prompt-file "$RUN_DIR/prompts/<ID>-review-r3.md"
+```
+
+`--role reviewer` cobre o revisor normal/risco conforme o perfil (e `reviewer_risk` também é
+aceito para compatibilidade com perfis legados); o orçamento vem de `delivery.review_budget` +
+`review_extra_with_author` via `sk_review`/`sk_delivery`. Com o orçamento default (`review_budget=2`
+e `review_extra_with_author=true`), as rodadas permitidas são 1, 2 e a extra 3: `--author-approved`
+é **recusado** nas rodadas dentro do orçamento (1 e 2; `review_scope`, saída 2), é **obrigatório**
+com o texto literal do autor na rodada extra (`budget + 1`, default 3; sem ele
+`review_approval_required`) e não existe rodada 4 (rodada acima de `budget + 1` é `review_limit`;
+com `review_extra_with_author=false` não há rodada extra). A aprovação fica registrada no resultado e
+no registro da rodada. Em Android, a revisão final (`--final-review`) é um modo separado: exige
+`--run`, papel de revisor, sessão nova e dispensa `--review-round`; usa `--correction-round 2|3`
+(opcional) e `--author-approved` quando a correção exigir autorização, e importa a prova pelo
+mesmo contrato de `sk_unit.py` (`entrega.md`).
+
+### Árbitro
+
+Sessão nova por chamada, somente leitura; `--session`, `--review-round`, `--final-review` e
+`--author-approved` são recusados. `--call` é o rótulo curto (`triagem-r1`, `criterios`; padrão
+`[a-z0-9][a-z0-9-]{0,40}`), obrigatório e exclusivo do árbitro; o mesmo rótulo já concluído não
+roda de novo, use outro rótulo:
+
+```bash
+python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+  --role arbiter --call triagem-r1 --prompt-file "$RUN_DIR/prompts/<ID>-arbiter.md"
+```
+
+O prompt vem do template §4 de `handoff-templates.md`. O resultado traz `final_text` com a resposta
+para o orquestrador decidir; a `verification` é a prova do perfil efetivo.
+
+### Saída, entrega incompleta, verificação e limites
+
+Limites de execução: `--timeout-minutes` (padrão 180) encerra como `timeout`; `--idle-minutes`
+(padrão 30) sem atividade encerra como `stalled`. `--out-dir` grava a evidência fora do run (uso
+pré-voo/manual), `--dry-run` imprime argv/ambiente/perfil de sandbox sem iniciar e `--session`
+continua a sessão do implementador. A saída JSON traz `status` (`completed`, `incomplete`,
+`failed`, `timeout`, `stalled`, `interrupted`), `errors`, `session` (`ses_…`), `final_text`,
+`verification`, `git` (`head`, `branch`, `dirty_files`, `dirty_paths`), `delivery`, `result_file` e
+`quota` (quando houve check). Códigos de saída: `0` = `completed` **e** `verification.match`; `1`
+= falha/incompleto/divergência de perfil; `2` = uso/perfil inválido/política do agente; `10` = cota
+bloqueada (`quota_paused`, o modelo não foi iniciado); `20` = run parado (`run_stopped`). Cota
+bloqueada nunca aciona fallback. No Claude Code, se o runner foi lançado em Bash em segundo plano,
+o arquivo de saída traz o JSON seguido de `[exited with code N]`: leia com `Read` (ou corte a
+última linha antes de `json.load`), não faça parse direto do arquivo inteiro.
+
+Para implementador, `delivery.complete` exige árvore limpa e `## Relatório final` como primeira
+linha não vazia de `final_text` (normalizada em NFC), com corpo; sem uma das duas o status vira
+`incomplete` mesmo que o processo tenha saído. A reação é retomar a mesma sessão (`--session
+<ses_…>`) com o template Fixer pedindo commit/relatório; não abra review nem publique a branch
+antes de `completed`. Se a sessão foi perdida, crie sessão nova com os achados/estado real da
+worktree. Registre em `queue[i].agents` `session`, `role`, `runner: opencode`, `model`, `effort`
+(variante), `started_at`, `ended_at`, `mission` (≤50), `result_file` e `call` quando árbitro; só
+feche `ended_at` com o retorno efetivo.
+
+Conferência do perfil efetivo: `verification` exporta a sessão via `opencode session export
+--standalone` e compara, em todas as mensagens do assistente, modelo provider/model, variante,
+agente e diretório real da worktree (`match: true`); `verify` repete a conferência:
+
+```bash
+python3 "$S/sk_opencode_runner.py" verify --run "$RUN_DIR" --worktree "$WT" \
+  --role implementer --session <ses_…>
+```
+
+`match: false` é divergência de perfil: pare por § Falha de `harness-e-modelos.md`, nunca aceite o
+resultado nem troque modelo. O OpenCode pode não aplicar o `model` da definição do agente no
+`run`; por isso o runner passa `--model provider/model#variante` e a verificação é obrigatória.
+
+## Registro compartilhado e evidência
+
+Os quatro runners compartilham `$RUN_DIR/external-agents/` (um JSON por agente/rodada/chamada) e
+`$RUN_DIR/evidence/`:
+
+- implementador: `external-agents/<ID>.json` (sem sufixo de papel; conflito de escrita impede
+  outra sessão ativa na unidade);
+- revisor: `external-agents/<ID>-<role>-r<rodada>.json` (ex.:
+  `<ID>-reviewer-r1.json`/`<ID>-reviewer_risk-r1.json`); revisão final acrescenta
+  `-final-<review_id>`;
+- árbitro: `external-agents/<ID>-arbiter-<rótulo>.json`.
+
+O registro guarda `unit`, `role`, `runner` (quando houver), `pid`, `status`
+(`running`/`completed`/`failed`/`incomplete`/...), `started_at`, `ended_at`, `model`, `variant`,
+`session`, `events`, `result`, `last_event_at`, `verified`, `dirty_files`, `delivery`,
+`author_approval` quando houver. A evidência em `evidence/` usa o rótulo
+`<role>-<ID>[-r<N>|-<call>][-final-<id>]-<timestamp UTC>` e grava
+`.prompt.md`, `.events.jsonl`, `.stderr.log` e `.result.json`.
+
+```bash
+python3 "$S/sk_opencode_runner.py" status --run "$RUN_DIR"
+```
+
+`status` não altera o estado do run: agrupa os registros em `active` (processo do runner vivo),
+`finished` (status diferente de running) e `lost` (registro running com PID morto; reconcilie
+commits/arquivos antes de relançar; nunca duplique `active`). Um `active` de escrita bloqueia
+qualquer outro agente na mesma unidade; modos somente leitura diferentes coexistem (rodada de
+correção e revisão final no mesmo SHA, árbitro enquanto revisor roda), mas o mesmo modo ou uma
+escrita duplicada é recusado.
+
+**Métricas:** `sk_metrics.py collect --run "$RUN_DIR" --unit <ID> --write` lê
+`step_finish.part.tokens` dos `.events.jsonl` em `evidence/` casando pelo `sessionID`/sessão
+gravada (dedupe por `part.id`); se não houver eventos, faz uma tentativa única e somente leitura de
+`opencode session export` (desative com `--no-opencode-export` se necessário). O registro em
+`queue[i].agents` preciso (`session`, `runner: opencode`, `role`, `model`, `effort`, tempos e
+`result_file`) é o que atribui os tokens ao papel; sem sessão/eventos a métrica vira `null` com
+aviso, nunca zero.
+
+## Sandbox e contenção (macOS)
+
+O `Context` do runner roda `opencode` dentro de `sandbox-exec` (perfil gerado por chamada em
+diretório temporário, modo 600) com ambiente limpo: só variáveis seguras (`PATH`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `DEVELOPER_DIR`) mais
+`[sandbox].env`/`--env` permitidos (nomes que pareçam segredo — TOKEN/SECRET/KEY/PASSWORD/
+CREDENTIAL/AUTH — são recusados), `PWD` fixado na worktree e
+`OPENCODE_DISABLE_AUTOUPDATE=1`/`OPENCODE_DISABLE_FILEWATCHER=1`.
+
+- O perfil nega leitura/escrita do `$HOME` e reabre só o necessário: worktree, `.git` comum,
+  diretórios do OpenCode, Xcode/Simulador e caches permitidos, mais `--allow-ro`/`--allow-rw`
+  explícitos; `--allow-ro` tem precedência quando aninhado dentro de `--allow-rw` (e vice-versa,
+  o `ro` fica só leitura). Para papéis somente leitura o perfil ainda nega escrita na worktree e
+  no `.git` comum.
+- **Estado do run negado por padrão.** `--allow-rw`/`--allow-ro` que caem no estado dos runs só
+  valem numa **subpasta de um run** (ex.: `--allow-rw "$RUN_DIR/evidence/<algo>"`); a raiz do
+  estado e a pasta do run inteiro são recusadas (saída 2). `state.json`, `RUN_LOG.md` e
+  `CONTEXTO.md` continuam negados por literal mesmo dentro da subpasta liberada; a subpasta
+  liberada fica inteira visível ao agente. Config/hooks do `.git` comum seguem negados.
+- O `swiftc` roda plugins de macro sob outro `sandbox-exec` e o macOS recusa sandbox aninhado; o
+  runner aponta `XCODE_XCCONFIG_FILE` para um xcconfig temporário com
+  `OTHER_SWIFT_FLAGS = $(inherited) -disable-sandbox`, só no processo do filho. O build do
+  orquestrador não muda.
+- **Limites que permanecem:** nomes de diretórios ancestrais da worktree são visíveis; o shell tem
+  rede aberta e não filtra conteúdo; a negação de `.env` é política do agente, não fronteira de SO
+  para `cat` via shell; o agente lê a configuração global do OpenCode dentro do allowlist (pode
+  conter chaves MCP) e o que ele lê vai ao provider do modelo. `--no-sandbox` só com autorização
+  explícita do responsável e é registrado no resultado; papéis somente leitura nunca o aceitam.
+
+## Falha de capacidade e fallback
+
+`status: failed`/`incomplete`/`timeout`/`stalled`/`interrupted`, política ou sandbox ausente,
+`verification.match: false`, agente ausente ou `opencode` sem resposta:
+- `verification.match: false`, política/sandbox/agente ausente não são capacidade → `waiting_user`
+  (`other`) com diagnóstico, sem trocar modelo.
+- Falta de crédito/saldo, `provider.quota`, provider/modelo indisponível podem acionar o
+  `implementer_fallback` **somente** no nível normal, unidade sem `[Opus]`/fundação Android e se o
+  autor tiver pré-autorizado; o harness decide o lançamento nativo do fallback (ver
+  `harness-claude.md`/`harness-opencode.md`). Sem fallback, erro de capacidade → `waiting_user`.
+  O guard de cota (saída 10) nunca aciona fallback.

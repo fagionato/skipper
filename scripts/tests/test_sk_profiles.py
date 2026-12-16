@@ -453,7 +453,7 @@ class D1Tests(unittest.TestCase):
             )
             self.assertEqual(
                 sk_claude_profile.expected_for("arbiter_risk", run),
-                {"model": "claude-opus-5-5", "effort": "high", "agent_type": "ac-arbitro"},
+                {"model": "claude-opus-5-5", "effort": "high", "agent_type": "skipper-arbitro"},
             )
             old_codex = {
                 "harness": "codex",
