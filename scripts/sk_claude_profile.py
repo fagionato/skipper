@@ -10,27 +10,27 @@ from pathlib import Path
 
 # Default confirmado pelo autor em 2026-10-07, revisto em 2026-10-27 (orquestrador Opus medium,
 # revisor Sonnet high) e em 2026-11-13 (reviewer_risk GPT-6.1 Sol xhigh no Codex); mudar exige
-# editar também .claude/agents/ac-*.md.
+# editar também agents/claude/skipper-*.md.
 PROFILE = {
     "orchestrator": {"model": "claude-opus-5-5", "effort": "medium"},
     # Default desde 2026-10-13, por escolha do autor: DeepSeek V4.1 Flash (variante max) pelo runner
-    # OpenCode, conferido por sk_opencode_runner.py; o agente ac-implementador do Claude vira alternativa.
+    # OpenCode, conferido por sk_opencode_runner.py; o agente skipper-implementador do Claude vira alternativa.
     "implementer": {
         "model": "opencode-go/deepseek-v4.1-flash",
         "effort": "max",
         "runner": "opencode",
-        "agent_type": "ac-implementador",
+        "agent_type": "skipper-implementador",
     },
     "reviewer": {
         "model": "claude-sonnet-5-5",
         "effort": "high",
-        "agent_type": "ac-revisor",
+        "agent_type": "skipper-revisor",
     },
     # Implementador de risco alto: unidades [Opus] na §16 e fundação Android (D-029).
     "implementer_risk": {
         "model": "claude-opus-5-5",
         "effort": "xhigh",
-        "agent_type": "ac-implementador",
+        "agent_type": "skipper-implementador",
     },
     # Fallback pré-autorizado quando o runner OpenCode falha por capacidade, nas unidades sem [Opus]
     # e sem fundação Android:
@@ -38,22 +38,22 @@ PROFILE = {
     "implementer_fallback": {
         "model": "claude-sonnet-5-5",
         "effort": "high",
-        "agent_type": "ac-implementador",
+        "agent_type": "skipper-implementador",
     },
     # Revisor das unidades de risco alto: desde 2026-11-13, por escolha do autor, GPT-6.1 Sol xhigh
     # no Codex (`codex exec`), lançado e conferido por sk_codex_runner.py; família diferente do
-    # implementador Opus das unidades [Opus]. Sem `runner`, volta a ser o ac-revisor nativo.
+    # implementador Opus das unidades [Opus]. Sem `runner`, volta a ser o skipper-revisor nativo.
     "reviewer_risk": {
         "model": "gpt-6.1-sol",
         "effort": "xhigh",
         "runner": "codex",
-        "agent_type": "ac-revisor",
+        "agent_type": "skipper-revisor",
     },
     # Árbitro de divergências de review (subagente nativo, somente leitura, sem runner).
     "arbiter": {
         "model": "claude-opus-5-5",
         "effort": "high",
-        "agent_type": "ac-arbitro",
+        "agent_type": "skipper-arbitro",
     },
 }
 OPTIONAL_ROLES = ("reviewer_risk", "implementer_risk", "implementer_fallback", "arbiter")
@@ -61,7 +61,7 @@ OPTIONAL_ROLES = ("reviewer_risk", "implementer_risk", "implementer_fallback", "
 NATIVE_IMPLEMENTER = {
     "model": "claude-opus-5-5",
     "effort": "xhigh",
-    "agent_type": "ac-implementador",
+    "agent_type": "skipper-implementador",
 }
 
 
@@ -179,6 +179,7 @@ def main():
             "reviewer",
             "reviewer_risk",
             "arbiter",
+            "arbiter_risk",
         ],
         required=True,
     )

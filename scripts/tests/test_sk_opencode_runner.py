@@ -1538,7 +1538,7 @@ class ProfileIntegration(unittest.TestCase):
                 {
                     "model": "claude-opus-5-5",
                     "effort": "xhigh",
-                    "agent_type": "ac-implementador",
+                    "agent_type": "skipper-implementador",
                 },
             )
             runner_profile = self.profile(

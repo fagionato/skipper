@@ -483,7 +483,7 @@ class ReviewerRiskProfileTests(unittest.TestCase):
         )
         self.assertEqual(
             sk_claude_profile.expected_for("reviewer_risk", run),
-            {"model": "claude-opus-5-5", "effort": "xhigh", "agent_type": "ac-revisor"},
+            {"model": "claude-opus-5-5", "effort": "xhigh", "agent_type": "skipper-revisor"},
         )
         self.assertEqual(
             sk_claude_profile.expected_for("reviewer", run)["effort"], "medium"
@@ -521,7 +521,7 @@ class ReviewerRiskProfileTests(unittest.TestCase):
                     {
                         "model": model,
                         "effort": effort,
-                        "agent_type": "ac-implementador",
+                        "agent_type": "skipper-implementador",
                     },
                 )
         without = self.run_dir(
@@ -549,15 +549,15 @@ class ArbiterProfileTests(unittest.TestCase):
     def test_default_profile_and_expected_for_arbiter(self):
         self.assertEqual(
             sk_claude_profile.PROFILE["arbiter"],
-            {"model": "claude-opus-5-5", "effort": "high", "agent_type": "ac-arbitro"},
+            {"model": "claude-opus-5-5", "effort": "high", "agent_type": "skipper-arbitro"},
         )
-        self.assertEqual(sk_claude_profile.expected_for("arbiter", None)["agent_type"], "ac-arbitro")
+        self.assertEqual(sk_claude_profile.expected_for("arbiter", None)["agent_type"], "skipper-arbitro")
         tmp = Path(tempfile.mkdtemp())
         profile = {"harness": "claude", "roles": {"arbiter": {"model": "claude-sonnet-5-5", "effort": "xhigh"}}}
         (tmp / "state.json").write_text(json.dumps({"profile": profile}), encoding="utf-8")
         self.assertEqual(
             sk_claude_profile.expected_for("arbiter", tmp),
-            {"model": "claude-sonnet-5-5", "effort": "xhigh", "agent_type": "ac-arbitro"},
+            {"model": "claude-sonnet-5-5", "effort": "xhigh", "agent_type": "skipper-arbitro"},
         )
         (tmp / "state.json").write_text(json.dumps({"profile": None}), encoding="utf-8")
         with self.assertRaises(LookupError):
