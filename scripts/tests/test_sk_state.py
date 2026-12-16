@@ -722,5 +722,91 @@ class ErrorStateTests(unittest.TestCase):
             self.assertEqual(init_seen, [(None, "running", "running")])
 
 
+class ArmHeartbeatMetaTests(unittest.TestCase):
+    def make_run(self, tmp):
+        run_dir = Path(tmp) / "run"
+        run_dir.mkdir()
+        sk_state.save_state(
+            run_dir,
+            {
+                "schema": 1,
+                "run_id": "run",
+                "status": "running",
+                "orchestrator": {"harness": "dsh", "session_id": "sess-1"},
+                "last_heartbeat_epoch": 100,
+            },
+        )
+        return run_dir
+
+    def test_arm_dsh_records_validated_heartbeat_cron_and_timezone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_run(tmp)
+            proc = sk_state_script(
+                "arm",
+                "--run",
+                run_dir,
+                "--automation-id",
+                "hb-1",
+                "--session",
+                "sess-1",
+                "--heartbeat-cron",
+                "*/20 * * * *",
+                "--timezone",
+                "America/New_York",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            recovery = sk_state.load_state(run_dir)["recovery"]
+            self.assertEqual(recovery["mode"], "heartbeat")
+            self.assertEqual(recovery["automation_id"], "hb-1")
+            self.assertEqual(recovery["heartbeat_cron"], "*/20 * * * *")
+            self.assertEqual(recovery["timezone"], "America/New_York")
+
+    def test_arm_accepts_named_day_and_month_cron_case_insensitive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_run(tmp)
+            proc = sk_state_script(
+                "arm",
+                "--run",
+                run_dir,
+                "--automation-id",
+                "hb-1",
+                "--session",
+                "sess-1",
+                "--heartbeat-cron",
+                "0 9 * * mon-fri",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                sk_state.load_state(run_dir)["recovery"]["heartbeat_cron"],
+                "0 9 * * mon-fri",
+            )
+
+    def test_arm_rejects_invalid_heartbeat_cron_and_timezone_without_writing(self):
+        invalid = (
+            ["--heartbeat-cron", "* * * * *';echo${IFS}PWNED;#"],
+            ["--heartbeat-cron", "60 * * * *"],
+            ["--heartbeat-cron", "0 9 * * " + "9" * 5000],
+            ["--heartbeat-cron", "@daily"],
+            ["--timezone", "Planeta/Invalido"],
+        )
+        for extra in invalid:
+            with self.subTest(extra=[item[:30] for item in extra]), tempfile.TemporaryDirectory() as tmp:
+                run_dir = self.make_run(tmp)
+                original = (run_dir / "state.json").read_bytes()
+                proc = sk_state_script(
+                    "arm",
+                    "--run",
+                    run_dir,
+                    "--automation-id",
+                    "hb-1",
+                    "--session",
+                    "sess-1",
+                    *extra,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertEqual((run_dir / "state.json").read_bytes(), original)
+
+
 if __name__ == "__main__":
     unittest.main()

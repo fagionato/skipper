@@ -1409,8 +1409,17 @@ def notify(
 
 
 def cmd_arm(args) -> int:
-    """Registra um cron Claude ou heartbeat Codex já criado pelo harness."""
+    """Registra um cron Claude ou heartbeat Codex/DSH já criado pelo harness."""
     run_dir = resolve_run_dir(args)
+    heartbeat_cron = getattr(args, "heartbeat_cron", None)
+    timezone_name = getattr(args, "timezone", None)
+    if heartbeat_cron is not None and not sk_quota.valid_cron(heartbeat_cron):
+        die("--heartbeat-cron inválido: use 5 campos (min hora dia mês dow)")
+    if timezone_name is not None:
+        try:
+            timezone_name = sk_quota.validate_timezone(timezone_name)
+        except ValueError as exc:
+            die(f"--timezone inválida: {exc}")
     runtime = run_dir / "runtime"
     runtime.mkdir(exist_ok=True)
     here = Path(__file__).resolve().parent
@@ -1440,13 +1449,16 @@ def cmd_arm(args) -> int:
         cron_id = getattr(args, "cron_id", None)
         if not (
             (harness == "claude" and cron_id and not automation_id)
-            or (harness == "codex" and automation_id and not cron_id)
+            or (harness in ("codex", "dsh") and automation_id and not cron_id)
         ):
-            die("arm exige --cron-id no Claude ou --automation-id no Codex; OpenCode usa watchdog")
+            die(
+                "arm exige --cron-id no Claude ou --automation-id no Codex/DSH; "
+                "OpenCode usa watchdog"
+            )
         if harness == "codex" and args.session != state["orchestrator"]["session_id"]:
             die("heartbeat Codex deve pertencer à sessão do orquestrador do run")
         state["orchestrator"]["session_id"] = args.session
-        state["recovery"] = {
+        recovery = {
             "mode": "heartbeat" if automation_id else "cron",
             "automation_id" if automation_id else "cron_id": automation_id or cron_id,
             "session": args.session,
@@ -1456,6 +1468,11 @@ def cmd_arm(args) -> int:
             "heartbeat_seen": state.get("last_heartbeat_epoch"),
             **RECOVERY_DEFAULTS,
         }
+        if heartbeat_cron is not None:
+            recovery["heartbeat_cron"] = heartbeat_cron
+        if timezone_name is not None:
+            recovery["timezone"] = timezone_name
+        state["recovery"] = recovery
         save_state(run_dir, state)
     log_line(
         run_dir,
@@ -1481,7 +1498,40 @@ def claim(
             return {"action": "stop", "reason": "automation_mismatch" if mode == "heartbeat" else "cron_mismatch"}
         if mode == "heartbeat" and rec.get("quota_hook"):
             return {"action": "skip", "reason": "quota_hook"}
+        harness = (state.get("orchestrator") or {}).get("harness")
+        pause = None
+        pending = None
+        if harness == "dsh":
+            candidate = rec.get("quota_pause")
+            if isinstance(candidate, dict):
+                wake_at = candidate.get("wake_at")
+                if isinstance(wake_at, (int, float)) and not isinstance(wake_at, bool):
+                    pause = candidate
+            candidate_pending = rec.get("restore_pending")
+            if isinstance(candidate_pending, dict):
+                pending = candidate_pending
+            quota_state = state.get("quota") or {}
+            persisted_paused = quota_state.get("paused")
+            persisted_checked = quota_state.get("checked_at")
+            persisted_release = persisted_paused is False and (
+                persisted_checked is not None
+                or quota_state.get("resumed_at") is not None
+                or "checked_at" not in quota_state
+            )
+            released = pending is not None or persisted_release
+            if pause is not None and epoch < pause["wake_at"] and not released:
+                # Sem leitura mais nova de liberação: skip barato, sem consultar cota.
+                return {
+                    "action": "skip",
+                    "reason": "quota",
+                    "quota": quota_state,
+                }
+        first_rec = rec
     quota = sk_quota.check(run_dir, epoch=epoch)
+    restore = None
+    restore_source = pending if pending is not None else pause
+    if restore_source is not None and quota["action"] == "continue":
+        restore = sk_quota.dsh_restore_plan({"recovery": first_rec}, restore_source)
     if quota["action"] == "wait" and mode != "heartbeat":
         return {"action": "skip", "reason": "quota", "quota": quota}
     if quota["action"] == "stop":
@@ -1499,8 +1549,23 @@ def claim(
             return {"action": "skip", "reason": "quota_hook"}
         if quota["action"] == "wait":
             return {"action": "skip", "reason": "quota", "quota": quota}
+        cleared = False
+        if restore_source is not None and quota["action"] == "continue":
+            if isinstance(rec.get("restore_pending"), dict):
+                rec.pop("restore_pending", None)
+                cleared = True
+            if isinstance(rec.get("quota_pause"), dict):
+                rec.pop("quota_pause", None)
+                cleared = True
+            quota_state = state.get("quota")
+            if isinstance(quota_state, dict) and "dsh_pause" in quota_state:
+                quota_state.pop("dsh_pause", None)
+                cleared = True
+        restored = {"dsh_restore": restore} if restore is not None else {}
         if quota_only:
-            return {"action": "continue", "quota": quota}
+            if cleared:
+                save_state(run_dir, state)
+            return {"action": "continue", "quota": quota, **restored}
         quota_resumed_at = (state.get("quota") or {}).get("resumed_at") or 0
         if quota_resumed_at > rec.get("quota_resume_seen", 0):
             # A espera por renovação da cota não é uma tentativa sem progresso.
@@ -1512,11 +1577,11 @@ def claim(
             rec.update(attempts=0, heartbeat_seen=beat)
         if epoch - beat < rec["stall_seconds"]:
             save_state(run_dir, state)
-            return {"action": "skip", "reason": "recent_progress"}
+            return {"action": "skip", "reason": "recent_progress", **restored}
         last = rec.get("last_attempt_epoch")
         if last and epoch - last < rec["cooldown_seconds"]:
             save_state(run_dir, state)
-            return {"action": "skip", "reason": "cooldown"}
+            return {"action": "skip", "reason": "cooldown", **restored}
         if rec["attempts"] >= rec["max_attempts"]:
             question = (
                 f"{rec['attempts']} retomadas por {mode} {cron_id} sem heartbeat novo; "
@@ -1547,13 +1612,13 @@ def claim(
             gave_up = None
     if gave_up:
         log_line(run_dir, "error", f"watchdog_timeout: {gave_up}")
-        return {"action": "stop", "reason": "resume_limit"}
+        return {"action": "stop", "reason": "resume_limit", **restored}
     log_line(
         run_dir,
         "resume",
         f"retomada por {mode} {cron_id} (tentativa {rec['attempts']}/{rec['max_attempts']})",
     )
-    return {"action": "continue", "attempt": rec["attempts"], "quota": quota}
+    return {"action": "continue", "attempt": rec["attempts"], "quota": quota, **restored}
 
 
 def cmd_claim(args) -> int:
@@ -1944,12 +2009,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--run", required=True)
     p_status.set_defaults(func=cmd_status)
 
-    p_arm = sub.add_parser("arm", help="registra cron Claude ou heartbeat Codex já criado")
+    p_arm = sub.add_parser("arm", help="registra cron Claude ou heartbeat Codex/DSH já criado")
     p_arm.add_argument("--run", required=True)
     arm_id = p_arm.add_mutually_exclusive_group(required=True)
     arm_id.add_argument("--cron-id")
     arm_id.add_argument("--automation-id")
     p_arm.add_argument("--session", required=True)
+    p_arm.add_argument("--heartbeat-cron", help="cadência normal do heartbeat (5 campos)")
+    p_arm.add_argument("--timezone", help="timezone IANA do heartbeat")
     p_arm.set_defaults(func=cmd_arm)
 
     p_claim = sub.add_parser(
