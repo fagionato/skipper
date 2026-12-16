@@ -44,8 +44,19 @@ class RuntimeCopyTests(unittest.TestCase):
 
             runtime = run_dir / "runtime"
             self.assertIn("sk_queue_stories.py", sk_state.RUNTIME_FILES)
+            self.assertIn("sk_handoff.py", sk_state.RUNTIME_FILES)
+            self.assertIn("sk_preamble.py", sk_state.RUNTIME_FILES)
             ausentes = [n for n in sk_state.RUNTIME_FILES if not (runtime / n).is_file()]
             self.assertEqual(ausentes, [], "runtime copiado incompleto")
+            for name in ("common.py", "stories_md.py", "backlog_dir.py", "cc_plan.py"):
+                self.assertTrue(
+                    (runtime / "queue_parsers" / name).is_file(),
+                    f"parser ausente no runtime copiado: {name}",
+                )
+            # O template só é lido por render_handoff; import e preâmbulo não o tocam.
+            self.assertFalse(
+                (run_dir / "skill" / "references" / "handoff-templates.md").exists()
+            )
 
             env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
             for name in sk_state.RUNTIME_FILES:
@@ -57,6 +68,33 @@ class RuntimeCopyTests(unittest.TestCase):
                     proc.returncode, 0,
                     f"{name} não importa só com o runtime copiado: {proc.stderr}",
                 )
+
+            config = Path(tmp) / "runtime.skipper.toml"
+            config.write_text(
+                '[project]\nid = "runtime"\nname = "Runtime"\n\n'
+                '[docs]\nagent_rules = "GUIA.md"\nspec = "docs/ESPEC.md"\n'
+                'stories = "docs/HISTORIAS.md"\nbugs = "docs/DEFEITOS.md"\n\n'
+                '[commit]\nlang = "pt-BR"\n'
+                'trailer_template = "Co-Authored-By: {model} <noreply@exemplo.test>"\n\n'
+                '[verify]\nbuild = "comando build"\nfocused = "comando test {tests}"\n',
+                encoding="utf-8",
+            )
+            script = (
+                "import queue_parsers.common, queue_parsers.stories_md, "
+                "queue_parsers.backlog_dir, queue_parsers.cc_plan\n"
+                "import sk_config, sk_handoff, sk_opencode_runner, sk_preamble\n"
+                f"cfg = sk_config.load_config(config={str(config)!r})\n"
+                "text = sk_preamble.build(cfg, 'implementer', 'codex', 'Modelo Runtime')\n"
+                "assert sk_handoff.REPORT_HEADING in text\n"
+                "assert 'Co-Authored-By: Modelo Runtime <noreply@exemplo.test>' in text\n"
+                "assert sk_handoff.REPORT_HEADING not in "
+                "sk_preamble.build(cfg, 'reviewer', 'codex', 'Modelo Runtime')\n"
+                "assert sk_opencode_runner.REPORT_HEADING.fullmatch(sk_handoff.REPORT_HEADING)\n"
+                "print('preambulo-ok')\n"
+            )
+            proc = run(sys.executable, "-B", "-c", script, cwd=runtime, env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("preambulo-ok", proc.stdout)
 
 
 class InitWorktreesBaseTests(unittest.TestCase):
