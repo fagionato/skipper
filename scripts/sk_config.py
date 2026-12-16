@@ -23,8 +23,12 @@ Chaves desta fase:
             agent_prefix (só OpenCode; padrão "skipper", "ac" na convivência legada)
   [agents.<harness>.<normal|complexo>.<papel>] override da tabela global (§6.2) com
             model/effort/runner (runner vazio = nativo); chave desconhecida é erro
-  [verify]  bootstrap=[], build="", focused="", full="", long_cmd_timeout_s=600,
+  [verify]  bootstrap=[], build="", focused="", full="", map={glob = [alvos]},
+            focused_join=" ", unmapped="full"|"none_warn", full_when=[],
+            docs_globs=["docs/**", "*.md"], code_extensions=[...],
+            docs_checks=[], long_cmd_timeout_s=600,
             bootstrap_timeout_s=900, qa_build_timeout_s=3600
+            (chave desconhecida em [verify] é erro; focused com {tests} sem map avisa)
   [hygiene] ignore_generated=[]
   [gate]    pr_checks=[]
   [locks]   merge="skipper-merge.lock", merge_legacy=[], resources={}
@@ -67,6 +71,32 @@ DEFAULT_LEGACY_STATE_ROOTS: list[str] = []
 DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S = 600
 DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S = 900
 DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S = 3600
+DEFAULT_VERIFY_DOCS_GLOBS = ["docs/**", "*.md"]
+DEFAULT_VERIFY_CODE_EXTENSIONS = [
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".swift", ".kt", ".kts", ".java",
+    ".sh", ".bash", ".zsh", ".rb", ".go", ".rs",
+    ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".pl", ".lua", ".sql",
+]
+DEFAULT_VERIFY_FOCUSED_JOIN = " "
+DEFAULT_VERIFY_UNMAPPED = "full"
+VERIFY_UNMAPPED_CHOICES = ("full", "none_warn")
+VERIFY_KEYS = {
+    "bootstrap",
+    "build",
+    "focused",
+    "full",
+    "map",
+    "focused_join",
+    "unmapped",
+    "full_when",
+    "docs_globs",
+    "code_extensions",
+    "docs_checks",
+    "long_cmd_timeout_s",
+    "bootstrap_timeout_s",
+    "qa_build_timeout_s",
+}
 DEFAULT_LOCKS_MERGE = "skipper-merge.lock"
 DEFAULT_ANDROID_CANDIDATE_TIMEOUT_S = 10800
 DEFAULT_ANDROID_BRIEF_MAX_TOKENS = 25000
@@ -142,6 +172,13 @@ _DEFAULT_SECTIONS = {
         "build": "",
         "focused": "",
         "full": "",
+        "map": {},
+        "focused_join": DEFAULT_VERIFY_FOCUSED_JOIN,
+        "unmapped": DEFAULT_VERIFY_UNMAPPED,
+        "full_when": [],
+        "docs_globs": copy.deepcopy(DEFAULT_VERIFY_DOCS_GLOBS),
+        "code_extensions": list(DEFAULT_VERIFY_CODE_EXTENSIONS),
+        "docs_checks": [],
         "long_cmd_timeout_s": DEFAULT_VERIFY_LONG_CMD_TIMEOUT_S,
         "bootstrap_timeout_s": DEFAULT_VERIFY_BOOTSTRAP_TIMEOUT_S,
         "qa_build_timeout_s": DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S,
@@ -352,6 +389,65 @@ def _string_map(value, dotted: str, path: Path) -> dict[str, str]:
     return result
 
 
+def _verify_target_map(value, dotted: str, path: Path) -> dict[str, list[str]]:
+    """Tabela glob → lista de alvos de teste, preservando a ordem declarada no TOML."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"verify.map deve ser uma tabela glob → lista de textos em {path}")
+    result = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ConfigError(f"verify.map tem glob inválido em {path}")
+        glob = key.strip()
+        if glob in result:
+            raise ConfigError(f"verify.map tem glob repetido: {glob!r} em {path}")
+        if not isinstance(item, list) or not all(isinstance(part, str) for part in item):
+            raise ConfigError(
+                f"verify.map.{glob} deve ser uma lista de textos em {path}"
+            )
+        if not item:
+            raise ConfigError(f"verify.map.{glob} não pode ser uma lista vazia em {path}")
+        targets = []
+        for part in item:
+            text = part.strip()
+            if not text:
+                raise ConfigError(
+                    f"verify.map.{glob} não pode conter texto vazio em {path}"
+                )
+            targets.append(text)
+        result[glob] = targets
+    return result
+
+
+def _verify_code_extensions(value, dotted: str, path: Path) -> list[str]:
+    if value is None:
+        return list(DEFAULT_VERIFY_CODE_EXTENSIONS)
+    items = _string_list(value, dotted, path)
+    if not items:
+        raise ConfigError(f"{dotted} não pode ser vazia em {path}")
+    cleaned = []
+    for item in items:
+        ext = item.lower()
+        if not re.fullmatch(r"\.[a-z0-9][a-z0-9_+-]*", ext):
+            raise ConfigError(
+                f"{dotted} deve conter extensões com ponto inicial e sem caminho "
+                f"em {path}: {item!r}"
+            )
+        cleaned.append(ext)
+    return cleaned
+
+
+def _verify_focused_join(value, path: Path) -> str:
+    if value is None:
+        return DEFAULT_VERIFY_FOCUSED_JOIN
+    if not isinstance(value, str):
+        raise ConfigError(f"verify.focused_join deve ser texto em {path}")
+    if value == "":
+        raise ConfigError(f"verify.focused_join não pode ser vazio em {path}")
+    return value
+
+
 def _bool(value, dotted: str, path: Path, default: bool) -> bool:
     if value is None:
         return default
@@ -557,12 +653,34 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
         raise ConfigError(f"{exc} em {path}") from exc
 
     verify_raw = _table(raw, "verify", path)
+    _reject_unknown(verify_raw, VERIFY_KEYS, "verify", path)
     verify = dict(verify_raw)
     verify.update(
         bootstrap=_string_list(verify_raw.get("bootstrap"), "verify.bootstrap", path),
         build=_optional_string(verify_raw.get("build"), "verify.build", path),
         focused=_optional_string(verify_raw.get("focused"), "verify.focused", path),
         full=_optional_string(verify_raw.get("full"), "verify.full", path),
+        map=_verify_target_map(verify_raw.get("map"), "verify.map", path),
+        focused_join=_verify_focused_join(verify_raw.get("focused_join"), path),
+        unmapped=_delivery_choice(
+            verify_raw.get("unmapped"),
+            "verify.unmapped",
+            path,
+            VERIFY_UNMAPPED_CHOICES,
+            DEFAULT_VERIFY_UNMAPPED,
+        ),
+        full_when=_string_list(
+            verify_raw.get("full_when"), "verify.full_when", path
+        ),
+        docs_globs=_string_list(
+            verify_raw.get("docs_globs"), "verify.docs_globs", path
+        ),
+        code_extensions=_verify_code_extensions(
+            verify_raw.get("code_extensions"), "verify.code_extensions", path
+        ),
+        docs_checks=_string_list(
+            verify_raw.get("docs_checks"), "verify.docs_checks", path
+        ),
         long_cmd_timeout_s=_positive_int(
             verify_raw.get("long_cmd_timeout_s"),
             "verify.long_cmd_timeout_s",
@@ -582,6 +700,15 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S,
         ),
     )
+    # docs_globs ausente no TOML herda o padrão; lista vazia declarada é respeitada (tudo code).
+    if "docs_globs" not in verify_raw:
+        verify["docs_globs"] = list(DEFAULT_VERIFY_DOCS_GLOBS)
+    if "{tests}" in verify["focused"] and not verify["map"]:
+        print(
+            "sk_config: aviso: verify.focused usa {tests} e verify.map está vazio "
+            f"em {path}; recomende mapear os globs de código para alvos de teste",
+            file=sys.stderr,
+        )
 
     hygiene_raw = _table(raw, "hygiene", path)
     hygiene = dict(hygiene_raw)
