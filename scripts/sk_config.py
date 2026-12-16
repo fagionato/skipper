@@ -30,9 +30,15 @@ Chaves desta fase:
   [locks]   merge="skipper-merge.lock", merge_legacy=[], resources={}
   [sandbox] extra_ro=[], extra_rw=[], env=[]
   [queue]   parser="", ref="origin/main", options={}
+  [delivery] by_platform={}, merge="gh"|"label", merge_label="verde",
+             ci="watch"|"reconcile", ci_timeout_min=60, auto_merge=true
   [delivery.android] each_sha=[], candidate=[], candidate_timeout_s=10800,
                      integration=[], device="", device_lock_script="", build="",
-                     brief_max_tokens=25000
+                     brief_max_tokens=25000, gradlew_path="android/gradlew",
+                     gradle_stop_timeout_s=120,
+                     integration_branch_prefix="codex/integration",
+                     integration_worktree_pattern="{unit}-integration-{sha12}",
+                     qa_checklist=[{item, how}...]
 O default de `state_root` é `~/Library/Developer/skipper/runs/<project.id>`. Seções ausentes
 ganham defaults neutros (recurso desligado); os comandos de produto vêm do adaptador.
 """
@@ -61,6 +67,23 @@ DEFAULT_VERIFY_QA_BUILD_TIMEOUT_S = 3600
 DEFAULT_LOCKS_MERGE = "skipper-merge.lock"
 DEFAULT_ANDROID_CANDIDATE_TIMEOUT_S = 10800
 DEFAULT_ANDROID_BRIEF_MAX_TOKENS = 25000
+DEFAULT_ANDROID_GRADLEW_PATH = "android/gradlew"
+DEFAULT_ANDROID_GRADLE_STOP_TIMEOUT_S = 120
+DEFAULT_ANDROID_INTEGRATION_BRANCH_PREFIX = "codex/integration"
+DEFAULT_ANDROID_INTEGRATION_WORKTREE_PATTERN = "{unit}-integration-{sha12}"
+DEFAULT_ANDROID_QA_CHECKLIST = [
+    {
+        "item": "PR/worktree da branch Android",
+        "how": "conferir o PR e testar o build/APK gerado da worktree, sem simulador",
+    },
+    {"item": "Gate Android na worktree", "how": "{gate}"},
+    {"item": "Device/emulador somente se a US exigir", "how": "{device}"},
+]
+DELIVERY_PROFILES = ("standard", "android_candidate")
+DEFAULT_DELIVERY_MERGE = "gh"
+DEFAULT_DELIVERY_MERGE_LABEL = "verde"
+DEFAULT_DELIVERY_CI = "watch"
+DEFAULT_DELIVERY_CI_TIMEOUT_MIN = 60
 DEFAULT_DOCS = {
     "agent_rules": "",
     "spec": "",
@@ -120,6 +143,12 @@ _DEFAULT_SECTIONS = {
     "sandbox": {"extra_ro": [], "extra_rw": [], "env": []},
     "queue": {"parser": "", "ref": "origin/main", "options": {}},
     "delivery": {
+        "by_platform": {},
+        "merge": DEFAULT_DELIVERY_MERGE,
+        "merge_label": DEFAULT_DELIVERY_MERGE_LABEL,
+        "ci": DEFAULT_DELIVERY_CI,
+        "ci_timeout_min": DEFAULT_DELIVERY_CI_TIMEOUT_MIN,
+        "auto_merge": True,
         "android": {
             "each_sha": [],
             "candidate": [],
@@ -129,6 +158,11 @@ _DEFAULT_SECTIONS = {
             "device_lock_script": "",
             "build": "",
             "brief_max_tokens": DEFAULT_ANDROID_BRIEF_MAX_TOKENS,
+            "gradlew_path": DEFAULT_ANDROID_GRADLEW_PATH,
+            "gradle_stop_timeout_s": DEFAULT_ANDROID_GRADLE_STOP_TIMEOUT_S,
+            "integration_branch_prefix": DEFAULT_ANDROID_INTEGRATION_BRANCH_PREFIX,
+            "integration_worktree_pattern": DEFAULT_ANDROID_INTEGRATION_WORKTREE_PATTERN,
+            "qa_checklist": copy.deepcopy(DEFAULT_ANDROID_QA_CHECKLIST),
         }
     },
 }
@@ -292,6 +326,89 @@ def _string_map(value, dotted: str, path: Path) -> dict[str, str]:
         if not isinstance(item, str):
             raise ConfigError(f"{dotted}.{key} deve ser texto em {path}")
         result[key] = _simple_lock_name(item, f"{dotted}.{key}", path)
+    return result
+
+
+def _bool(value, dotted: str, path: Path, default: bool) -> bool:
+    if value is None:
+        return default
+    if type(value) is not bool:
+        raise ConfigError(f"{dotted} deve ser booleano em {path}")
+    return value
+
+
+def _relative_path(value, dotted: str, path: Path, default: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ConfigError(f"{dotted} deve ser texto em {path}")
+    text = value.strip()
+    if not text:
+        raise ConfigError(f"{dotted} não pode ser vazio em {path}")
+    rel = Path(text)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise ConfigError(f"{dotted} deve ser caminho relativo sem .. em {path}: {text!r}")
+    return text
+
+
+def _delivery_choice(value, dotted: str, path: Path, allowed, default: str) -> str:
+    if value is None:
+        text = default
+    elif not isinstance(value, str):
+        raise ConfigError(f"{dotted} deve ser texto em {path}")
+    else:
+        text = value.strip()
+    if text not in allowed:
+        raise ConfigError(
+            f"{dotted} deve ser um de {', '.join(allowed)} em {path}: {text!r}"
+        )
+    return text
+
+
+def _profile_map(value, dotted: str, path: Path) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{dotted} deve ser uma tabela em {path}")
+    result = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise ConfigError(f"{dotted} tem chave inválida em {path}")
+        if not isinstance(item, str):
+            raise ConfigError(f"{dotted}.{key} deve ser texto em {path}")
+        name = item.strip()
+        if name not in DELIVERY_PROFILES:
+            raise ConfigError(
+                f"{dotted}.{key}: perfil de entrega desconhecido {name!r} em {path} "
+                f"(esperado: {', '.join(DELIVERY_PROFILES)})"
+            )
+        result[key] = name
+    return result
+
+
+def _qa_checklist(value, dotted: str, path: Path) -> list[dict]:
+    if value is None:
+        return copy.deepcopy(DEFAULT_ANDROID_QA_CHECKLIST)
+    if not isinstance(value, list):
+        raise ConfigError(f"{dotted} deve ser uma lista em {path}")
+    if not value:
+        raise ConfigError(f"{dotted} não pode ser vazia em {path}")
+    result = []
+    for index, item in enumerate(value):
+        where = f"{dotted}[{index}]"
+        if not isinstance(item, dict):
+            raise ConfigError(f"{where} deve ser uma tabela em {path}")
+        unknown = sorted(set(item) - {"item", "how"})
+        if unknown:
+            keys = ", ".join(f"{where}.{key}" for key in unknown)
+            raise ConfigError(f"chave(s) desconhecida(s): {keys} em {path}")
+        label = item.get("item")
+        how = item.get("how", "")
+        if not isinstance(label, str) or not label.strip():
+            raise ConfigError(f"{where}.item deve ser texto não vazio em {path}")
+        if not isinstance(how, str):
+            raise ConfigError(f"{where}.how deve ser texto em {path}")
+        result.append({"item": label.strip(), "how": how.strip()})
     return result
 
 
@@ -486,6 +603,57 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
         android_raw = {}
     if not isinstance(android_raw, dict):
         raise ConfigError(f"[delivery.android] deve ser uma tabela em {path}")
+    merge = _delivery_choice(
+        delivery_raw.get("merge"),
+        "delivery.merge",
+        path,
+        ("gh", "label"),
+        DEFAULT_DELIVERY_MERGE,
+    )
+    merge_label_raw = delivery_raw.get(
+        "merge_label", DEFAULT_DELIVERY_MERGE_LABEL
+    )
+    if merge_label_raw is None:
+        merge_label_raw = DEFAULT_DELIVERY_MERGE_LABEL
+    if not isinstance(merge_label_raw, str):
+        raise ConfigError(f"delivery.merge_label deve ser texto em {path}")
+    merge_label = merge_label_raw.strip()
+    if merge == "label" and not merge_label:
+        raise ConfigError(f"delivery.merge_label não pode ser vazio com delivery.merge=label em {path}")
+    ci = _delivery_choice(
+        delivery_raw.get("ci"),
+        "delivery.ci",
+        path,
+        ("watch", "reconcile"),
+        DEFAULT_DELIVERY_CI,
+    )
+    ci_timeout_min = _positive_int(
+        delivery_raw.get("ci_timeout_min"),
+        "delivery.ci_timeout_min",
+        path,
+        DEFAULT_DELIVERY_CI_TIMEOUT_MIN,
+    )
+    by_platform = _profile_map(
+        delivery_raw.get("by_platform"), "delivery.by_platform", path
+    )
+    integration_pattern = _string(
+        android_raw.get("integration_worktree_pattern")
+        if "integration_worktree_pattern" in android_raw
+        else DEFAULT_ANDROID_INTEGRATION_WORKTREE_PATTERN,
+        "delivery.android.integration_worktree_pattern",
+        path,
+    )
+    if "{unit}" not in integration_pattern or "{sha12}" not in integration_pattern:
+        raise ConfigError(
+            "delivery.android.integration_worktree_pattern deve conter {unit} e {sha12} "
+            f"em {path}"
+        )
+    try:
+        integration_pattern.format(unit="US-001", sha12="a" * 12)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ConfigError(
+            f"delivery.android.integration_worktree_pattern inválido em {path}: {exc}"
+        ) from exc
     android = dict(android_raw)
     android.update(
         each_sha=_string_list(
@@ -520,9 +688,47 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             path,
             DEFAULT_ANDROID_BRIEF_MAX_TOKENS,
         ),
+        gradlew_path=_relative_path(
+            android_raw.get("gradlew_path"),
+            "delivery.android.gradlew_path",
+            path,
+            DEFAULT_ANDROID_GRADLEW_PATH,
+        ),
+        gradle_stop_timeout_s=_positive_int(
+            android_raw.get("gradle_stop_timeout_s"),
+            "delivery.android.gradle_stop_timeout_s",
+            path,
+            DEFAULT_ANDROID_GRADLE_STOP_TIMEOUT_S,
+        ),
+        integration_branch_prefix=_string(
+            android_raw.get("integration_branch_prefix")
+            if "integration_branch_prefix" in android_raw
+            else DEFAULT_ANDROID_INTEGRATION_BRANCH_PREFIX,
+            "delivery.android.integration_branch_prefix",
+            path,
+        ),
+        integration_worktree_pattern=integration_pattern,
+        qa_checklist=_qa_checklist(
+            android_raw.get("qa_checklist"),
+            "delivery.android.qa_checklist",
+            path,
+        ),
     )
     delivery = dict(delivery_raw)
-    delivery["android"] = android
+    delivery.update(
+        by_platform=by_platform,
+        merge=merge,
+        merge_label=merge_label,
+        ci=ci,
+        ci_timeout_min=ci_timeout_min,
+        auto_merge=_bool(
+            delivery_raw.get("auto_merge"),
+            "delivery.auto_merge",
+            path,
+            True,
+        ),
+        android=android,
+    )
 
     queue_raw = _table(raw, "queue", path)
     queue = dict(queue_raw)
