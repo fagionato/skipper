@@ -73,6 +73,22 @@ def state(harness="claude"):
     }
 
 
+
+_NOTIFY_ENV_BACKUP = None
+
+
+def setUpModule():
+    global _NOTIFY_ENV_BACKUP
+    _NOTIFY_ENV_BACKUP = os.environ.get("SKIPPER_NOTIFY_DISABLED")
+    os.environ["SKIPPER_NOTIFY_DISABLED"] = "1"
+
+
+def tearDownModule():
+    if _NOTIFY_ENV_BACKUP is None:
+        os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
+    else:
+        os.environ["SKIPPER_NOTIFY_DISABLED"] = _NOTIFY_ENV_BACKUP
+
 class HeartbeatScheduleTests(unittest.TestCase):
     def test_defer_until_after_last_blocking_window_with_retry_cadence(self):
         rows, _ = quota.normalize("codex", native("codex", short=94, weekly=96), EPOCH)

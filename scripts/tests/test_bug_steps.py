@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sk_state
 
+
+
+_NOTIFY_ENV_BACKUP = None
+
+
+def setUpModule():
+    global _NOTIFY_ENV_BACKUP
+    _NOTIFY_ENV_BACKUP = os.environ.get("SKIPPER_NOTIFY_DISABLED")
+    os.environ["SKIPPER_NOTIFY_DISABLED"] = "1"
+
+
+def tearDownModule():
+    if _NOTIFY_ENV_BACKUP is None:
+        os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
+    else:
+        os.environ["SKIPPER_NOTIFY_DISABLED"] = _NOTIFY_ENV_BACKUP
 
 class BugStepsTests(unittest.TestCase):
     def setUp(self):

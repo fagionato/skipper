@@ -103,6 +103,22 @@ def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+
+_NOTIFY_ENV_BACKUP = None
+
+
+def setUpModule():
+    global _NOTIFY_ENV_BACKUP
+    _NOTIFY_ENV_BACKUP = os.environ.get("SKIPPER_NOTIFY_DISABLED")
+    os.environ["SKIPPER_NOTIFY_DISABLED"] = "1"
+
+
+def tearDownModule():
+    if _NOTIFY_ENV_BACKUP is None:
+        os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
+    else:
+        os.environ["SKIPPER_NOTIFY_DISABLED"] = _NOTIFY_ENV_BACKUP
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,22 @@ def run_script(name, *args, cwd=None):
         text=True,
     )
 
+
+
+_NOTIFY_ENV_BACKUP = None
+
+
+def setUpModule():
+    global _NOTIFY_ENV_BACKUP
+    _NOTIFY_ENV_BACKUP = os.environ.get("SKIPPER_NOTIFY_DISABLED")
+    os.environ["SKIPPER_NOTIFY_DISABLED"] = "1"
+
+
+def tearDownModule():
+    if _NOTIFY_ENV_BACKUP is None:
+        os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
+    else:
+        os.environ["SKIPPER_NOTIFY_DISABLED"] = _NOTIFY_ENV_BACKUP
 
 class ReviewBase(unittest.TestCase):
     budget = 2
