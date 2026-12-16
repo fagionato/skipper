@@ -220,13 +220,15 @@ class Ctx:
         return self.unit.get("worktree")
 
     def mutate(self, fn):
-        """Aplica fn(state, unit) sob file_lock e grava."""
+        """Aplica fn(state, unit) sob file_lock e grava; notifica fora da trava."""
         with sk_state.file_lock(self.run_dir):
             state = sk_state.load_state(self.run_dir)
+            before = sk_state.unit_snapshots(state)
             self.idx = next(i for i, unit in enumerate(state["queue"]) if unit["id"] == self.unit_id)
             fn(state, state["queue"][self.idx])
             sk_state.save_state(self.run_dir, state)
             self.state = state
+        return sk_state.emit_unit_transitions(self.run_dir, state, before)
 
     def heartbeat(self):
         def beat(state, _unit):
@@ -795,7 +797,7 @@ def cmd_review_final(ctx: Ctx, args):
 
 def final_review_start(run_dir, unit_id, worktree, correction_round=None, author_approved=None):
     """Adaptador comum aos runners oficiais e ao comando usado para revisão nativa."""
-    with sk_state.delivery_lock(Path(run_dir)):
+    with sk_state.notify_batch(), sk_state.delivery_lock(Path(run_dir)):
         ctx = Ctx(argparse.Namespace(cmd="review-final", run=str(run_dir), unit=unit_id))
         if Path(worktree).resolve() != Path(ctx.profile.review_worktree(ctx)).resolve():
             raise Usage("worktree da revisão difere da registrada")
@@ -805,7 +807,7 @@ def final_review_start(run_dir, unit_id, worktree, correction_round=None, author
 
 
 def final_review_finish(run_dir, unit_id, ticket, result_file):
-    with sk_state.delivery_lock(Path(run_dir)):
+    with sk_state.notify_batch(), sk_state.delivery_lock(Path(run_dir)):
         ctx = Ctx(argparse.Namespace(cmd="review-final", run=str(run_dir), unit=unit_id))
         cmd_review_final(ctx, argparse.Namespace(start=False, finish=ticket["review_id"], cancel=None, triage=None,
                                                 result=str(result_file)))
@@ -850,9 +852,8 @@ def finish_merged(ctx: Ctx, pr: dict, pending: bool):
     ctx.done.append("estado")
     delivered_now = not (post_merge and not ctx.unit.get("documentation_synced"))
     if delivered_now and not already:
-        sk_state.notify(ctx.run_dir, "US concluída",
-                        f"{ctx.unit_id} — {ctx.unit.get('title', '')} (PR #{pr['number']})")
-        ctx.done.append("notificado")
+        # O "notificado" só entra depois do envio confirmado no ledger (main, pós-batch).
+        ctx.notification_requested = True
     ctx.out(pr=ctx.unit["pr"], cleanup_pending=pending)
 
 def output_docs_sync(ctx: Ctx, cleanup_data):
@@ -1058,14 +1059,34 @@ def emit(ctx_or_none, step, unit, ok, failed, extra=None, done=None):
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def unit_notification_confirmed(batch, unit_id) -> bool:
+    """Envio de conclusão da unidade confirmado no batch.
+
+    Credita pela união das chaves pré-gravadas (staged): o laço de pendings de
+    um item pode confirmar a chave staged por outro item do mesmo batch.
+    """
+    staged = set()
+    for item in batch:
+        staged |= set(item.get("staged_keys") or ())
+    return any(
+        result.get("key") in staged
+        and result.get("status") == "confirmed"
+        and result.get("event") in ("unit_done", "user_story_done")
+        and str(result.get("unit") or "") == unit_id
+        for item in batch
+        for result in item.get("results") or []
+    )
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     ctx = None
     try:
         ctx = Ctx(args)
         code, failed = 0, None
+        batch = None
         try:
-            with sk_state.delivery_lock(ctx.run_dir):
+            with sk_state.notify_batch() as batch, sk_state.delivery_lock(ctx.run_dir):
                 ctx.state = sk_state.load_state(ctx.run_dir)
                 ctx.idx = next(i for i, unit in enumerate(ctx.state["queue"]) if unit["id"] == ctx.unit_id)
                 _refresh_context(ctx)
@@ -1075,6 +1096,10 @@ def main(argv=None) -> int:
         except (Fail, sk_delivery.DeliveryError) as exc:
             code, failed = 1, {"check": exc.check, "detail": exc.detail}
             ctx.data.update(getattr(exc, "extra", {}))
+        if getattr(ctx, "notification_requested", False) and batch:
+            confirmed = unit_notification_confirmed(batch, ctx.unit_id)
+            if confirmed:
+                ctx.done.append("notificado")
         ctx.heartbeat()
         if code or args.cmd != "hygiene":
             if failed:

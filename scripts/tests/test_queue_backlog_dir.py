@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Parser `backlog_dir`: épico, faixa, lista mista e estados do frontmatter no envelope único."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import hashlib
 import io

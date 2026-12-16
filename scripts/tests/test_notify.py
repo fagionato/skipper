@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """`notify.sh`: prefixo multi-projeto, config com fallback, token e tópico do Telegram."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import json
 import os
 import subprocess
@@ -265,6 +270,216 @@ class NotifyTests(unittest.TestCase):
             write_json(conf_dir / "achei-execucao-notify.json", config)
             call = send({"ACHEI_TELEGRAM_TOKEN_FILE": str(token_env)})
             self.assertIn("/bot222:fromenv/sendMessage", call)
+
+
+    def test_state_without_project_thread_has_no_topic_and_keeps_project_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            run = Path(tmp) / "run"
+            run.mkdir()
+            write_json(run / "state.json", {"project": {"id": "demo", "name": "DemoApp"}})
+            write_json(
+                home / ".config/secretaria/skipper-notify.json",
+                {"telegram": {"chat_id": "123"}, "local": {"enabled": False}},
+            )
+            result = subprocess.run(
+                [
+                    "bash", str(NOTIFY), "--run", str(run), "--tag", "alerta",
+                    "--message", "oi", "--dry-run",
+                ],
+                env=base_env(home),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("projeto=DemoApp", result.stdout)
+            self.assertIn("tópico=nenhum", result.stdout)
+
+
+    def test_dry_run_project_flag_prints_exact_prefix_for_relatorio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            result = subprocess.run(
+                [
+                    "bash", str(NOTIFY), "--dry-run", "--project", "Projeto Exemplo",
+                    "--tag", "unidade concluída", "--message", "Tudo pronto",
+                ],
+                env=base_env(home),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                "projeto=Projeto Exemplo · prefixo=[Projeto Exemplo · skipper] unidade concluída",
+                result.stdout,
+            )
+            self.assertIn("[Projeto Exemplo · skipper] unidade concluída · Tudo pronto", result.stdout)
+
+    def test_run_resolves_project_label_and_topic_from_adapter_notify_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            run = root / "run"
+            repo.mkdir()
+            run.mkdir()
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "demo"\nname = "Demo"\n\n'
+                '[notify]\nproject_label = "Rótulo do Repo"\ntelegram_thread_id = 55\n',
+                encoding="utf-8",
+            )
+            write_json(run / "state.json", {
+                "project": {"id": "demo", "name": "Demo"},
+                "repo": {"canonical_dir": str(repo)},
+            })
+            write_json(
+                home / ".config/secretaria/skipper-notify.json",
+                {"telegram": {"chat_id": "123"}, "local": {"enabled": False}},
+            )
+            result = subprocess.run(
+                [
+                    "bash", str(NOTIFY), "--run", str(run), "--tag", "evento",
+                    "--message", "oi", "--dry-run",
+                ],
+                env=base_env(home),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("projeto=Rótulo do Repo", result.stdout)
+            self.assertIn("prefixo=[Rótulo do Repo · skipper] evento", result.stdout)
+            self.assertIn("tópico=55", result.stdout)
+
+    def test_require_telegram_returns_nonzero_on_telegram_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            curl = bin_dir / "curl"
+            curl.write_text(
+                "#!/bin/sh\nprintf '%s' '{\"ok\":false,\"description\":\"falha\"}'\n",
+                encoding="utf-8",
+            )
+            curl.chmod(0o755)
+            token = root / "token"
+            token.write_text("111:fromfile\n", encoding="utf-8")
+            write_json(
+                home / ".config/secretaria/skipper-notify.json",
+                {
+                    "telegram": {"chat_id": "42", "token_file": str(token)},
+                    "local": {"enabled": False},
+                },
+            )
+            env = base_env(
+                home,
+                PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            )
+            ok = subprocess.run(
+                ["bash", str(NOTIFY), "--project", "Demo", "--tag", "t",
+                 "--message", "m", "--require-telegram", "--no-local"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(ok.returncode, 0)
+            dry = subprocess.run(
+                ["bash", str(NOTIFY), "--project", "Demo", "--tag", "t",
+                 "--message", "m", "--require-telegram", "--dry-run", "--no-local"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+
+
+    def test_topic_lookup_uses_project_name_not_project_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            run = root / "run"
+            repo.mkdir()
+            run.mkdir()
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "demo"\nname = "Demo Real"\n\n'
+                '[notify]\nproject_label = "Rótulo"\n',
+                encoding="utf-8",
+            )
+            write_json(run / "state.json", {
+                "project": {"id": "demo", "name": "Demo Real"},
+                "repo": {"canonical_dir": str(repo)},
+            })
+            write_json(home / ".config/secretaria/skipper-notify.json", {
+                "telegram": {"chat_id": "123", "projects": {
+                    "Demo Real": {"message_thread_id": "88"},
+                }},
+                "local": {"enabled": False},
+            })
+            result = subprocess.run(
+                ["bash", str(NOTIFY), "--run", str(run), "--tag", "evento",
+                 "--message", "oi", "--dry-run"],
+                env=base_env(home), capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("projeto=Rótulo", result.stdout)
+            self.assertIn("tópico=88", result.stdout)
+
+    def test_notify_log_failure_does_not_leak_token_file_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            run = root / "run"
+            run.mkdir()
+            token_path = root / "segredo.token"
+            write_json(run / "state.json", {"project": {"id": "demo", "name": "Demo"}})
+            write_json(home / ".config/secretaria/skipper-notify.json", {
+                "telegram": {"chat_id": "42", "token_file": str(token_path)},
+                "local": {"enabled": False},
+            })
+            result = subprocess.run(
+                ["bash", str(NOTIFY), "--run", str(run), "--tag", "alerta",
+                 "--message", "oi", "--no-local", "--require-telegram"],
+                env=base_env(home), capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            log = (run / "notify.log").read_text(encoding="utf-8")
+            self.assertIn("token do bot ausente/vazio", log)
+            self.assertNotIn(str(token_path), log)
+            self.assertNotIn("segredo.token", log)
+
+    def test_invalid_adapter_notify_config_logs_once_and_keeps_state_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            run = root / "run"
+            repo.mkdir()
+            run.mkdir()
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "demo"\nname = "Demo"\n\n'
+                '[notify]\ndesconhecido = 1\n',
+                encoding="utf-8",
+            )
+            write_json(run / "state.json", {
+                "project": {"id": "demo", "name": "Demo"},
+                "repo": {"canonical_dir": str(repo)},
+            })
+            write_json(home / ".config/secretaria/skipper-notify.json", {
+                "telegram": {"chat_id": "123"}, "local": {"enabled": False},
+            })
+            env = base_env(home)
+            for _ in range(2):
+                result = subprocess.run(
+                    ["bash", str(NOTIFY), "--run", str(run), "--tag", "evento",
+                     "--message", "oi", "--dry-run"],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("projeto=Demo", result.stdout)
+            log = (run / "notify.log").read_text(encoding="utf-8")
+            self.assertEqual(log.count("config: [notify] inválida:"), 1)
+            self.assertIn("notify.desconhecido", log)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Runtime copiado pelo `arm`, base de worktrees e plataforma/paths da fila do `sk_state.py`."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json
@@ -29,7 +34,6 @@ def run(*cmd, cwd=None, env=None):
 
 def sk_state_script(*args):
     return run(sys.executable, "-B", SCRIPTS / "sk_state.py", *args)
-
 
 class RuntimeCopyTests(unittest.TestCase):
     def test_arm_copia_runtime_que_importa_sozinho(self):

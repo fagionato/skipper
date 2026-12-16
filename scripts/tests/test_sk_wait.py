@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Regressão da espera por evento (sk_wait.py); sem modelo, rede ou Paseo real."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import json
 import os
 import stat

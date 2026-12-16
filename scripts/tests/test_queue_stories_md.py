@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Parser `stories_md`: regras do formato Markdown de histórias e bugs no envelope único."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import hashlib
 import io

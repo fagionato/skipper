@@ -1,3 +1,8 @@
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json
@@ -8,7 +13,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sk_state
-
 
 class BugStepsTests(unittest.TestCase):
     def setUp(self):

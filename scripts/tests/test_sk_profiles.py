@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Tabela global de perfis, overrides por repo, D1 e D2 (`sk_profiles.py`)."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json

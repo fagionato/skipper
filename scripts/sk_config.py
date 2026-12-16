@@ -19,6 +19,8 @@ Chaves desta fase:
   [commit]  lang="pt-BR", trailer_template="" (precisa conter {model} quando preenchido;
             não embuta um modelo concreto no template)
   [prompt.caps] briefing_lines=40, implementer_kb=8, reviewer_kb=6, arbiter_kb=6
+  [notify]  project_label (opcional; padrão project.name), telegram_thread_id (opcional,
+            inteiro positivo), events (lista opcional; padrão todos os eventos)
   [harness.<nome>] reviewer_may_run_tests (claude=true, demais=false),
             agent_prefix (só OpenCode; padrão "skipper", "ac" na convivência legada)
   [agents.<harness>.<normal|complexo>.<papel>] override da tabela global (§6.2) com
@@ -155,6 +157,18 @@ DEFAULT_PROMPT_CAPS = {
     "arbiter_kb": 6,
 }
 DEFAULT_BRANCHES = {"story": "", "bug": "", "task": "", "spike": "", "docs": ""}
+NOTIFY_EVENTS = (
+    "needs_user",
+    "error",
+    "unit_done",
+    "user_story_done",
+    "run_done",
+)
+DEFAULT_NOTIFY = {
+    "project_label": "",
+    "telegram_thread_id": None,
+    "events": list(NOTIFY_EVENTS),
+}
 DEFAULT_HARNESSES = {
     "claude": {"reviewer_may_run_tests": True},
     "codex": {"reviewer_may_run_tests": False},
@@ -171,6 +185,7 @@ _DEFAULT_SECTIONS = {
     "guardrails": copy.deepcopy(DEFAULT_GUARDRAILS),
     "commit": dict(DEFAULT_COMMIT),
     "prompt": {"caps": dict(DEFAULT_PROMPT_CAPS)},
+    "notify": copy.deepcopy(DEFAULT_NOTIFY),
     "harness": copy.deepcopy(DEFAULT_HARNESSES),
     "agents": {},
     "verify": {
@@ -568,7 +583,51 @@ def _reject_unknown(table: dict, allowed, section: str, path: Path) -> None:
         raise ConfigError(f"chave(s) desconhecida(s): {keys} em {path}")
 
 
-def _normalize_sections(raw: dict, path: Path) -> dict:
+def _notify_section(value, project_name: str, path: Path) -> dict:
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"[notify] deve ser uma tabela em {path}")
+    _reject_unknown(
+        value,
+        {"project_label", "telegram_thread_id", "events"},
+        "notify",
+        path,
+    )
+    label_raw = value.get("project_label")
+    if label_raw is None:
+        label = project_name
+    else:
+        label = _clean_name(label_raw, "notify.project_label", path)
+        if not label:
+            label = project_name
+    thread = value.get("telegram_thread_id")
+    if thread is not None and (
+        isinstance(thread, bool) or not isinstance(thread, int) or thread <= 0
+    ):
+        raise ConfigError(
+            f"notify.telegram_thread_id deve ser inteiro positivo em {path}"
+        )
+    events_raw = value.get("events")
+    if events_raw is None:
+        events = list(NOTIFY_EVENTS)
+    else:
+        events = _string_list(events_raw, "notify.events", path)
+        unknown = [event for event in events if event not in NOTIFY_EVENTS]
+        if unknown:
+            raise ConfigError(
+                "notify.events contém evento(s) desconhecido(s): "
+                + ", ".join(unknown)
+                + f" em {path} (esperado: {', '.join(NOTIFY_EVENTS)})"
+            )
+    return {
+        "project_label": label,
+        "telegram_thread_id": thread,
+        "events": events,
+    }
+
+
+def _normalize_sections(raw: dict, path: Path, project_name: str = "") -> dict:
     branches_raw = _table(raw, "branches", path)
     _reject_unknown(branches_raw, set(DEFAULT_BRANCHES), "branches", path)
     branches = {
@@ -1078,6 +1137,7 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
         "sandbox": sandbox,
         "queue": queue,
         "delivery": delivery,
+        "notify": _notify_section(raw.get("notify"), project_name, path),
     }
 
 
@@ -1143,7 +1203,7 @@ def load_config(repo=None, home=None, config=None) -> dict:
     result = dict(raw)
     result["project"] = project
     result["paths"] = paths
-    result.update(_normalize_sections(raw, path))
+    result.update(_normalize_sections(raw, path, project_name))
     return result
 
 

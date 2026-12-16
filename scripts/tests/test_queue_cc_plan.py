@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Parser `cc_plan`: frontmatter JSON estrito, DAG, `plan-order-v1`, seleção e `next_unit`."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import hashlib
 import json
 import sys

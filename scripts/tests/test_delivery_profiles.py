@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Perfis de entrega S5a: seleção por plataforma, gravação no open, merge por label e CI reconciliada."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import json
 import os

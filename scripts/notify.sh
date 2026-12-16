@@ -7,7 +7,7 @@
 #   - Reminders — o agente cria/atualiza via MCP (este script não mexe no app).
 #
 # Uso:
-#   notify.sh --run <run-dir|-> --tag <evento> --message <texto> [--project <nome>] [--dry-run] [--no-local]
+#   notify.sh --run <run-dir|-> --tag <evento> --message <texto> [--project <nome>] [--dry-run] [--no-local] [--require-telegram]
 #   notify.sh setup-telegram     # pede o token do bot (não fica no histórico) e salva com 600
 #   notify.sh discover-chat      # descobre o chat_id via getUpdates e grava a config
 #   notify.sh test               # envia mensagem de teste (sai != 0 se o Telegram falhar)
@@ -21,6 +21,7 @@
 # (ACHEI_* continua aceito como fallback).
 set -u
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NEW_CONF="$HOME/.config/secretaria/skipper-notify.json"
 OLD_CONF="$HOME/.config/secretaria/achei-execucao-notify.json"
 if [ -n "${SKIPPER_NOTIFY_CONFIG:-}" ]; then
@@ -129,15 +130,12 @@ send_local() { # <titulo> <texto>
 }
 
 thread_id_for_project() {
-  local value=""
+  local value="" lookup="${PROJECT_LOOKUP_NAME:-$PROJECT_NAME}"
   if [ -n "${PROJECT_ID:-}" ]; then
     value="$(conf_get "telegram.projects.$PROJECT_ID.message_thread_id")"
   fi
-  if [ -z "$value" ] && [ -n "${PROJECT_NAME:-}" ]; then
-    value="$(conf_get "telegram.projects.$PROJECT_NAME.message_thread_id")"
-  fi
-  if [ -z "$value" ] && [ -n "${PROJECT_NAME:-}" ]; then
-    value="$(python3 - "$CONF" "$PROJECT_NAME" <<'PY' 2>/dev/null || true
+  if [ -z "$value" ] && [ -n "$lookup" ]; then
+    value="$(python3 - "$CONF" "$lookup" <<'PY' 2>/dev/null || true
 import json, re, sys
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -163,6 +161,12 @@ for key, entry in projects.items():
 PY
 )"
   fi
+  if [ -z "$value" ] && [ -n "${PROJECT_CONFIG_THREAD:-}" ]; then
+    value="$PROJECT_CONFIG_THREAD"
+  fi
+  if [ -z "$value" ]; then
+    value="$(conf_get telegram.message_thread_id)"
+  fi
   printf '%s' "$value"
 }
 
@@ -170,13 +174,13 @@ send_telegram() { # <texto>; motivo da falha vai para stderr
   local text="$1" chat tok resp rc thread
   chat="$(conf_get telegram.chat_id)"
   [ -n "$chat" ] || { echo "sem chat_id configurado (rode discover-chat)" >&2; return 1; }
-  tok="$(token_value)" || { echo "token do bot ausente/vazio ($(token_file_path))" >&2; return 1; }
+  tok="$(token_value)" || { echo "token do bot ausente/vazio (arquivo de token ausente ou vazio)" >&2; return 1; }
   thread="$(thread_id_for_project)"
   if [ -n "$thread" ]; then
-    resp="$(curl -fsS --max-time 10 -X POST "$API_BASE/bot$tok/sendMessage" \
+    resp="$(curl -fsS --max-time 5 -X POST "$API_BASE/bot$tok/sendMessage" \
         -d chat_id="$chat" -d message_thread_id="$thread" --data-urlencode text="$text" 2>&1)"
   else
-    resp="$(curl -fsS --max-time 10 -X POST "$API_BASE/bot$tok/sendMessage" \
+    resp="$(curl -fsS --max-time 5 -X POST "$API_BASE/bot$tok/sendMessage" \
         -d chat_id="$chat" --data-urlencode text="$text" 2>&1)"
   fi
   rc=$?
@@ -287,6 +291,9 @@ run_notify() {
   fi
 
   log_line "$run_dir" "tag='${tag:-}' telegram=$tg_status local=$local_status msg=$(printf '%s' "$message" | tr '\n' ' ' | cut -c1-300)"
+  if [ "${REQUIRE_TG:-0}" = 1 ] && [ "$TG_FAILED" = 1 ]; then
+    return 1
+  fi
   return 0
 }
 
@@ -298,6 +305,7 @@ MESSAGE=""
 PROJECT_ARG=""
 DRY=0
 NO_LOCAL=0
+REQUIRE_TG=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -310,6 +318,7 @@ while [ $# -gt 0 ]; do
     --project) PROJECT_ARG="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --no-local) NO_LOCAL=1; shift ;;
+    --require-telegram) REQUIRE_TG=1; shift ;;
     -h|--help) usage ;;
     *) echo "notify: argumento desconhecido: $1" >&2; usage ;;
   esac
@@ -317,9 +326,13 @@ done
 
 PROJECT_NAME=""
 PROJECT_ID=""
+STATE_PROJECT_NAME=""
+PROJECT_LOOKUP_NAME=""
+PROJECT_CONFIG_THREAD=""
 if [ -n "$RUN_DIR" ] && [ "$RUN_DIR" != "-" ] && [ -f "$RUN_DIR/state.json" ]; then
-  state_project="$(python3 - "$RUN_DIR/state.json" <<'PY' 2>/dev/null || true
-import json, sys
+  state_project="$(python3 - "$RUN_DIR/state.json" "$SCRIPT_DIR" <<'PY' 2>/dev/null || true
+import json, os, sys
+from pathlib import Path
 try:
     state = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception:
@@ -328,21 +341,60 @@ project = state.get("project") if isinstance(state, dict) else None
 if isinstance(project, dict):
     name = project.get("name") or project.get("id") or ""
     pid = project.get("id") or ""
-    print(f"{pid}\t{name}")
 elif isinstance(project, str):
-    print(f"\t{project}")
+    name, pid = project, ""
+else:
+    raise SystemExit(0)
+label = name
+thread = ""
+canonical = ((state.get("repo") or {}).get("canonical_dir")
+             if isinstance(state, dict) else None)
+cfg_error = None
+if canonical:
+    try:
+        sys.path.insert(0, sys.argv[2])
+        import sk_config
+        cfg = sk_config.try_load(canonical)
+    except Exception as exc:
+        cfg = None
+        cfg_error = exc
+    notify = (cfg or {}).get("notify") or {}
+    label = notify.get("project_label") or name
+    value = notify.get("telegram_thread_id")
+    thread = "" if value in (None, "") else str(value)
+if cfg_error is not None:
+    try:
+        from datetime import datetime
+        log_path = Path(sys.argv[1]).parent / "notify.log"
+        marker = "config: [notify] inválida: " + " ".join(str(cfg_error).split())
+        try:
+            existing = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            existing = ""
+        if marker not in existing:
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"[{stamp}] {marker}\n")
+    except Exception:
+        pass
+print(chr(31).join((str(pid), str(label), str(thread), str(name))))
 PY
 )"
   if [ -n "$state_project" ]; then
-    PROJECT_ID="${state_project%%$'\t'*}"
-    state_name="${state_project#*$'\t'}"
-    PROJECT_NAME="$state_name"
+    IFS=$'\x1f' read -r PROJECT_ID state_label PROJECT_CONFIG_THREAD STATE_PROJECT_NAME <<< "$state_project"
+    PROJECT_NAME="$state_label"
+    PROJECT_LOOKUP_NAME="$STATE_PROJECT_NAME"
   fi
 fi
 if [ -n "$PROJECT_ARG" ]; then
-  [ "$PROJECT_NAME" = "$PROJECT_ARG" ] || PROJECT_ID=""
+  if [ "$PROJECT_NAME" != "$PROJECT_ARG" ] && [ "$STATE_PROJECT_NAME" != "$PROJECT_ARG" ]; then
+    PROJECT_ID=""
+    PROJECT_CONFIG_THREAD=""
+    PROJECT_LOOKUP_NAME="$PROJECT_ARG"
+  fi
   PROJECT_NAME="$PROJECT_ARG"
 fi
+[ -n "$PROJECT_LOOKUP_NAME" ] || PROJECT_LOOKUP_NAME="${STATE_PROJECT_NAME:-$PROJECT_NAME}"
 [ -n "$PROJECT_NAME" ] || PROJECT_NAME="Skipper"
 
 case "$MODE" in

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Revisão final oficial contra git/gh e CLIs de modelos falsos; sem rede/modelos reais."""
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json
