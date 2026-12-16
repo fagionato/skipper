@@ -808,5 +808,139 @@ class ArmHeartbeatMetaTests(unittest.TestCase):
                 self.assertEqual((run_dir / "state.json").read_bytes(), original)
 
 
+class MuseOrchestratorStateTests(unittest.TestCase):
+    def make_muse_run(self, tmp):
+        run_dir = Path(tmp) / "run"
+        run_dir.mkdir()
+        sk_state.save_state(
+            run_dir,
+            {
+                "schema": 1,
+                "run_id": "muse-run",
+                "status": "running",
+                "last_heartbeat_epoch": 100,
+                "orchestrator": {"harness": "muse", "session_id": "sess-muse"},
+                "recovery": None,
+                "quota": sk_state.sk_quota.initial_state(),
+                "queue": [{"id": "US-1", "title": "x", "status": "pending", "agents": []}],
+                "project": {"id": "demo", "name": "Demo"},
+            },
+        )
+        return run_dir
+
+    def test_init_harness_muse_grava_harness_e_perfil_agents_muse(self):
+        import sk_profiles
+
+        profile = sk_profiles.resolve("muse", {})
+        with tempfile.TemporaryDirectory() as tmp:
+            canonical = Path(tmp) / "demo"
+            canonical.mkdir()
+            profile_file = Path(tmp) / "profile.json"
+            profile_file.write_text(json.dumps(profile), encoding="utf-8")
+            proc = sk_state_script(
+                "init",
+                "--root",
+                Path(tmp) / "runs",
+                "--run-id",
+                "run-muse",
+                "--scope",
+                "teste muse",
+                "--kind",
+                "single",
+                "--canonical",
+                canonical,
+                "--orchestrator-session",
+                "01a27f6b-d001-7883-bad5-3c05c2a8e832",
+                "--harness",
+                "muse",
+                "--model",
+                "muse-ember-1.1",
+                "--profile-file",
+                profile_file,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            run_dir = Path(proc.stdout.strip())
+            state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["orchestrator"]["harness"], "muse")
+            self.assertEqual(state["orchestrator"]["model"], "muse-ember-1.1")
+            self.assertEqual(
+                state["orchestrator"]["session_id"],
+                "01a27f6b-d001-7883-bad5-3c05c2a8e832",
+            )
+            self.assertEqual(state["profile"]["harness"], "muse")
+            self.assertEqual(state["profile"]["roles"]["orchestrator"]["model"], "muse-ember-1.1")
+            self.assertEqual(state["profile"]["roles"]["orchestrator"]["effort"], "high")
+            self.assertEqual(state["profile"]["roles"]["orchestrator_risk"]["effort"], "max")
+            log = (run_dir / "RUN_LOG.md").read_text(encoding="utf-8")
+            self.assertIn("Harness: muse", log)
+
+    def test_arm_muse_aceita_cron_id_como_claude_e_claim_retoma(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_muse_run(tmp)
+            proc = sk_state_script(
+                "arm",
+                "--run",
+                run_dir,
+                "--cron-id",
+                "cron-muse-1",
+                "--session",
+                "sess-muse",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            state = sk_state.load_state(run_dir)
+            recovery = state["recovery"]
+            self.assertEqual(recovery["mode"], "cron")
+            self.assertEqual(recovery["cron_id"], "cron-muse-1")
+            self.assertEqual(recovery["session"], "sess-muse")
+            self.assertEqual(recovery["attempts"], 0)
+            self.assertEqual(recovery["max_attempts"], 3)
+            self.assertTrue((run_dir / "runtime" / "sk_state.py").is_file())
+            with (
+                mock.patch.object(
+                    sk_state.sk_quota,
+                    "check",
+                    return_value={"action": "continue", "warnings": []},
+                ),
+                mock.patch.object(sk_state, "notify"),
+            ):
+                result = sk_state.claim(run_dir, "cron-muse-1", 1800000000)
+            self.assertEqual(result["action"], "continue")
+            self.assertEqual(result["attempt"], 1)
+            self.assertEqual(sk_state.load_state(run_dir)["recovery"]["attempts"], 1)
+            # Cron errado/não armado para o Muse para sem reservar tentativa.
+            with mock.patch.object(sk_state, "notify"):
+                stopped = sk_state.claim(run_dir, "outro-cron", 1800000001)
+            self.assertEqual(stopped, {"action": "stop", "reason": "cron_mismatch"})
+
+    def test_arm_muse_recusa_automation_id_e_claim_respeita_quota(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_muse_run(tmp)
+            original = (run_dir / "state.json").read_bytes()
+            proc = sk_state_script(
+                "arm", "--run", run_dir, "--automation-id", "hb-1", "--session", "sess-muse"
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("--cron-id", proc.stderr)
+            self.assertEqual((run_dir / "state.json").read_bytes(), original)
+            (Path(tmp) / "noop").write_text("", encoding="utf-8")
+            armed = sk_state_script(
+                "arm", "--run", run_dir, "--cron-id", "cron-muse-1", "--session", "sess-muse"
+            )
+            self.assertEqual(armed.returncode, 0, armed.stderr)
+            with (
+                mock.patch.object(
+                    sk_state.sk_quota,
+                    "check",
+                    return_value={"action": "wait", "warnings": [], "blocked": []},
+                ),
+                mock.patch.object(sk_state, "notify"),
+            ):
+                result = sk_state.claim(run_dir, "cron-muse-1", 1800000000)
+            self.assertEqual(result["action"], "skip")
+            self.assertEqual(result["reason"], "quota")
+            state = sk_state.load_state(run_dir)
+            self.assertEqual(state["recovery"]["attempts"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,8 +18,8 @@ Uso principal:
   sk_state.py beat --run D
   sk_state.py log  --run D --tag TAG "texto"
   sk_state.py status --run D
-  sk_state.py arm    --run D --cron-id ID --session local_...   # Claude Code
-  sk_state.py claim  --run D --cron-id ID                       # Claude Code
+  sk_state.py arm    --run D --cron-id ID --session local_...   # Claude Code/Muse
+  sk_state.py claim  --run D --cron-id ID                       # Claude Code/Muse
   sk_state.py arm    --run D --automation-id ID --session UUID  # Codex heartbeat
   sk_state.py claim  --run D --automation-id ID                 # Codex heartbeat
   sk_state.py review-begin --run D --unit ID [--author-approved TEXTO]
@@ -1501,7 +1501,7 @@ def notify(
 
 
 def cmd_arm(args) -> int:
-    """Registra um cron Claude ou heartbeat Codex/DSH já criado pelo harness."""
+    """Registra um cron Claude/Muse ou heartbeat Codex/DSH já criado pelo harness."""
     run_dir = resolve_run_dir(args)
     heartbeat_cron = getattr(args, "heartbeat_cron", None)
     timezone_name = getattr(args, "timezone", None)
@@ -1540,11 +1540,11 @@ def cmd_arm(args) -> int:
         automation_id = getattr(args, "automation_id", None)
         cron_id = getattr(args, "cron_id", None)
         if not (
-            (harness == "claude" and cron_id and not automation_id)
+            (harness in ("claude", "muse") and cron_id and not automation_id)
             or (harness in ("codex", "dsh") and automation_id and not cron_id)
         ):
             die(
-                "arm exige --cron-id no Claude ou --automation-id no Codex/DSH; "
+                "arm exige --cron-id no Claude/Muse ou --automation-id no Codex/DSH; "
                 "OpenCode usa watchdog"
             )
         if harness == "codex" and args.session != state["orchestrator"]["session_id"]:
@@ -2101,7 +2101,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--run", required=True)
     p_status.set_defaults(func=cmd_status)
 
-    p_arm = sub.add_parser("arm", help="registra cron Claude ou heartbeat Codex/DSH já criado")
+    p_arm = sub.add_parser("arm", help="registra cron Claude/Muse ou heartbeat Codex/DSH já criado")
     p_arm.add_argument("--run", required=True)
     arm_id = p_arm.add_mutually_exclusive_group(required=True)
     arm_id.add_argument("--cron-id")
