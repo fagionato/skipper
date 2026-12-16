@@ -20,8 +20,10 @@ Ledger: `<run>/notify-ledger.jsonl`, uma linha JSON por chave (a última vence; 
    "transition": "...", "status": "pending"|"confirmed", "attempts": 1, "at": "<ISO>",
    "tag": "...", "message": "..."}  # e "error" quando a tentativa falhou
 
-Chave confirmada nunca é reenviada. Falha de envio fica `pending` e é reenviada na próxima
-transição (no máximo `MAX_PENDING_PER_TRANSITION` por transição) ou por
+Chave confirmada nunca é reenviada. O `stage` grava a entrada `pending` (write-ahead, com
+fsync) no momento de enfileirar cada evento elegível; o envio fora das travas atualiza a
+mesma chave. Falha de envio fica `pending` e é reenviada na próxima transição (no máximo
+`MAX_PENDING_PER_TRANSITION` por transição) ou por
 `sk_notify_events.py flush --run <run-dir>`. Cada tentativa é gravada no ledger sob a trava
 (com fsync), antes de seguir para a próxima. `SKIPPER_NOTIFY_DISABLED` e
 `SKIPPER_NOTIFY_DRY_RUN` nunca confirmam envio: viram `pending` com erro explícito. O envio é
@@ -561,6 +563,64 @@ def transition_has_event(state, old, new, context=None) -> bool:
     return any(entries.get(spec["key"], {}).get("status") != "confirmed" for spec in specs)
 
 
+def _entry_from_spec(spec: dict, existing: dict | None = None) -> dict:
+    if existing is None:
+        return {
+            "key": spec["key"],
+            "event": spec["event"],
+            "unit": spec["unit"],
+            "transition": spec["transition"],
+            "transition_id": spec["transition"],
+            "status": "pending",
+            "attempts": 0,
+            "at": _now(),
+            "tag": spec["tag"],
+            "message": spec["message"],
+        }
+    entry = dict(existing)
+    entry.update(
+        key=spec["key"],
+        event=spec["event"],
+        unit=spec["unit"],
+        transition=spec["transition"],
+        transition_id=spec["transition"],
+        tag=spec["tag"],
+        message=spec["message"],
+    )
+    entry.setdefault("status", "pending")
+    entry.setdefault("attempts", 0)
+    entry.setdefault("at", _now())
+    return entry
+
+
+def stage(state, old, new, context=None) -> list[str]:
+    """Write-ahead: grava `pending` (com fsync) para cada evento elegível da transição.
+
+    Chamado no enfileiramento do `notify_batch` (logo após o save). Devolve as chaves
+    elegíveis (pending existente ou nova); chaves já confirmadas são ignoradas.
+    """
+    context = _prepare_context(context)
+    run_dir = _resolve_run_dir(state, context)
+    if run_dir is None:
+        return []
+    config = _resolve_config(state, context, run_dir=run_dir)
+    specs = _planned_specs(state, old, new, context, run_dir, config)
+    if not specs:
+        return []
+    keys = []
+    with _ledger_lock(run_dir):
+        entries = _load_ledger(run_dir)
+        for spec in specs:
+            key = spec["key"]
+            existing = entries.get(key)
+            if existing and existing.get("status") == "confirmed":
+                continue
+            entries[key] = _entry_from_spec(spec, existing)
+            _write_ledger(run_dir, entries)
+            keys.append(key)
+    return keys
+
+
 def _apply_attempt(entries: dict, entry: dict, sender, run_dir: Path) -> dict:
     ok, error = _deliver(sender, run_dir, entry.get("tag", ""), entry.get("message", ""))
     entry["attempts"] = int(entry.get("attempts", 0) or 0) + 1
@@ -587,8 +647,11 @@ def emit(state, old, new, context=None):
     results = []
     with _ledger_lock(run_dir):
         entries = _load_ledger(run_dir)
+        spec_keys = {spec["key"] for spec in specs}
         pending_keys = [
-            key for key, entry in entries.items() if entry.get("status") != "confirmed"
+            key
+            for key, entry in entries.items()
+            if entry.get("status") != "confirmed" and key not in spec_keys
         ]
         for key in pending_keys[:MAX_PENDING_PER_TRANSITION]:
             entry = dict(entries[key])
@@ -596,21 +659,12 @@ def emit(state, old, new, context=None):
             _write_ledger(run_dir, entries)
         for spec in specs:
             key = spec["key"]
-            if key in entries:
-                # Confirmada não reenvia; pending já foi reenviada no laço acima (ou confirmou).
+            existing = entries.get(key)
+            if existing and existing.get("status") == "confirmed":
                 continue
-            entry = {
-                "key": key,
-                "event": spec["event"],
-                "unit": spec["unit"],
-                "transition": spec["transition"],
-                "transition_id": spec["transition"],
-                "status": "pending",
-                "attempts": 0,
-                "at": _now(),
-                "tag": spec["tag"],
-                "message": spec["message"],
-            }
+            # A chave pré-gravada como pending pelo write-ahead é enviada aqui (uma vez);
+            # só confirmed é pulada.
+            entry = _entry_from_spec(spec, existing)
             results.append(dict(_apply_attempt(entries, entry, sender, run_dir)))
             _write_ledger(run_dir, entries)
     return results

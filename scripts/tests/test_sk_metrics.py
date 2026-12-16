@@ -1,3 +1,8 @@
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json

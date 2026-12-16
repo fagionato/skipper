@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Contrato único de fila: CLI `sk_queue.py`, envelope `schema: 1` e leitura por ref Git."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import copy
 import json
 import sys

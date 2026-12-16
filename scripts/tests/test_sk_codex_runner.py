@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Runner Codex (implementador, revisor, árbitro), com um `codex` falso: nenhum modelo, rede ou custo."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json

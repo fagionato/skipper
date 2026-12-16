@@ -848,13 +848,12 @@ def finish_merged(ctx: Ctx, pr: dict, pending: bool):
         if state.get("current_us") == ctx.unit_id:
             state["current_us"] = None
 
-    notified = ctx.mutate(record)
+    ctx.mutate(record)
     ctx.done.append("estado")
     delivered_now = not (post_merge and not ctx.unit.get("documentation_synced"))
-    if delivered_now and not already and notified:
-        # A notificação é disparada pela transição persistida em `emit_unit_transitions`
-        # (ledger/deduplicação de `sk_notify_events`), não por um gancho manual.
-        ctx.done.append("notificado")
+    if delivered_now and not already:
+        # O "notificado" só entra depois do envio confirmado no ledger (main, pós-batch).
+        ctx.notification_requested = True
     ctx.out(pr=ctx.unit["pr"], cleanup_pending=pending)
 
 def output_docs_sync(ctx: Ctx, cleanup_data):
@@ -1066,8 +1065,9 @@ def main(argv=None) -> int:
     try:
         ctx = Ctx(args)
         code, failed = 0, None
+        batch = None
         try:
-            with sk_state.notify_batch(), sk_state.delivery_lock(ctx.run_dir):
+            with sk_state.notify_batch() as batch, sk_state.delivery_lock(ctx.run_dir):
                 ctx.state = sk_state.load_state(ctx.run_dir)
                 ctx.idx = next(i for i, unit in enumerate(ctx.state["queue"]) if unit["id"] == ctx.unit_id)
                 _refresh_context(ctx)
@@ -1077,6 +1077,23 @@ def main(argv=None) -> int:
         except (Fail, sk_delivery.DeliveryError) as exc:
             code, failed = 1, {"check": exc.check, "detail": exc.detail}
             ctx.data.update(getattr(exc, "extra", {}))
+        if getattr(ctx, "notification_requested", False) and batch:
+            confirmed = False
+            for item in batch:
+                staged = item.get("staged_keys") or set()
+                for result in item.get("results") or []:
+                    if (
+                        result.get("key") in staged
+                        and result.get("status") == "confirmed"
+                        and result.get("event") in ("unit_done", "user_story_done")
+                        and str(result.get("unit") or "") == ctx.unit_id
+                    ):
+                        confirmed = True
+                        break
+                if confirmed:
+                    break
+            if confirmed:
+                ctx.done.append("notificado")
         ctx.heartbeat()
         if code or args.cmd != "hygiene":
             if failed:

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Fila de bugs e marca [Opus] do `sk_queue_stories.py`, e papéis por risco/fallback no perfil do run."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json

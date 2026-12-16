@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Runtime copiado pelo `arm`, base de worktrees e plataforma/paths da fila do `sk_state.py`."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Seção `[queue]`, defaults e `--config` explícito do adaptador."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import json
 import subprocess
 import sys

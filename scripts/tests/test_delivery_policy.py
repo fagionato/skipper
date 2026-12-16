@@ -1,4 +1,9 @@
 """Invariantes compartilhadas pelos adaptadores nativos, runners e persistência."""
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import copy
 import sys
 import unittest

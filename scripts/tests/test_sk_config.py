@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Adaptador `.skipper.toml`, raiz dos runs e persistência de `project` no estado."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import json
 import os
 import subprocess

@@ -5,6 +5,4 @@ herdado por subprocessos). Testes que precisam exercitar o caminho real usam um
 `curl` falso e removem explicitamente `SKIPPER_NOTIFY_DISABLED` do ambiente.
 """
 
-import os
-
-os.environ.setdefault("SKIPPER_NOTIFY_DISABLED", "1")
+from . import _failsafe  # noqa: F401

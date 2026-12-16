@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Toolchain Android no sandbox do runner OpenCode (achados r1/r2 de acesso Android)."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import sys
 import os
 import re

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """`sk_state.py init` com o envelope `schema: 1` e mapeamento para o estado do run."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json

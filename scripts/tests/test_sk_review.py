@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Orçamento persistente de revisão (`sk_review.py` via `sk_state.py`)."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import hashlib
 import json
 import os

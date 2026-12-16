@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Regressão da pausa por cota; fixtures nativas, sem modelo, rede ou credenciais."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import io
 import json
 import os

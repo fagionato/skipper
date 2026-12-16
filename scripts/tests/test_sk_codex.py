@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Port Codex: estado, vínculo dos agentes e recovery; sem rede/modelo/agendamento real."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json

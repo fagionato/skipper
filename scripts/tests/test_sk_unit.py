@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Subcomandos de `sk_unit.py` contra um origin bare local, com `gh` e `make` falsos no PATH (sem rede)."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import errno
 import io
@@ -2758,6 +2763,20 @@ class MergeTests(Base):
         self.prready()
         out = self.ok("merge")
         self.assertIn("notificado", out["done"])
+
+    def test_notificado_ausente_quando_envio_falha(self):
+        self.prready()
+        with mock.patch.object(sk_notify_events, "send_notification", return_value=False):
+            out = self.ok("merge")
+        self.assertNotIn("notificado", out["done"])
+        entries = [
+            json.loads(line)
+            for line in (self.run_dir / "notify-ledger.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines() if line.strip()
+        ]
+        self.assertEqual(entries[-1]["status"], "pending")
+        self.assertIn("error", entries[-1])
 
     def test_notificado_ausente_quando_evento_e_filtrado(self):
         fixture = (Path(__file__).resolve().parent / "fixtures" / "ios-android.skipper.toml").read_text(encoding="utf-8")

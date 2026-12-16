@@ -179,8 +179,11 @@ def notify_batch():
         yield batch
     finally:
         _DEFERRED_EMITS.reset(token)
-        for state_copy, old, new, context in batch:
-            _deliver_emit(state_copy, old, new, context)
+        for item in batch:
+            results = _deliver_emit(
+                item["state"], item["old"], item["new"], item["context"]
+            )
+            item["results"] = results or []
 
 
 def emit_transition(state, old, new):
@@ -198,7 +201,21 @@ def emit_transition(state, old, new):
         context.update(unit_ctx)
     batch = _DEFERRED_EMITS.get()
     if batch is not None:
-        batch.append((copy.deepcopy(state), old, new, copy.deepcopy(context)))
+        staged_keys = set()
+        try:
+            import sk_notify_events
+
+            staged_keys = set(sk_notify_events.stage(state, old, new, context))
+        except Exception:
+            pass
+        batch.append({
+            "state": copy.deepcopy(state),
+            "old": old,
+            "new": new,
+            "context": copy.deepcopy(context),
+            "staged_keys": staged_keys,
+            "results": [],
+        })
         return None
     _deliver_emit(state, old, new, context)
     return None
@@ -1205,6 +1222,7 @@ def cmd_set(args) -> int:
     with notify_batch(), delivery_lock(run_dir), file_lock(run_dir):
         state = load_state(run_dir)
         before = copy.deepcopy(state)
+        before_units = unit_snapshots(state)
         set_path(state, args.path, value)
         try:
             sk_delivery.guard_manual_update(before, state)
@@ -1214,6 +1232,7 @@ def cmd_set(args) -> int:
             die(exc.detail)
         old_status = before.get("status")
         save_state_with_transition(run_dir, state, old_status)
+        emit_unit_transitions(run_dir, state, before_units)
     return 0
 
 
@@ -1223,6 +1242,7 @@ def cmd_push(args) -> int:
     with notify_batch(), delivery_lock(run_dir), file_lock(run_dir):
         state = load_state(run_dir)
         before = copy.deepcopy(state)
+        before_units = unit_snapshots(state)
         arr = get_path(state, args.path)
         if arr is None:
             arr = []
@@ -1238,6 +1258,7 @@ def cmd_push(args) -> int:
             die(exc.detail)
         old_status = before.get("status")
         save_state_with_transition(run_dir, state, old_status)
+        emit_unit_transitions(run_dir, state, before_units)
     return 0
 
 

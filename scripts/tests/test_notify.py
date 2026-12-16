@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """`notify.sh`: prefixo multi-projeto, config com fallback, token e tópico do Telegram."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import json
 import os
 import subprocess

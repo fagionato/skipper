@@ -13,6 +13,11 @@ perfis do PR e contexto do brief Android) entram por `--var` a partir do origina
 outra diferença falha com diff unificado.
 """
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import difflib
 import os
 import re

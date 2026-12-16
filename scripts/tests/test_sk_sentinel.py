@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Sentinela da skipper: funções puras, lock e episódios de aviso (sem rede/modelo)."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import json
 import os
 import sys

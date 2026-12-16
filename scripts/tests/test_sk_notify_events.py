@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """`sk_notify_events`: eventos por transição, ledger, deduplicação, pending e filtro."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import contextlib
 import io
 import json
@@ -577,6 +582,158 @@ class ReviewFixesTests(unittest.TestCase):
         self.assertIn("watchdog_timeout", sent[0][1])
         self.assertEqual([e["event"] for e in ledger(self.run_dir)], ["error"])
 
+    def test_write_ahead_persists_pending_inside_batch_and_own_batch_sends_once(self):
+        run_dir = self.root / "run-wa"
+        run_dir.mkdir()
+        state = make_state(status="running")
+        sk_state.save_state(run_dir, state)
+        sent = []
+
+        def sender(run_dir_, tag, message):
+            sent.append((tag, message))
+            return True
+
+        with mock.patch.object(ne, "send_notification", side_effect=sender):
+            with sk_state.notify_batch() as batch:
+                old = sk_state.change_status(state, "waiting_user")
+                state["waiting"] = {"reason": "write-ahead"}
+                sk_state.save_state_with_transition(run_dir, state, old)
+                inside = ledger(run_dir)
+                self.assertEqual(len(inside), 1)
+                self.assertEqual(inside[0]["event"], "needs_user")
+                self.assertEqual(inside[0]["status"], "pending")
+                self.assertEqual(sent, [])
+                self.assertTrue(batch and batch[0]["staged_keys"])
+        self.assertEqual(len(sent), 1)
+        entries = ledger(run_dir)
+        self.assertEqual(entries[0]["status"], "confirmed")
+        self.assertEqual(entries[0]["attempts"], 1)
+
+    def test_sigkill_inside_batch_after_save_leaves_pending_and_flush_sends_once(self):
+        import signal as signal_module
+        import time
+
+        scripts = Path(__file__).resolve().parents[1]
+        run_dir = self.root / "run-sigkill"
+        run_dir.mkdir()
+        state = make_state(status="running")
+        sk_state.save_state(run_dir, state)
+        ready = self.root / "kill.ready"
+        child_code = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(scripts)!r})\n"
+            "import sk_state\n"
+            "run, ready = Path(sys.argv[1]), Path(sys.argv[2])\n"
+            "state = sk_state.load_state(run)\n"
+            "with sk_state.notify_batch():\n"
+            "    old = sk_state.change_status(state, 'waiting_user')\n"
+            "    state['waiting'] = {'reason': 'kill'}\n"
+            "    sk_state.save_state_with_transition(run, state, old)\n"
+            "    ready.write_text('ready', encoding='utf-8')\n"
+            "    time.sleep(30)\n"
+        )
+        env = dict(os.environ)
+        env["SKIPPER_NOTIFY_DISABLED"] = "1"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(run_dir), str(ready)],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(ready.exists(), "filho não chegou ao batch")
+            os.kill(proc.pid, signal_module.SIGKILL)
+            proc.wait(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+        entries = ledger(run_dir)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["event"], "needs_user")
+        self.assertEqual(entries[0]["status"], "pending")
+        self.assertEqual(
+            json.loads((run_dir / "state.json").read_text(encoding="utf-8"))["status"],
+            "waiting_user",
+        )
+        sender = FakeSender()
+        result = ne.flush(run_dir, notifier=sender)
+        self.assertEqual(result["retried"], 1)
+        self.assertEqual(len(sender.calls), 1)
+        self.assertEqual(ledger(run_dir)[0]["status"], "confirmed")
+        again = ne.flush(run_dir, notifier=sender)
+        self.assertEqual(again["retried"], 0)
+        self.assertEqual(len(sender.calls), 1)
+
+    def test_cmd_set_e_cmd_push_emitem_transicoes_de_unidade_apos_salvar(self):
+        repo = self.root / "repo-notify"
+        repo.mkdir()
+        (repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n',
+            encoding="utf-8",
+        )
+        run_dir = self.root / "run-set"
+        run_dir.mkdir()
+        state = make_state(status="running")
+        state["repo"] = {"canonical_dir": str(repo)}
+        sk_state.save_state(run_dir, state)
+        sender = FakeSender()
+
+        with mock.patch.object(ne, "send_notification", side_effect=sender):
+            sk_state.cmd_set(type("A", (), {
+                "run": str(run_dir), "path": "queue.0.status", "value": '"merged"',
+            })())
+        self.assertEqual(len(sender.calls), 1)
+        self.assertEqual(sender.calls[0][1], "US concluída")
+        self.assertEqual(ledger(run_dir)[0]["event"], "user_story_done")
+
+        # documentation_synced em post_merge_docs_branch também dispara via set.
+        (repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            '[queue]\non_done = "post_merge_docs_branch"\n',
+            encoding="utf-8",
+        )
+        run_docs = self.root / "run-docs"
+        run_docs.mkdir()
+        docs_state = make_state(status="running")
+        docs_state["repo"] = {"canonical_dir": str(repo)}
+        docs_state["queue"][0].update(status="merged", documentation_synced=False)
+        sk_state.save_state(run_docs, docs_state)
+        docs_sender = FakeSender()
+        with mock.patch.object(ne, "send_notification", side_effect=docs_sender):
+            sk_state.cmd_set(type("A", (), {
+                "run": str(run_docs), "path": "queue.0.documentation_synced", "value": "true",
+            })())
+        self.assertEqual(len(docs_sender.calls), 1)
+        self.assertEqual(docs_sender.calls[0][1], "US concluída")
+        self.assertEqual(ledger(run_docs)[0]["event"], "user_story_done")
+
+        # push também passa pelo snapshot/emit (unidade nova já merged).
+        (repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n',
+            encoding="utf-8",
+        )
+        run_push = self.root / "run-push"
+        run_push.mkdir()
+        push_state = make_state(status="running")
+        push_state["repo"] = {"canonical_dir": str(repo)}
+        push_state["queue"] = push_state["queue"][:1]
+        sk_state.save_state(run_push, push_state)
+        push_sender = FakeSender()
+        with mock.patch.object(ne, "send_notification", side_effect=push_sender):
+            sk_state.cmd_push(type("A", (), {
+                "run": str(run_push), "path": "queue",
+                "value": json.dumps({"id": "BUG-020", "title": "Novo bug",
+                                     "kind": "bug", "status": "merged"}),
+            })())
+        self.assertEqual(len(push_sender.calls), 1)
+        self.assertEqual(push_sender.calls[0][1], "unidade concluída")
+        self.assertEqual(ledger(run_push)[0]["event"], "unit_done")
+
     def test_invalid_notify_config_logs_once_and_keeps_default_fallback(self):
         repo = self.root / "repo-invalid"
         repo.mkdir()
@@ -638,6 +795,31 @@ class StepAndFailSafeTests(unittest.TestCase):
         )
         proc = subprocess.run([sys.executable, "-c", code], env=base_env,
                               capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "1")
+
+    def test_cada_arquivo_de_teste_importa_o_failsafe_e_execucao_direta_liga_a_env(self):
+        scripts = Path(__file__).resolve().parents[1]
+        tests_dir = scripts / "tests"
+        for path in sorted(tests_dir.glob("test_*.py")):
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(
+                "_failsafe" in text or "import tests" in text,
+                f"{path.name} sem fail-safe para execução direta",
+            )
+        base_env = {key: value for key, value in os.environ.items()
+                    if key != "SKIPPER_NOTIFY_DISABLED"}
+        code = (
+            "import os, runpy, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "runpy.run_path(sys.argv[2], run_name='failsafe_probe')\n"
+            "print(os.environ.get('SKIPPER_NOTIFY_DISABLED'))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code, str(tests_dir),
+             str(tests_dir / "test_delivery_profiles.py")],
+            env=base_env, capture_output=True, text=True,
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "1")
 

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Seleção de testes (`select`) e provas vinculadas ao SHA (`prove`/`proven`)."""
 
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import hashlib
 import io
 import json
