@@ -50,7 +50,8 @@ def review_rounds(config=None):
     """Rodadas permitidas pelo orçamento do adaptador (não há limite fixo)."""
     return sk_review.allowed_rounds(config)
 AUXILIARY_AGENTS = {"compaction", "summary", "title"}
-UNIT_ID = re.compile(r"(?:US|BUG)-\d{3,}")
+# Mesmo formato do sk_unit.UNIT_RE: prefixo(s) + número final (US-001, CC-SPIKE-003).
+UNIT_ID = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+")
 MODEL_ID = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+")
 VARIANT_ID = re.compile(r"[A-Za-z0-9_.-]*")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
