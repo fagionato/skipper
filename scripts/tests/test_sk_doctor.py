@@ -370,6 +370,20 @@ class InitTests(unittest.TestCase):
                     self.assertIn("# CONFIRMAR", line)
                     self.assertIn(reason, line)
 
+    def test_init_stories_md_spec_file_heuristic_is_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "stories"
+            repo.mkdir()
+            (repo / "STORIES.md").write_text("# Stories\n", encoding="utf-8")
+            (repo / "SPECIAL.md").write_text("# arquivo\n", encoding="utf-8")
+            result = run_doctor(["init", "--repo", str(repo), "--json"], home=root / "home")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = json.loads(result.stdout)["toml"].splitlines()
+            line = next(line for line in lines if line.startswith("spec_file ="))
+            self.assertIn("# CONFIRMAR", line)
+            self.assertIn("prefixo spec*", line)
+
     def test_init_exact_canonical_docs_do_not_require_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

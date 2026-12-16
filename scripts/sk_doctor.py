@@ -581,7 +581,8 @@ def _propose_queue(repo, parser, parser_found, docs, main_branch, main_certain):
         else:
             lines.append(_line("bugs_file", "BUG_REPORTS.md", confirm=True, note="arquivo ausente"))
         if docs["spec"]:
-            lines.append(_line("spec_file", docs["spec"]))
+            reason = (docs.get("reasons") or {}).get("spec")
+            lines.append(_line("spec_file", docs["spec"], confirm=bool(reason), note=reason))
         else:
             lines.append(_line("spec_file", "SPEC.md", confirm=True, note="spec não encontrada"))
         lines.append(_line("phase_section", "16", confirm=True))
@@ -604,7 +605,7 @@ def _propose_queue(repo, parser, parser_found, docs, main_branch, main_certain):
         lines.append(_line("spikes_dir", spikes_dir, confirm=not (repo / spikes_dir).is_dir()))
         prefix, found_prefix = _detect_cc_prefix(repo)
         lines.append(_line("id_prefix", prefix, confirm=not found_prefix))
-        lines.append(_line("order_policy", "plan-order-v1"))
+        lines.append(_line("order_policy", "plan-order-v1", confirm=True, note="política sugerida"))
     return lines, on_done
 
 
