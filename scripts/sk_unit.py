@@ -970,7 +970,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--result")
     p.add_argument("--reason")
     p.add_argument("--paired-round1", action="store_true",
-                   help="--triage dos achados da rodada 1 no mesmo SHA de uma revisão final APROVAR (runbook §4.1)")
+                   help="--triage dos achados da rodada 1 no mesmo SHA de uma revisão final APROVAR (runbook §4, bloco Android)")
     p.add_argument("--correction-round", type=int, choices=(2, 3))
     p.add_argument("--author-approved")
     p = add("design-review", "pede/aprova a revisão de desenho D-029 (Android [fundação])")
