@@ -59,7 +59,7 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
   "status": "running",                 // running|waiting_user|error|completed|aborted
   "waiting": null,                     // quando waiting_user:
                                        // {reason, questions:[...], checklist:[...], since}
-  "project": {"id": "...", "name": "...", "main_branch": "main"}, // main_branch do adaptador; o núcleo usa main literal hoje (ligação na S6e)
+  "project": {"id": "...", "name": "...", "main_branch": "main"}, // main_branch do adaptador (default main): base de fetch/sync/PR/merge/pós-merge
   "scope": {
     "input": "<como o autor pediu>",
     "kind": "phase|range|single|bugs",
@@ -69,7 +69,7 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
   "decisions": [],                     // [{unit, question, answer, canonical}]
   "repo": {
     "canonical_dir": "<checkout principal>",
-    "worktrees_base": "<raiz>/<run-id>",
+    "worktrees_base": "<raiz>/<run-id>", // --worktrees-base > paths.worktree_root > fórmula padrão
     "origin_main_at_start": "<sha>"
   },
   "orchestrator": {
@@ -436,12 +436,12 @@ Caso contrário:
    são duplicados; agente `lost`/`incomplete` exige reconciliar commits e worktree antes de
    relançar (S6d).
 2. `CANONICAL`: `git status --short` (esperado vazio; sujo por outro motivo →
-   `waiting_user` com o diagnóstico); branch atual (`main` ou a branch da QA do run);
-   `git fetch origin main`.
-3. `origin/main` avançou? Se a unidade atual está aberta, `sk_unit.py sync-main` (e depois
-   gates/publicação conforme o perfil).
+   `waiting_user` com o diagnóstico); branch atual (`project.main_branch`, default `main`,
+   ou a branch da QA do run); `git fetch origin <main_branch>`.
+3. `origin/<main_branch>` avançou? Se a unidade atual está aberta, `sk_unit.py sync-main`
+   (e depois gates/publicação conforme o perfil).
 4. Unidade atual: worktree existe? branch local/remota registradas? `git log --oneline
-   origin/main..HEAD`? Se o estado diz `in_progress` mas há commits/testes feitos, siga
+   origin/<main_branch>..HEAD`? Se o estado diz `in_progress` mas há commits/testes feitos, siga
    para o passo correspondente (review/verify/entrega); se a worktree sumiu indevidamente,
    reconheça divergência não trivial (abaixo).
 5. PR da unidade: `gh pr view <n> --json state,mergedAt,mergeable` (iOS) ou reconcilie

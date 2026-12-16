@@ -52,7 +52,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    ```bash
    TMPD="$(mktemp -d -t skipper-run)"
    python3 "$S/sk_queue.py" resolve --repo "$CANONICAL" [--config "$CANONICAL/.skipper.toml"] \
-     [--ref origin/main] <seletor> > "$TMPD/queue.json"
+     [--ref "origin/<main_branch>"] <seletor> > "$TMPD/queue.json"
    python3 "$S/sk_queue.py" show --repo "$CANONICAL" --unit <ID>
    ```
 
@@ -135,7 +135,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 6. **Crie o run:**
 
    ```bash
-   ORIGIN_MAIN="$(git -C "$CANONICAL" rev-parse origin/main)"
+   ORIGIN_MAIN="$(git -C "$CANONICAL" rev-parse "origin/<main_branch>")"
    RUN_DIR="$(python3 "$S/sk_state.py" init \
      --scope "<input>" --kind phase|range|single|bugs \
      --queue-file "$TMPD/queue.json" \
@@ -152,11 +152,12 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 
    - `--root` é opcional (padrão `paths.state_root` do adaptador; default
      `$HOME/Library/Developer/skipper/runs/<project.id>`).
-   - `--worktrees-base <raiz>`: o `init` acrescenta `/<run-id>`; sem ele a base é
-     `<pai-do-canonical>/<repo>-worktrees/<run-id>` e fica registrada no `RUN_LOG.md`.
-     Runs antigos com `worktrees_base` nulo usam a mesma base padrão ao serem lidos. O
-     motor hoje usa a fórmula/`--worktrees-base`; `paths.worktree_root` do adaptador é
-     aceito/validado pelo `sk_config`, mas sua ligação ao `init` vem na S6e.
+   - `--worktrees-base <raiz>`: o `init` acrescenta `/<run-id>`; sem ele vale
+     `paths.worktree_root` do adaptador (relativo ao canônico ou absoluto, com
+     `{repo_parent}`/`{repo}`/`{run_id}`) e, sem configuração, a fórmula
+     `<pai-do-canonical>/<repo>-worktrees/<run-id>`; a base fica registrada no
+     `RUN_LOG.md` e em `state.repo.worktrees_base`. Runs antigos com `worktrees_base`
+     nulo mantêm a fórmula padrão ao serem lidos.
    - `init` imprime **somente** o caminho do `RUN_DIR`; cria `RUN_LOG.md` e `CONTEXTO.md`
      (seções fixas) e emite `None → running`. Se `--harness codex`, exige `--profile-file`
      e `--model` igual ao orquestrador do perfil. `--harness dsh` grava `dsh` real (não é
@@ -251,9 +252,13 @@ essa opção, nada muda: uma leva por bug, sem `execution_plan`.
 python3 "$S/sk_unit.py" open --run "$RUN_DIR" --unit <ID> [--slug "<texto>"] [--kind us|bug] [--no-gen]
 ```
 
-O comando faz o passo inteiro e a checagem de pré-existência: `fetch`; procura branch
-remota/local/worktree/PR/diretório existente da unidade; cria branch + worktree a partir de
-`origin/main` em `<worktrees_base>/<ID>`; grava `worktree`, `branch`, `base_main`,
+O comando faz o passo inteiro e a checagem de pré-existência: `fetch` da branch base
+(`project.main_branch`, padrão `main`); procura branch remota/local/worktree/PR/diretório
+existente da unidade; gera a branch pelo tipo da unidade com `[branches]`
+`story`/`bug`/`task`/`spike` (placeholders `{id}`, `{num}`, `{slug}`; padrão
+`feat/us-{num}-{slug}` / `fix/bug-{num}-{slug}`), valida com `git check-ref-format
+--branch` e reutiliza `branch` gravada na retomada; cria branch + worktree a partir de
+`origin/<main_branch>` em `<worktrees_base>/<ID>`; grava `worktree`, `branch`, `base_main`,
 `delivery_profile`, `status: in_progress` e `current_us`; confere árvore limpa; executa o
 gancho `prepare_worktree` do perfil (em `standard`, os comandos de `verify.bootstrap`
 quando não é `--no-gen` e a worktree nova/reutilizada precisa). Ele nunca adota nem apaga
@@ -261,11 +266,10 @@ nada e é idempotente em reexecução de queda. Leia a saída JSON (`ok`, `done`
 `worktree`, `branch`, `base_main`, `profile`) e o contrato de códigos em
 `references/contrato-saida.md` (`0` ok, `1` checagem falhou, `2` uso/ambiente, `3`
 pendente de CI/merge). `failed.check: "preexisting"` → `waiting_user`
-(`preexisting_branch`) com o detalhe. Branch gerada atualmente pelo motor:
-`feat/us-NNN-<slug>` para US ou `fix/bug-NNN-<slug>` para bug; os padrões de
-`[branches]` do adaptador entram nos templates de handoff (`{{branches.*}}`) e
-`[branches].docs` é usado pela estratégia `post_merge_docs_branch` (`entrega.md`) — a
-ligação dos padrões `[branches]` ao `open` vem na S6e.
+(`preexisting_branch`) com o detalhe. Padrão de branch customizado que renda branch
+inválida ou igual à branch base falha `branch` (código 1); os padrões de `[branches]`
+também entram nos templates de handoff (`{{branches.*}}`) e `[branches].docs` é usado
+pela estratégia `post_merge_docs_branch` (`entrega.md`).
 
 ### 2.1 Brief da unidade (`platform: android`)
 
@@ -665,9 +669,10 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
    (inclui `[gate].pr_checks` e, em `*_before_pr`, `on_done`), reaproveita PR aberto da
    mesma branch (e registra `pr` no estado); com `--update-body` atualiza o corpo do PR já
    aberto (obrigatório antes do merge no Android). `failed.check: "pr_replacement"` em
-   `standard`/`--replace-closed`: o fluxo padrão não substitui PR fechado; no Android,
-   `--replace-closed --reason "<motivo>"` só aceita PR fechado sem merge registrado e
-   invalida evidências (ver `entrega.md`). A saída traz `commits` e `files`: confira que
+   `standard`/`--replace-closed`: o fluxo padrão recusa com a mensagem de abrir um PR novo
+   e rodar `pr` sem a flag para adotá-lo; no Android, `--replace-closed --reason
+   "<motivo>"` só aceita PR fechado sem merge registrado e invalida evidências (ver
+   `entrega.md`). A base do PR e do merge é `project.main_branch`. A saída traz `commits` e `files`: confira que
    representam a entrega completa antes de seguir.
 4. **Android — candidato, revisão final, gate de desenho e `test-gate`:** siga `§4` e
    `references/entrega.md`. `pr` registra o candidato (identidade host/repo/branch/PR/head/

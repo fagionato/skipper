@@ -361,9 +361,57 @@ def load_state(run_dir: Path) -> dict:
         return json.load(fh)
 
 
+def hydrate_agent_transcripts(state: dict, run_dir: Path | None = None) -> None:
+    """Copia `verification.transcript` do `result.json` do runner para `queue[i].agents`.
+
+    Best-effort: entradas sem `result_file` legível ou sem transcript no resultado ficam
+    como estão. Assim o registro do agente via `push`/`set` não depende de o orquestrador
+    transcrever o caminho da transcrição para as métricas.
+    """
+    for unit in state.get("queue") or []:
+        if not isinstance(unit, dict):
+            continue
+        agents = unit.get("agents")
+        if not isinstance(agents, list):
+            continue
+        for agent in agents:
+            if not isinstance(agent, dict):
+                continue
+            verification = agent.get("verification")
+            if isinstance(verification, dict) and str(
+                verification.get("transcript") or ""
+            ).strip():
+                continue
+            result_file = agent.get("result_file")
+            if not isinstance(result_file, str) or not result_file.strip():
+                continue
+            path = Path(result_file).expanduser()
+            if not path.is_absolute() and run_dir is not None:
+                path = Path(run_dir) / path
+            try:
+                result = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(result, dict):
+                continue
+            runner_verification = result.get("verification")
+            transcript = (
+                runner_verification.get("transcript")
+                if isinstance(runner_verification, dict)
+                else None
+            )
+            if not isinstance(transcript, str) or not transcript.strip():
+                continue
+            if not isinstance(verification, dict):
+                verification = {}
+                agent["verification"] = verification
+            verification["transcript"] = transcript.strip()
+
+
 def save_state(run_dir: Path, state: dict):
     validate_step_closure(state)
     sk_delivery.validate_projection(state)
+    hydrate_agent_transcripts(state, run_dir)
     state["updated_at"] = now_local()
     fd, tmp_name = tempfile.mkstemp(prefix=".state.", dir=run_dir, text=True)
     try:
@@ -956,9 +1004,10 @@ def cmd_init(args) -> int:
             die(str(exc))
     canonical_name = Path(args.canonical).expanduser().resolve().name
     try:
-        project = configured_project(args.canonical)
+        loaded_config = sk_config.try_load(args.canonical)
     except sk_config.ConfigError as exc:
         die(str(exc))
+    project = dict(loaded_config["project"]) if loaded_config is not None else None
     if project is None:
         project = {
             "id": slugify(canonical_name),
@@ -1030,9 +1079,22 @@ def cmd_init(args) -> int:
                 "ordering": copy.deepcopy(resolved_data["ordering"]),
             }
 
+    configured_root = ""
+    if loaded_config is not None:
+        configured_root = str(
+            ((loaded_config.get("paths") or {}).get("worktree_root")) or ""
+        ).strip()
     if args.worktrees_base:
         worktrees_base = Path(args.worktrees_base).expanduser() / run_id
         base_origin = "informada"
+    elif configured_root and configured_root != sk_config.DEFAULT_WORKTREE_ROOT:
+        try:
+            worktrees_base = sk_config.worktrees_base(
+                loaded_config, args.canonical, run_id
+            )
+        except sk_config.ConfigError as exc:
+            die(str(exc))
+        base_origin = "adaptador"
     else:
         worktrees_base = default_worktrees_base(args.canonical, run_id)
         base_origin = "padrão"

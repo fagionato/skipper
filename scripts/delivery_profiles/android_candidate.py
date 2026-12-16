@@ -254,15 +254,17 @@ def android_pr(ctx, number=None, expected_branch=True):
         raise sk_unit_core.Fail("pr_repository_mismatch", "head do PR pertence a outro repositório")
     if info.get("number") != number or not info.get("node_id"):
         raise sk_unit_core.Fail("pr_identity", "identidade estável do PR ausente/divergente")
-    if base.get("ref") != "main":
-        raise sk_unit_core.Fail("pr_base_mismatch", "a base do PR deve ser main")
+    if base.get("ref") != ctx.main_branch:
+        raise sk_unit_core.Fail(
+            "pr_base_mismatch", f"a base do PR deve ser {ctx.main_branch}"
+        )
     if expected_branch and head.get("ref") != ctx.branch:
         raise sk_unit_core.Fail(
             "pr_branch_mismatch", "a branch head do PR difere da branch registrada"
         )
     identity = {"host": host, "repo": name, "repo_id": repository["id"], "head_repo_id": head_repo["node_id"],
                 "pr": number, "pr_id": info["node_id"], "branch": head["ref"],
-                "head_sha": head.get("sha"), "base_ref": "main", "base_sha": base.get("sha")}
+                "head_sha": head.get("sha"), "base_ref": ctx.main_branch, "base_sha": base.get("sha")}
     if not all(identity.values()):
         raise sk_unit_core.Fail("pr_identity", "PR sem SHA de head/base ou identidade completa")
     return info, identity
@@ -270,7 +272,7 @@ def android_pr(ctx, number=None, expected_branch=True):
 
 def _pr_identity_android(ctx, wt, args):
     repository = sk_unit.text(sk_unit.git(wt, "remote", "get-url", "origin"))
-    prs = sk_unit.open_prs(wt, ctx.branch, repository)
+    prs = sk_unit.open_prs(wt, ctx.branch, repository, base=ctx.main_branch)
     if len(prs) > 1:
         raise sk_unit_core.Fail(
             "ambiguous_pr",
@@ -323,8 +325,8 @@ def _observe_delivery(ctx):
                 "worktree suja; evidências do candidato não podem ser usadas",
                 files=dirty,
             )
-        if sk_unit.git(ctx.wt, "fetch", "origin", "main").returncode != 0:
-            raise sk_unit_core.Usage("git fetch origin main falhou")
+        if sk_unit.git(ctx.wt, "fetch", "origin", ctx.main_branch).returncode != 0:
+            raise sk_unit_core.Usage(f"git fetch origin {ctx.main_branch} falhou")
         local = sk_unit.rev(ctx.wt, "HEAD")
         remote = sk_unit.remote_head(ctx.wt, ctx.branch)
         if not remote:
@@ -343,11 +345,11 @@ def _observe_delivery(ctx):
             raise sk_unit_core.Fail(
                 "pr_head_mismatch", "SHA do PR difere do HEAD local/remoto"
             )
-        main = sk_unit.rev(ctx.wt, "origin/main")
+        main = sk_unit.rev(ctx.wt, ctx.origin_main)
         if identity["base_sha"] != main or not sk_unit.is_ancestor(ctx.wt, main, local):
             raise sk_unit_core.Fail(
                 "main_not_synced",
-                "main avançou; rode sync-main, valide, publique e revise o novo candidato",
+                f"{ctx.main_branch} avançou; rode sync-main, valide, publique e revise o novo candidato",
             )
     except sk_unit_core.Fail as exc:
         sk_unit.invalidate_delivery(
@@ -380,7 +382,7 @@ def android_merge_receipt(ctx):
     if not commit:
         raise sk_unit_core.Fail("merge_receipt", "PR mesclado sem SHA do merge")
     sk_unit.must(
-        sk_unit.git(ctx.canonical, "fetch", "origin", "main"),
+        sk_unit.git(ctx.canonical, "fetch", "origin", ctx.main_branch),
         "fetch do recibo de merge",
     )
     parents = sk_unit.text(
@@ -390,7 +392,7 @@ def android_merge_receipt(ctx):
         raise sk_unit_core.Fail(
             "merge_receipt", "merge não tem exatamente o head aprovado como segundo pai"
         )
-    if not sk_unit.is_ancestor(ctx.canonical, commit, "origin/main") or not sk_unit.is_ancestor(
+    if not sk_unit.is_ancestor(ctx.canonical, commit, ctx.origin_main) or not sk_unit.is_ancestor(
         ctx.canonical, expected["base_sha"], parents[0]
     ):
         raise sk_unit_core.Fail(
@@ -427,7 +429,7 @@ def observe_integration(ctx):
     if not sk_unit.is_ancestor(
         ctx.canonical, receipt["merge_commit"], integration["merge_commit"]
     ) or not sk_unit.is_ancestor(
-        ctx.canonical, integration["merge_commit"], "origin/main"
+        ctx.canonical, integration["merge_commit"], ctx.origin_main
     ):
         raise sk_unit_core.Fail(
             "integration_receipt",
@@ -464,7 +466,7 @@ def corrective_receipt(ctx, number, target):
             "PR corretivo deve estar mesclado na main exatamente em --sha",
         )
     sk_unit.must(
-        sk_unit.git(ctx.canonical, "fetch", "origin", "main"),
+        sk_unit.git(ctx.canonical, "fetch", "origin", ctx.main_branch),
         "fetch da correção integrada",
     )
     parents = sk_unit.text(
@@ -473,7 +475,7 @@ def corrective_receipt(ctx, number, target):
     if (
         len(parents) != 2
         or parents[1] != identity["head_sha"]
-        or not sk_unit.is_ancestor(ctx.canonical, target, "origin/main")
+        or not sk_unit.is_ancestor(ctx.canonical, target, ctx.origin_main)
     ):
         raise sk_unit_core.Fail(
             "integration_correction",
@@ -1113,17 +1115,18 @@ def merge_android(ctx, confirm_only=False):
 def cleanup_android(ctx) -> bool:
     """Higiene Android: atualiza a main quando possível, mas preserva a worktree e a branch local."""
     can = ctx.canonical
-    if sk_unit.git(can, "fetch", "origin", "main").returncode != 0:
-        ctx.warnings.append("git fetch origin main falhou no canonical")
+    main = ctx.main_branch
+    if sk_unit.git(can, "fetch", "origin", main).returncode != 0:
+        ctx.warnings.append(f"git fetch origin {main} falhou no canonical")
         return True
     cur, dirty = sk_unit.branch_of(can), sk_unit.dirty_files(can)
-    if cur != "main" or dirty:
+    if cur != main or dirty:
         ctx.warnings.append(
-            f"canonical em {cur or 'HEAD solto'}{' e sujo' if dirty else ''}: pull da main pulado; "
+            f"canonical em {cur or 'HEAD solto'}{' e sujo' if dirty else ''}: pull da {main} pulado; "
             "worktree Android preservada"
         )
         return True
-    pull = sk_unit.git(can, "pull", "--ff-only", "origin", "main")
+    pull = sk_unit.git(can, "pull", "--ff-only", "origin", main)
     if pull.returncode != 0:
         ctx.warnings.append(
             f"git pull --ff-only falhou: {sk_unit.tail(pull, 3)}"

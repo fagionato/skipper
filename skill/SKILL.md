@@ -240,9 +240,9 @@ harness disponível, não invente o mecanismo de retomada de um harness.
 
 ## 6. Regras invioláveis (genéricas)
 
-- **Nunca trabalhe na branch principal** (`main` literal do motor hoje; `project.main_branch`
-  do adaptador não move o núcleo — a ligação vem na S6e); nunca faça merge local de branch
-  de unidade na principal — só pelo fluxo de PR/merge do Skipper.
+- **Nunca trabalhe na branch principal** (`project.main_branch`, padrão `main`, usada pelo
+  motor em fetch/sync/PR/merge/pós-merge); nunca faça merge local de branch de unidade na
+  principal — só pelo fluxo de PR/merge do Skipper.
 - **Uma worktree por unidade**, sempre no caminho absoluto registrado; nunca toque em
   branch/worktree/processo de outro escopo ou sessão; nunca use `--force` para limpar o que
   não é seu.

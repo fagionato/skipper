@@ -12,7 +12,7 @@ claro quando o arquivo não existe.
 Chaves desta fase:
   [project] id, name, main_branch="main"
   [paths]   state_root, worktree_root, legacy_state_roots=[]
-  [branches] story, bug, task, spike, docs (padrões de branch)
+  [branches] story, bug, task, spike, docs (padrões de branch; placeholders {id}, {num}, {slug})
   [docs]    agent_rules, spec, spec_read_protocol, canonical=[], quality_reuse_rule,
             stories, bugs, architecture="", development="", quality="", run_context=""
   [guardrails] source, reviewer_checks=[]
@@ -36,7 +36,7 @@ Chaves desta fase:
   [gate]    pr_checks=[]
   [locks]   merge="skipper-merge.lock", merge_legacy=[], resources={}
   [sandbox] extra_ro=[], extra_rw=[], env=[]
-  [queue]   parser="", ref="origin/main", options={}, on_done="",
+  [queue]   parser="", ref="origin/<main_branch>" (default origin/main), options={}, on_done="",
             on_done_sections={tipo = ["Seção", ...]}, on_done_edit={command = "..."}
   [delivery] by_platform={}, merge="gh"|"label", merge_label="verde",
              ci="watch"|"reconcile", ci_timeout_min=60, auto_merge=true,
@@ -282,6 +282,51 @@ def _expand_path(raw, home: Path | None = None, base_dir: Path | None = None) ->
     if not path.is_absolute() and base_dir is not None:
         path = (Path(base_dir) / path).resolve()
     return str(path)
+
+
+def main_branch(config=None) -> str:
+    """Branch base configurada em `project.main_branch` (default `main`)."""
+    project = (config or {}).get("project") if isinstance(config, dict) else None
+    value = project.get("main_branch") if isinstance(project, dict) else None
+    text = str(value or "").strip()
+    return text or "main"
+
+
+def is_main_branch(branch, config=None) -> bool:
+    """Branch de base reservada: `main`, `master` ou o `project.main_branch` configurado."""
+    name = str(branch or "").strip()
+    return name in {"main", "master", main_branch(config)}
+
+
+def worktrees_base(config, canonical, run_id: str) -> Path:
+    """`paths.worktree_root` expandido (relativo ao canônico ou absoluto) com os padrões.
+
+    Placeholders: `{repo_parent}`, `{repo}` e `{run_id}`. Sem config ou com o valor padrão,
+    devolve a fórmula `{repo_parent}/{repo}-worktrees/{run_id}`.
+    """
+    raw = DEFAULT_WORKTREE_ROOT
+    paths = (config or {}).get("paths") if isinstance(config, dict) else None
+    if isinstance(paths, dict) and paths.get("worktree_root") not in (None, ""):
+        if not isinstance(paths.get("worktree_root"), str):
+            raise ConfigError("paths.worktree_root deve ser texto")
+        raw = paths["worktree_root"].strip() or DEFAULT_WORKTREE_ROOT
+    canonical_path = Path(canonical).expanduser().resolve()
+    mapping = {
+        "repo_parent": str(canonical_path.parent),
+        "repo": canonical_path.name,
+        "run_id": run_id,
+    }
+    try:
+        rendered = raw.format(**mapping)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ConfigError(
+            f"paths.worktree_root tem placeholder inválido ({exc}); use {{repo_parent}}, "
+            f"{{repo}} e {{run_id}}"
+        ) from exc
+    if not rendered.strip():
+        raise ConfigError("paths.worktree_root não pode ser vazio")
+    expanded = _expand_path(rendered, base_dir=canonical_path)
+    return Path(expanded)
 
 
 def find_config(repo=None, config=None) -> Path:
@@ -627,7 +672,7 @@ def _notify_section(value, project_name: str, path: Path) -> dict:
     }
 
 
-def _normalize_sections(raw: dict, path: Path, project_name: str = "") -> dict:
+def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_branch_name: str = "main") -> dict:
     branches_raw = _table(raw, "branches", path)
     _reject_unknown(branches_raw, set(DEFAULT_BRANCHES), "branches", path)
     branches = {
@@ -1103,9 +1148,10 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "") -> dict:
             ) from exc
         on_done_edit = {"command": command}
     parser_value = _optional_string(queue_raw.get("parser"), "queue.parser", path)
-    ref_value = queue_raw.get("ref", "origin/main")
+    ref_default = f"origin/{main_branch_name}"
+    ref_value = queue_raw.get("ref", ref_default)
     if ref_value is None:
-        ref_value = "origin/main"
+        ref_value = ref_default
     if not isinstance(ref_value, str):
         raise ConfigError(f"queue.ref deve ser texto em {path}")
     options_raw = queue_raw.get("options", {})
@@ -1203,7 +1249,7 @@ def load_config(repo=None, home=None, config=None) -> dict:
     result = dict(raw)
     result["project"] = project
     result["paths"] = paths
-    result.update(_normalize_sections(raw, path, project_name))
+    result.update(_normalize_sections(raw, path, project_name, main_branch))
     return result
 
 

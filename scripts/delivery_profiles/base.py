@@ -108,7 +108,10 @@ class DeliveryProfile:
     def pr_extra_checks(self, ctx, wt, head) -> dict:
         result, _ = capture_result(ctx, sk_unit.check_pr_checks, ctx, wt)
         if sk_done.is_before_pr(ctx.config):
-            base_ref = (ctx.config.get("queue") or {}).get("ref") or "origin/main"
+            base_ref = (
+                ((ctx.config.get("queue") or {}).get("ref") or "").strip()
+                or ctx.origin_main
+            )
             try:
                 outcome = sk_done.check_unit(
                     ctx.unit_id,
@@ -125,7 +128,7 @@ class DeliveryProfile:
 
     def pr_identity(self, ctx, wt, args) -> dict:
         repository = None
-        prs = sk_unit.open_prs(wt, ctx.branch, repository)
+        prs = sk_unit.open_prs(wt, ctx.branch, repository, base=ctx.main_branch)
         return make_result(data={"repository": repository, "registered": None, "prs": prs})
 
     def pr_event(self, ctx, pr, event, repository=None, registered=None) -> dict:

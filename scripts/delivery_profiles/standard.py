@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import sk_done
+import sk_config
 import sk_state
 import sk_tests
 import sk_unit
@@ -199,10 +200,14 @@ class StandardProfile(DeliveryProfile):
         if args.replace_closed:
             raise sk_unit_core.Fail(
                 "pr_replacement",
-                "substituição exige PR registrado e --reason",
+                "o perfil standard não substitui PR fechado automaticamente: abra um PR "
+                f"novo para a branch (ex.: gh pr create --base {ctx.main_branch} --head "
+                f"{ctx.branch}) e rode `sk_unit.py pr` sem --replace-closed para adotá-lo; "
+                "para substituição automática com arquivamento/invalidação use o perfil "
+                "android_candidate",
             )
         repository = None
-        prs = sk_unit.open_prs(wt, ctx.branch, repository)
+        prs = sk_unit.open_prs(wt, ctx.branch, repository, base=ctx.main_branch)
         return make_result(
             data={"repository": repository, "registered": None, "prs": prs}
         )
@@ -246,8 +251,8 @@ class StandardProfile(DeliveryProfile):
         if not head:
             raise sk_unit_core.Fail("head", "não foi possível ler HEAD da worktree")
         queue_ref = str(
-            (ctx.config.get("queue") or {}).get("ref") or "origin/main"
-        ).strip() or "origin/main"
+            (ctx.config.get("queue") or {}).get("ref") or ctx.origin_main
+        ).strip() or ctx.origin_main
         merge_base = sk_unit.git(ctx.wt, "merge-base", queue_ref, head)
         if merge_base.returncode != 0:
             raise sk_unit_core.Usage(
@@ -366,17 +371,19 @@ class StandardProfile(DeliveryProfile):
             if dirty:
                 raise sk_unit_core.Fail("dirty", "worktree suja", files=dirty)
             ctx.done.append("clean")
-            if sk_unit.git(wt, "fetch", "origin", "main").returncode != 0:
-                raise sk_unit_core.Usage("git fetch origin main falhou")
+            if sk_unit.git(wt, "fetch", "origin", ctx.main_branch).returncode != 0:
+                raise sk_unit_core.Usage(
+                    f"git fetch origin {ctx.main_branch} falhou"
+                )
             head_wt = sk_unit.need_published(ctx, wt)
-            if not sk_unit.is_ancestor(wt, "origin/main", "HEAD"):
+            if not sk_unit.is_ancestor(wt, ctx.origin_main, "HEAD"):
                 raise sk_unit_core.Fail(
                     "main_not_synced",
-                    "origin/main não é ancestral de HEAD; rode sync-main e publish",
+                    f"{ctx.origin_main} não é ancestral de HEAD; rode sync-main e publish",
                 )
             ctx.done.append("main_sincronizada")
             dirty_can = sk_unit.dirty_files(can)
-            if cur != "main" or dirty_can:
+            if cur != ctx.main_branch or dirty_can:
                 other = next(
                     (
                         u
@@ -593,10 +600,11 @@ class StandardProfile(DeliveryProfile):
                 f"PR #{number} aponta para {info.get('headRefName')!r}, não {ctx.branch!r}",
                 pr=number,
             )
-        if info.get("baseRefName") != "main":
+        if info.get("baseRefName") != ctx.main_branch:
             raise sk_unit_core.Fail(
                 "pr_base_mismatch",
-                f"PR #{number} tem base {info.get('baseRefName')!r}, esperado 'main'",
+                f"PR #{number} tem base {info.get('baseRefName')!r}, "
+                f"esperado {ctx.main_branch!r}",
                 pr=number,
             )
         if info.get("mergeable") == "CONFLICTING":
@@ -720,10 +728,11 @@ class StandardProfile(DeliveryProfile):
                 f"PR #{number} aponta para {info.get('headRefName')!r}, não {ctx.branch!r}",
                 pr=number,
             )
-        if info.get("baseRefName") != "main":
+        if info.get("baseRefName") != ctx.main_branch:
             raise sk_unit_core.Fail(
                 "pr_base_mismatch",
-                f"PR #{number} tem base {info.get('baseRefName')!r}, esperado 'main'",
+                f"PR #{number} tem base {info.get('baseRefName')!r}, "
+                f"esperado {ctx.main_branch!r}",
                 pr=number,
             )
         actual = info.get("headRefOid")
@@ -819,25 +828,26 @@ def cleanup(ctx, switch_canonical=False) -> bool:
     """Higiene pós-merge do fluxo padrão. Devolve cleanup_pending."""
     can, branch = ctx.canonical, ctx.branch
     pending = False
-    if sk_unit.git(can, "fetch", "origin", "main").returncode != 0:
-        ctx.warnings.append("git fetch origin main falhou no canonical")
+    main = ctx.main_branch
+    if sk_unit.git(can, "fetch", "origin", main).returncode != 0:
+        ctx.warnings.append(f"git fetch origin {main} falhou no canonical")
         return True
     if switch_canonical and sk_unit.branch_of(can) == branch:
         dirty = sk_unit.dirty_files(can)
         if dirty:
             ctx.warnings.append(
-                "canonical sujo na branch da unidade: não voltei para a main"
+                f"canonical sujo na branch da unidade: não voltei para a {main}"
             )
             return True
-        sw = sk_unit.git(can, "switch", "main")
+        sw = sk_unit.git(can, "switch", main)
         if sw.returncode != 0:
-            ctx.warnings.append(f"git switch main falhou: {sk_unit.tail(sw, 3)}")
+            ctx.warnings.append(f"git switch {main} falhou: {sk_unit.tail(sw, 3)}")
             return True
         ctx.done.append("canonical_na_main")
     cur, dirty = sk_unit.branch_of(can), sk_unit.dirty_files(can)
-    can_pull = cur == "main" and not dirty
+    can_pull = cur == main and not dirty
     if can_pull:
-        pull = sk_unit.git(can, "pull", "--ff-only", "origin", "main")
+        pull = sk_unit.git(can, "pull", "--ff-only", "origin", main)
         if pull.returncode != 0:
             ctx.warnings.append(
                 f"git pull --ff-only falhou: {sk_unit.tail(pull, 3)}"
@@ -872,9 +882,9 @@ def cleanup(ctx, switch_canonical=False) -> bool:
         ctx.done.append("worktree_removida")
     local = sk_unit.rev(can, f"refs/heads/{branch}")
     if local:
-        if not sk_unit.is_ancestor(can, local, "origin/main"):
+        if not sk_unit.is_ancestor(can, local, ctx.origin_main):
             ctx.warnings.append(
-                f"HEAD de {branch} não é ancestral de origin/main: branch local mantida"
+                f"HEAD de {branch} não é ancestral de {ctx.origin_main}: branch local mantida"
             )
             return True
         if any(

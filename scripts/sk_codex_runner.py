@@ -36,8 +36,10 @@ from pathlib import Path
 
 import sk_claude_profile
 import sk_codex_profile
+import sk_config
 import sk_handoff
 import sk_opencode_runner as oc
+import sk_profiles
 import sk_preamble
 from sk_opencode_runner import Usage, git, now, terminate
 
@@ -73,16 +75,25 @@ def nfc(value):
 # ---------------------------------------------------------------- perfil
 
 
-def arbiter_expected(run):
-    # sk_claude_profile.expected_for só lê perfis Claude; o árbitro externo vale também no OpenCode.
+def expected_for_run(run, role):
+    """Papel do perfil gravado no estado, aceitando qualquer harness (claude/codex/opencode/dsh/muse)."""
     try:
         state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise Usage(f"perfil do run ilegível: {exc}")
-    profile = state.get("profile") or {}
-    spec = (profile.get("roles") or {}).get(ARBITER)
-    if profile.get("harness") not in ("opencode", "claude") or not isinstance(spec, dict):
-        raise Usage("o runner Codex atende o árbitro só em run OpenCode ou Claude Code com arbiter no perfil")
+    if state.get("profile") is None:
+        try:
+            return sk_claude_profile.expected_for(role, run)
+        except (KeyError, LookupError, OSError, ValueError) as exc:
+            raise Usage(f"perfil do run ilegível: {exc}")
+    try:
+        return sk_profiles.state_role_spec(state, role)
+    except (KeyError, ValueError) as exc:
+        raise Usage(f"perfil do run ilegível: {exc}")
+
+
+def arbiter_expected(run):
+    spec = expected_for_run(run, ARBITER)
     if spec.get("runner") != RUNNER:
         raise Usage("o árbitro deste run não usa o runner Codex")
     return spec
@@ -93,15 +104,9 @@ def resolve_profile(args):
     if bool(args.run) == bool(args.model):
         raise Usage("informe --run (perfil confirmado do run) ou --model (explícito), não os dois")
     if args.run:
-        if role == ARBITER:
-            expected = arbiter_expected(args.run)
-        else:
-            try:
-                expected = sk_claude_profile.expected_for(role, args.run)
-            except (KeyError, LookupError, OSError, ValueError) as exc:
-                raise Usage(f"perfil do run ilegível: {exc}")
-            if expected.get("runner") != RUNNER:
-                raise Usage(f"o papel {role} deste run não usa o runner Codex")
+        expected = expected_for_run(args.run, role)
+        if expected.get("runner") != RUNNER:
+            raise Usage(f"o papel {role} deste run não usa o runner Codex")
         model, effort = expected.get("model") or "", expected.get("effort") or ""
     else:
         model, effort = args.model, args.effort or ""
@@ -162,7 +167,7 @@ class Context:
         protected = [f"(literal {oc.sbpl(codex_home / name)})" for name in PROTECTED_FILES]
         protected += [f"(subpath {oc.sbpl(codex_home / name)})" for name in PROTECTED_DIRS]
         profile += "(deny file-write* " + " ".join(protected) + ")\n"
-        self.scratch = Path(tempfile.mkdtemp(prefix="ac-codex-"))
+        self.scratch = Path(tempfile.mkdtemp(prefix="skipper-codex-"))
         self.profile = self.scratch / "profile.sb"
         self.profile.write_text(profile, encoding="utf-8")
         self.profile.chmod(0o600)
@@ -517,7 +522,9 @@ def cmd_run(args):
         raise Usage("informe --run ou --out-dir para guardar a evidência")
     model, effort = resolve_profile(args)
     branch = git(args.worktree, "branch", "--show-current")
-    if (args.unit or implementer) and branch in ("", "main", "master"):
+    if (args.unit or implementer) and (
+        not branch or sk_config.is_main_branch(branch, config)
+    ):
         raise Usage(f"worktree em {branch or 'HEAD destacado'}: o papel só trabalha em branch de escopo")
     # O implementador pode retomar trabalho incompleto; a revisão é do que foi commitado.
     if not implementer and worktree_snapshot(args.worktree)[1]:

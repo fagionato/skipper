@@ -411,6 +411,19 @@ class MuseRunner(unittest.TestCase):
         self.assertIn("--review-round", result["error"])
         self.assertEqual(self.exec_argvs(), [])
 
+    def test_verify_uses_skipper_temp_prefix(self):
+        import tempfile as _tempfile
+        with mock.patch.object(
+            runner.tempfile, "mkstemp", wraps=_tempfile.mkstemp
+        ) as mkstemp:
+            runner.verify_session(
+                "01a2607f-f8f7-7af1-a74a-4f77099e101e",
+                runner.MODEL,
+                runner.EFFORT,
+                self.repo,
+            )
+        self.assertEqual(mkstemp.call_args.kwargs.get("prefix"), "skipper-muse-export-")
+
     def test_verify_rechecks_export_model(self):
         _, result = self.run_implementer()
         session = result["session"]

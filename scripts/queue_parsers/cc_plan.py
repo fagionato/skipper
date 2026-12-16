@@ -726,9 +726,14 @@ def _review_blocked(item):
 
 def next_unit(state, repo, ref, assessment=None, options=None):
     """Somente leitura: nenhuma decisão humana/prova é inferida de um status."""
-    if ref not in {"origin/main", "main"}:
+    project = state.get("project") if isinstance(state, dict) else None
+    main_branch = "main"
+    if isinstance(project, dict) and isinstance(project.get("main_branch"), str):
+        main_branch = project["main_branch"].strip() or "main"
+    if ref not in {f"origin/{main_branch}", main_branch}:
         raise ValueError(
-            "elegibilidade exige origin/main ou main local; não use a feature"
+            f"elegibilidade exige origin/{main_branch} ou {main_branch} local; "
+            "não use a feature"
         )
     source = catalog(repo, ref, options)
     state_repo = state.get("repo") or {}

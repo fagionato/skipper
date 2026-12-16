@@ -27,6 +27,7 @@ from pathlib import Path
 
 import sk_config
 import sk_delivery
+import sk_profiles
 import sk_review
 import sk_claude_profile
 import sk_codex_profile
@@ -150,15 +151,15 @@ def policy_for(config=None):
     return tuple(rules)
 
 
-def review_policy_for(policy):
+def review_policy_for(policy, main_branch="main"):
     return tuple(
         (action, resource, "deny" if action in ("edit",) or
          (action == "shell" and expected == "allow") else expected)
         for action, resource, expected in policy
     ) + (
-        ("shell", "git diff origin/main...HEAD", "allow"),
+        ("shell", f"git diff origin/{main_branch}...HEAD", "allow"),
         ("shell", "git status --short", "allow"),
-        ("shell", "git log --oneline origin/main..HEAD", "allow"),
+        ("shell", f"git log --oneline origin/{main_branch}..HEAD", "allow"),
         ("shell", "git show HEAD:App/Core/Example.swift", "allow"),
         ("shell", "git rev-parse HEAD", "allow"),
         ("shell", "python3 -c 'print(1)'", "deny"),
@@ -302,6 +303,12 @@ def agent_for(role, config=None):
     return f"{prefix}-implementador"
 
 
+def session_title(config, role, unit=None):
+    """Título da sessão OpenCode com o prefixo efetivo do agente (`agent_for`)."""
+    prefix = agent_for(role, config).split("-", 1)[0]
+    return "-".join(part for part in (prefix, role, unit) if part)
+
+
 def _is_read_only_agent(agent):
     name = str(agent or "")
     return name in READ_ONLY_AGENTS or name.endswith("-revisor") or name.endswith("-arbitro")
@@ -329,7 +336,10 @@ def agent_file_path(worktree, agent, config=None):
 
 def policy_failures(rules, agent=AGENT, config=None):
     policy = policy_for(config)
-    expected_rules = review_policy_for(policy) if _is_read_only_agent(agent) else policy
+    expected_rules = (
+        review_policy_for(policy, sk_config.main_branch(config))
+        if _is_read_only_agent(agent) else policy
+    )
     return [
         f"{action} {resource}: esperado {expected}, obtido {decide(rules, action, resource)}"
         for action, resource, expected in expected_rules
@@ -348,7 +358,8 @@ def agent_file_check(worktree, agent=None, config=None, role=None):
         global_path = global_agent_dir() / f"{agent}.md"
         raise Usage(
             f"definição do agente {agent}.md ausente em {local} e em {global_path}: "
-            "integre origin/main (a definição do agente vem de lá) ou instale os agentes globais do Skipper"
+            f"integre origin/{sk_config.main_branch(config)} (a definição do agente vem de lá) "
+            "ou instale os agentes globais do Skipper"
         )
     rules = parse_agent_rules(path.read_text(encoding="utf-8"))
     return policy_failures(rules, agent, config=config)
@@ -751,7 +762,7 @@ class Context:
                 self.worktree, common, rw, ro, read_only=role in READ_ONLY_ROLES,
                 state_root=self.state_root, config=self.config,
             )
-            self.scratch = Path(tempfile.mkdtemp(prefix="ac-opencode-"))
+            self.scratch = Path(tempfile.mkdtemp(prefix="skipper-opencode-"))
             self.profile = self.scratch / "profile.sb"
             self.profile.write_text(profile, encoding="utf-8")
             self.profile.chmod(0o600)
@@ -820,20 +831,24 @@ def resolve_profile(args):
     if args.run:
         try:
             state = json.loads((Path(args.run) / "state.json").read_text(encoding="utf-8"))
-            harness = (state.get("orchestrator") or {}).get("harness")
-            profile_harness = (state.get("profile") or {}).get("harness")
-            if harness and profile_harness and harness != profile_harness:
-                raise LookupError("harness do estado diverge do perfil")
-            verifier = sk_codex_profile if profile_harness == "codex" else sk_claude_profile
+            profile = state.get("profile")
             role = getattr(args, "role", "implementer")
-            if profile_harness == "codex" and getattr(args, "unit", None):
-                roles = (state.get("profile") or {}).get("roles") or {}
-                if "orchestrator_risk" in roles:
-                    selection = verifier.selected_roles(args.run, args.unit)
-                    key = "review_role" if role in REVIEW_ROLES else "implementation_role"
-                    if role != selection[key]:
-                        raise LookupError(f"{args.unit}: papel esperado é {selection[key]}, recebido {role}")
-            expected = verifier.expected_for(role, args.run)
+            if profile is None:
+                expected = sk_claude_profile.expected_for(role, args.run)
+            else:
+                roles = profile.get("roles") or {}
+                if getattr(args, "unit", None) and "orchestrator_risk" in roles:
+                    selection = sk_codex_profile.selected_roles(args.run, args.unit)
+                    key = (
+                        "review_role" if role in REVIEW_ROLES
+                        else "arbiter_role" if role == ARBITER
+                        else "implementation_role"
+                    )
+                    if key in selection and role != selection[key]:
+                        raise LookupError(
+                            f"{args.unit}: papel esperado é {selection[key]}, recebido {role}"
+                        )
+                expected = sk_profiles.state_role_spec(state, role)
         except (KeyError, LookupError, OSError, ValueError) as exc:
             raise Usage(f"perfil do run ilegível: {exc}")
         if expected.get("runner") != "opencode":
@@ -1285,7 +1300,7 @@ def out_dir_for(args):
     return (
         Path(args.out_dir)
         if args.out_dir
-        else Path(tempfile.mkdtemp(prefix="ac-opencode-out-"))
+        else Path(tempfile.mkdtemp(prefix="skipper-opencode-out-"))
     )
 
 
@@ -1373,7 +1388,7 @@ def cmd_run(args):
     if failures:
         raise Usage("política do agente fora do esperado: " + "; ".join(failures))
     branch = git(args.worktree, "branch", "--show-current")
-    if branch in ("", "main", "master"):
+    if not branch or sk_config.is_main_branch(branch, config):
         raise Usage(
             f"worktree em {branch or 'HEAD destacado'}: o implementador só trabalha em branch de escopo"
         )
@@ -1399,6 +1414,7 @@ def cmd_run(args):
                 else "run_stopped",
                 "quota": quota,
             }
+    title = session_title(config, args.role, args.unit)
     ctx = make_context(args)
     try:
         if review and not args.final_review and args.run:
@@ -1422,7 +1438,7 @@ def cmd_run(args):
                     "--format",
                     "json",
                     "--title",
-                    f"skipper-{args.role}-{args.unit}",
+                    title,
                     *(["--session", args.session] if args.session else []),
                     f"<prompt de {len(prompt)} caracteres>",
                 ),
@@ -1437,7 +1453,7 @@ def cmd_run(args):
             model,
             variant,
             prompt,
-            f"skipper-{args.role}-{args.unit}",
+            title,
             out_dir_for(args),
             f"{args.role}-{args.unit}" + (f"-r{args.review_round}" if review
                                            else f"-{args.call}" if arbiter else ""),
@@ -1514,7 +1530,7 @@ def cmd_probe(args):
                 model,
                 variant,
                 PROBE_PROMPT,
-                "skipper-probe",
+                session_title(ctx.config, "probe"),
                 out_dir,
                 "probe",
                 require_delivery=False,

@@ -24,6 +24,7 @@ import unicodedata
 import uuid
 from pathlib import Path
 
+import sk_config
 import sk_opencode_runner as oc
 from sk_opencode_runner import Usage, alive, git, now, terminate
 
@@ -161,32 +162,35 @@ def material_bundle(worktree, out_dir, stem):
     """Pacote somente-leitura do git: o CLI roda sem shell, então o árbitro lê o diff daqui."""
     directory = out_dir / f"{stem}.material"
     directory.mkdir(parents=True, exist_ok=True)
+    main = sk_config.main_branch(oc.adapter_config(worktree))
+    origin_main = f"origin/{main}"
     sources = {
-        "diff": (("diff", "origin/main...HEAD"), ("diff", "HEAD")),
-        "log": (("log", "--oneline", "origin/main..HEAD"), ("log", "--oneline", "-20")),
-        "stat": (("diff", "--stat", "origin/main...HEAD"), ("diff", "--stat", "HEAD")),
+        "diff": (("diff", f"{origin_main}...HEAD"), ("diff", "HEAD")),
+        "log": (("log", "--oneline", f"{origin_main}..HEAD"), ("log", "--oneline", "-20")),
+        "stat": (("diff", "--stat", f"{origin_main}...HEAD"), ("diff", "--stat", "HEAD")),
         "status": (("status", "--short"),),
     }
     written = {}
     for name, commands in sources.items():
-        # Worktree sem um `origin/main` utilizável: mostra o HEAD para não entregar material vazio.
+        # Worktree sem um `origin/<main>` utilizável: mostra o HEAD para não entregar material vazio.
         text = next((text for text in (calm(worktree, *command) for command in commands) if text), "")
         if len(text) > MATERIAL_LIMIT:
             text = text[:MATERIAL_LIMIT] + "\n\n[truncado pelo runner no limite de material]\n"
         path = directory / f"{name}.txt"
         path.write_text(text, encoding="utf-8")
         written[name] = path
-    return directory, written
+    return directory, written, main
 
 
-def material_section(written):
+def material_section(written, main_branch="main"):
+    origin_main = f"origin/{main_branch}"
     return (
         "\n\n## Material somente-leitura preparado pelo runner\n\n"
         "Esta chamada roda sem shell (Bash indisponível): use Read/Glob/Grep. O material abaixo foi\n"
         "gerado pelo runner a partir da worktree e pode ser lido nos caminhos absolutos:\n\n"
-        f"- Diff da unidade (`git diff origin/main...HEAD`): `{written['diff']}`\n"
-        f"- Commits (`git log --oneline origin/main..HEAD`): `{written['log']}`\n"
-        f"- Resumo (`git diff --stat origin/main...HEAD`): `{written['stat']}`\n"
+        f"- Diff da unidade (`git diff {origin_main}...HEAD`): `{written['diff']}`\n"
+        f"- Commits (`git log --oneline {origin_main}..HEAD`): `{written['log']}`\n"
+        f"- Resumo (`git diff --stat {origin_main}...HEAD`): `{written['stat']}`\n"
         f"- Status (`git status --short`): `{written['status']}`\n"
     )
 
@@ -308,8 +312,8 @@ def execute(ctx, model, effort, prompt, out_dir, label, run=None, unit=None,
     last_path = out_dir / f"{stem}.last.md"
     result_path = out_dir / f"{stem}.result.json"
     prompt_path = out_dir / f"{stem}.prompt.md"
-    material_dir, written = material_bundle(ctx.worktree, out_dir, stem)
-    full_prompt = prompt.rstrip() + material_section(written)
+    material_dir, written, main_branch = material_bundle(ctx.worktree, out_dir, stem)
+    full_prompt = prompt.rstrip() + material_section(written, main_branch)
     prompt_path.write_text(full_prompt, encoding="utf-8")
     session = str(uuid.uuid4())
     result = {
@@ -446,8 +450,9 @@ def cmd_run(args):
     if not (args.run or args.out_dir or args.dry_run):
         raise Usage("informe --run ou --out-dir para guardar a evidência")
     model, effort = resolve_profile(args)
+    config = oc.adapter_config(args.worktree)
     branch = git(args.worktree, "branch", "--show-current")
-    if args.unit and branch in ("", "main", "master"):
+    if args.unit and (not branch or sk_config.is_main_branch(branch, config)):
         raise Usage(f"worktree em {branch or 'HEAD destacado'}: a revisão é da branch de escopo")
     if worktree_snapshot(args.worktree)[1]:
         raise Usage("worktree com alterações não commitadas: a revisão é do que foi commitado")

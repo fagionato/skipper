@@ -12,11 +12,10 @@ no Claude Code, `implementer`, `reviewer`, `reviewer_risk` e `arbiter` (implemen
 nativo); no Codex, `implementer` e `reviewer_risk` sempre, mais `implementer_risk` e `reviewer`
 somente quando o perfil tem `orchestrator_risk` (perfil por risco; `implementer_fallback` não é
 aceito); no DSH/Muse, qualquer papel que não seja orquestrador (nos defaults do Muse,
-`implementer`, `reviewer`, `reviewer_risk` e `arbiter_risk`). Nota de motor (S6d): `resolve_profile` com `--run`
-usa `sk_codex_profile` quando o perfil é `codex` e `sk_claude_profile.expected_for` nos demais, que
-só aceita `profile.harness == "claude"`; perfis `dsh`/`muse` com `runner: opencode` saem `2`
-apesar de aceitos pelo validador — pare em `waiting_user` (`other`) e reporte, sem contornar com
-`--model`/`--variant` explícitos. O `sk_profiles.py resolve`/`sk_state.py init` recusa o runner
+`implementer`, `reviewer`, `reviewer_risk` e `arbiter_risk`). Com `--run`, `resolve_profile` lê o
+papel do perfil gravado no estado para qualquer harness (Claude Code, Codex, OpenCode, DSH, Muse),
+revalidando o perfil com a política de família e exigindo `runner: opencode` no papel. O
+`sk_profiles.py resolve`/`sk_state.py init` recusa o runner
 em papel/harness/modelo fora dessa lista, citando a chave; modelo da OpenAI nunca vai pelo runner
 OpenCode (use `runner-codex.md`). O perfil confirmado manda no modelo/variante; o runner nunca
 inventa modelo nem troca por fallback.
@@ -96,8 +95,9 @@ python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit 
 O prompt vem do template em `handoff-templates.md` (§1/§3) em arquivo; o runner não injeta
 preâmbulo (a camada de limites é a definição do agente em `.opencode/agents/`). Internamente ele
 chama `opencode run --standalone --agent <agente> --model <provider/model>#<variante> --format
-json --title skipper-<role>-<unit> [--session <ses_…>] <prompt>`, com o agente escolhido pelo papel e
-prefixo do adaptador. Unit ID aceita `US-NNN`/`BUG-NNN` (3+ dígitos); a worktree precisa estar em
+json --title <prefixo>-<role>-<unit> [--session <ses_…>] <prompt>`, com o agente escolhido pelo papel e
+prefixo do adaptador (título segue o prefixo efetivo de `agent_for`: `skipper-` por padrão,
+`ac-` quando `harness.opencode.agent_prefix = "ac"`). Unit ID aceita `US-NNN`/`BUG-NNN` (3+ dígitos); a worktree precisa estar em
 branch de escopo (não `main`/`master`/HEAD destacado).
 
 Em unidade `android`, acrescente ao `run` o bloco de toolchain de `handoff-templates.md` §0.2 /

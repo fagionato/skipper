@@ -573,6 +573,13 @@ class CodexImplementer(CodexRunnerBase):
         self.set_role()
         self.spec(scenario="deliver", text="## Relatório final\nEntreguei.")
 
+    def test_scratch_uses_skipper_prefix(self):
+        ctx = runner.Context(self.repo, write=True)
+        try:
+            self.assertTrue(ctx.scratch.name.startswith("skipper-codex-"))
+        finally:
+            ctx.close()
+
     def test_full_access_runs_inside_the_skill_sandbox_and_delivers(self):
         code, result = self.implement()
         self.assertEqual(code, 0, result)

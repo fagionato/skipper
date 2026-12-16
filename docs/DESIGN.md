@@ -188,12 +188,12 @@ Entra no motor para todos os repos:
 | `cc` C5 | Orçamento persistente de revisão: reserva de rodada, revisor novo obrigatório, relatório com SHA-256 imutável, diagnóstico estruturado para reabrir | `review.py`; limite por repo (Achei 2 + 3ª com o autor; `cc` 3) |
 | `cc` C10 | Notificações disparadas pela transição de estado, com ledger e deduplicação (aviso nunca é resposta humana) | `notify_events.py`; substitui os ganchos manuais do Achei |
 | `cc` C6 | Classificação determinística do diff em `docs` × `code` | alimenta a seleção de testes (§5) e a revisão |
-| `cc` C3/C4 | `depends_on`, `decision_gates`, elegibilidade ligada à `main` atual, `selection_token` | campos do contrato de fila; o motor respeita dependências e gates de qualquer parser |
+| `cc` C3/C4 | `depends_on`, `decision_gates`, elegibilidade ligada à `main` atual, `selection_token` | campos do contrato de fila; o motor respeita dependências e gates de qualquer parser (a CLI de `cc_plan.next_unit` fica para fase futura) |
 | `cc` C12 | Contrato de recuperação do OpenCode v2 (claim com cooldown/stall, erro condicionado ao estado observado) | funde com o `watchdog.sh` do Achei |
 | `cc` C1 | Política "resposta humana válida libera o merge sem novo comando" | `delivery.qa.release_on_valid_answer` |
 | `ef` E1/E2 | Tipos `story/task/bug/epic`, máquina de estados no frontmatter, unidade não pronta vira pergunta no pré-voo | parser `backlog_dir` + campo `runnable` |
 | `ef` E5 | Fechamento de épico por critério de sucesso medido (`MET-###`) | relatório final, quando o parser expõe épico |
-| `ef` E4 | Validadores de docs como gate; comando de "novo doc" para aprendizados | `verify` + `docs.new_doc_cmd` |
+| `ef` E4 | Validadores de docs como gate (o comando de "novo doc" para aprendizados fica para fase futura) | `verify.docs_checks` |
 
 Fica de fora: snapshot/restore de estado em branch para o Claude Code na nuvem (`cc` C9). O Skipper
 é só para desenvolvimento local na máquina do autor (D3); nenhum harness, runner ou estado em nuvem.
@@ -241,15 +241,16 @@ schema = 1
 [project]          # id, name (vai no Telegram), main_branch, lang ("pt-BR")
 [paths]            # state_backend, state_root, worktree_root ("{repo_parent}/{repo}-worktrees/{run_id}"),
                    # legacy_state_roots = [...]
-[branches]         # story/bug/task/spike/docs = "feat/us-{num}-{slug}"…
-[queue]            # parser, ref = "origin/main", on_done, [queue.options] do parser
+[branches]         # story/bug/task/spike/docs; placeholders {id}, {num}, {slug} (e {harness} em docs)
+                   # ex.: = "feat/us-{num}-{slug}"…
+[queue]            # parser, ref = "origin/<main_branch>" (default origin/main), on_done, [queue.options] do parser
 [risk]             # complexo_when = ["marker:[Opus]", "android_foundation", "pre_voo"]
 [docs]             # agent_rules, spec, spec_read_protocol, canonical[], learnings{tipo = doc},
-                   # quality_reuse_rule, new_doc_cmd
+                   # quality_reuse_rule (new_doc_cmd fica para fase futura)
 [guardrails]       # source (doc/seção), reviewer_checks[] — obrigatório
 [verify]           # bootstrap, build, focused ("make test TEST_ONLY={tests}"), full, full_when[],
                    # docs_checks[], map{glob = [alvos]}, long_cmd_timeout_s, locks[]
-[[gate.checks]]    # name, commands, prepare, when_platform / when_paths / when_class, stage
+[gate]             # pr_checks[] ([[gate.checks]] declarativos ficam para fase futura)
 [delivery]         # profile por plataforma, auto_merge, merge (gh|label), ci, review_budget,
                    # [delivery.qa], [delivery.android], [delivery.post_merge]
 [agents]           # override da tabela global (§6.2); vazio na v1
@@ -285,8 +286,8 @@ motor:
 |---|---|---|
 | Implementação e correção | implementador | `verify.build` + `verify.focused` dos testes selecionados |
 | Revisão | revisor | nada, ou focado, pela capacidade do harness (§3.3) |
-| Cada SHA intermediário | orquestrador | `verify.focused` do diff (+ `gate.checks` de `stage = each_sha`) |
-| SHA candidato (uma vez) | orquestrador | `verify.full` / `gate.checks` de candidato, **só** se o diff tocar `full_when` |
+| Cada SHA intermediário | orquestrador | `verify.focused` do diff (`gate.checks` de `stage = each_sha` ficam para fase futura) |
+| SHA candidato (uma vez) | orquestrador | `verify.full`, **só** se o diff tocar `full_when` (`gate.checks` de candidato ficam para fase futura) |
 | Diff classificado `docs` | orquestrador | só `verify.docs_checks`; nenhum teste de código |
 
 Seleção (`tests_select.py`): `verify.map` associa globs a alvos de teste; a sintaxe vem de

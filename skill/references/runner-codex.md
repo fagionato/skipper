@@ -18,11 +18,10 @@ O validador do perfil aceita `runner: codex` em papéis externos cujo modelo nã
 - no próprio harness Codex o runner Codex não é usado (papéis sem runner são nativos).
 
 O modelo vai sem `provider/`: por exemplo `gpt-6.1-sol`, `gpt-6.2-sol`; modelo Claude é recusado
-neste runner. O orquestrador nunca roda por ele. Nota de motor (S6d): o validador aceita DSH/Muse
-em papéis externos, mas `resolve_profile` com `--run` usa `sk_claude_profile.expected_for` (só
-perfil `claude`) nos demais papéis e `arbiter_expected` (só perfil `opencode`/`claude`) no árbitro;
-perfil `dsh`/`muse` sai `2` apesar de aceito no `init`. Se ocorrer, pare em `waiting_user` (`other`)
-com o diagnóstico e reporte, sem contornar com `--model`/`--effort` explícitos. Pré-requisitos: `codex` no `PATH` com login feito
+neste runner. O orquestrador nunca roda por ele. Com `--run`, `resolve_profile` lê o papel do
+perfil gravado no estado para qualquer harness (Claude Code, OpenCode, DSH, Muse), revalidando o
+perfil com a política de família e exigindo `runner: codex` no papel. Pré-requisitos: `codex` no
+`PATH` com login feito
 (`codex login status`), transcrições em `$CODEX_HOME/sessions` (padrão `$HOME/.codex/sessions`) e,
 para papéis de escrita, macOS com `sandbox-exec` (sem ele o implementador Codex não roda). O
 consumo sai do plano Codex/ChatGPT do autor e entra no guard como fonte `codex`.
