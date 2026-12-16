@@ -108,6 +108,16 @@ def reserved_reviews(unit="US-999", rounds=(1, 2, 3)):
     }
 
 
+class UnitIdTests(unittest.TestCase):
+    def test_aceita_ids_de_qualquer_parser(self):
+        for uid in ("US-001", "BUG-042", "CC-SPIKE-003", "CC-US-029"):
+            self.assertTrue(runner.UNIT_ID.fullmatch(uid), uid)
+
+    def test_recusa_ids_malformados_ou_com_caminho(self):
+        for uid in ("", "US", "US-", "us-001", "../US-001", "US-001/x", "US 001"):
+            self.assertFalse(runner.UNIT_ID.fullmatch(uid), uid)
+
+
 class Runner(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ac-runner-test-")
@@ -1394,10 +1404,12 @@ print(json.dumps(result))
         code, result = self.run_unit(unit="US-1000")
         self.assertEqual((code, result["status"]), (0, "completed"))
 
-    def test_unit_accepts_bug_ids_and_rejects_other_shapes(self):
-        code, result = self.run_unit(unit="BUG-170")
-        self.assertEqual((code, result["status"]), (0, "completed"))
-        for bad in ("BUG-1", "FOO-170", "bug-170"):
+    def test_unit_accepts_parser_ids_and_rejects_other_shapes(self):
+        for good in ("BUG-170", "BUG-1", "CC-SPIKE-003"):
+            with self.subTest(unit=good):
+                code, result = self.run_unit(unit=good)
+                self.assertEqual((code, result["status"]), (0, "completed"))
+        for bad in ("bug-170", "BUG", "../US-001"):
             with self.subTest(unit=bad):
                 self.assertEqual(self.run_unit(unit=bad)[0], 2)
 
