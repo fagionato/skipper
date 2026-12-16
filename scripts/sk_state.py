@@ -22,6 +22,12 @@ Uso principal:
   sk_state.py claim  --run D --cron-id ID                       # Claude Code
   sk_state.py arm    --run D --automation-id ID --session UUID  # Codex heartbeat
   sk_state.py claim  --run D --automation-id ID                 # Codex heartbeat
+  sk_state.py review-begin --run D --unit ID [--author-approved TEXTO]
+  sk_state.py review-bind --run D --unit ID --round N --reviewer-id ID
+  sk_state.py review-complete --run D --unit ID --round N --report FILE --result approved|changes
+  sk_state.py review-cancel --run D --unit ID --round N [--reason TEXTO]
+  sk_state.py resume --run D --answer-file FILE [--diagnosis-file JSON]
+  sk_state.py fail   --run D --step S --message M [--unit ID] [--evidence E]
   sk_state.py disarm --run D --reason "pedido explícito de pausa"
 """
 
@@ -153,13 +159,23 @@ def emit_transition(state, old, new):
 
 
 def change_status(state, new):
-    """Troca `state.status` chamando o ponto único de transição."""
+    """Troca `state.status` e devolve o status anterior (sem emitir ainda).
+
+    O chamador persiste com `save_state` e só então chama `emit_transition`, para nunca
+    notificar uma transição que o disco recusou.
+    """
     old = state.get("status")
     if old == new:
         return old
     state["status"] = new
-    emit_transition(state, old, new)
     return old
+
+
+def save_state_with_transition(run_dir: Path, state: dict, old_status):
+    save_state(run_dir, state)
+    new_status = state.get("status")
+    if old_status != new_status:
+        emit_transition(state, old_status, new_status)
 
 
 def die(msg: str, code: int = 2):
@@ -480,6 +496,25 @@ def cmd_steps_plan(args):
     return 0
 
 
+def _step_review_key(unit_id: str, step_id: str) -> str:
+    return f"{unit_id}#{step_id}"
+
+
+def _record_review_limit(run_dir: Path, state: dict, key: str, exc) -> None:
+    error = {
+        "step": "review_limit",
+        "message": exc.detail,
+        "unit": key,
+        "evidence": exc.extra.get("evidence"),
+        "at": now_local(),
+    }
+    old_status = change_status(state, "error")
+    state["error"] = error
+    state["waiting"] = None
+    save_state_with_transition(run_dir, state, old_status)
+    log_line(run_dir, "error", f"review_limit: {exc.detail}")
+
+
 def cmd_step(args):
     run_dir = resolve_run_dir(args)
     with file_lock(run_dir):
@@ -493,7 +528,7 @@ def cmd_step(args):
             print(json.dumps(step, ensure_ascii=False))
             return 0
         if state.get("status") != "running":
-            die("run não está running; preservar waiting_user/pausa")
+            die("run não está running; preservar waiting_user/error/pausa")
         if state.get("current_us") not in {None, args.unit}:
             die("outro bug está em execução")
         if step is None or args.step != step["id"]:
@@ -511,13 +546,86 @@ def cmd_step(args):
         if args.action in {"start", "complete"}:
             if not args.commit or not re.fullmatch(r"[a-fA-F0-9]{40}", args.commit):
                 die("start/complete exige --commit com SHA completo conferido na worktree")
-        if args.action in {"fix", "review"} and step["rounds"]["review"] >= 2:
-            approval = (args.author_approved or "").strip()
-            if not approval:
-                die("duas revisões já realizadas; a 3ª exige --author-approved com a aprovação do autor")
-            if step["rounds"]["review"] >= 3:
-                die("três revisões já realizadas; correção local trivial ou waiting_user")
-            step["author_approval"] = approval
+        stage_key = _step_review_key(args.unit, step["id"])
+        legacy_rounds = int((step.get("rounds") or {}).get("review", 0) or 0)
+        config = None
+        if args.action in {"review", "fix"}:
+            config = _state_config(state)
+        if args.action == "review":
+            reviewer = str(getattr(args, "reviewer_id", "") or "").strip()
+            report = str(getattr(args, "report", "") or "").strip()
+            review_result = str(getattr(args, "review_result", "") or "").strip()
+            if not reviewer:
+                die("step review exige --reviewer-id para vincular um revisor novo à etapa")
+            if not report:
+                die("step review exige --report com o relatório da rodada")
+            if review_result not in ("approved", "changes"):
+                die("step review exige --review-result approved|changes")
+            approval = (
+                getattr(args, "author_approved", None)
+                or step.get("pending_author_approval")
+                or ""
+            ).strip()
+            try:
+                planned = sk_review.begin(
+                    state,
+                    args.unit,
+                    config,
+                    now_local(),
+                    author_approval=approval or None,
+                    key=stage_key,
+                    legacy_rounds=legacy_rounds,
+                    meta={"stage": step["id"]},
+                )
+            except sk_review.ReviewError as exc:
+                if exc.check == "review_limit":
+                    _record_review_limit(run_dir, state, stage_key, exc)
+                    die(exc.detail)
+                die(f"{exc.check}: {exc.detail}")
+            try:
+                sk_review.bind(
+                    state,
+                    args.unit,
+                    planned["round"],
+                    reviewer,
+                    now_local(),
+                    key=stage_key,
+                )
+                sk_review.complete(
+                    state,
+                    args.unit,
+                    planned["round"],
+                    report,
+                    review_result,
+                    now_local(),
+                    key=stage_key,
+                )
+            except sk_review.ReviewError as exc:
+                die(f"{exc.check}: {exc.detail}")
+            if planned.get("extra_author_round") and approval:
+                step["author_approval"] = approval
+            step.pop("pending_author_approval", None)
+        elif args.action == "fix":
+            approval = (getattr(args, "author_approved", None) or "").strip()
+            try:
+                planned = sk_review.precheck(
+                    state,
+                    args.unit,
+                    config,
+                    now_local(),
+                    key=stage_key,
+                    legacy_rounds=legacy_rounds,
+                    author_approval=approval or None,
+                    meta={"stage": step["id"]},
+                )
+            except sk_review.ReviewError as exc:
+                if exc.check == "review_limit":
+                    _record_review_limit(run_dir, state, stage_key, exc)
+                    die(exc.detail)
+                die(f"{exc.check}: {exc.detail}")
+            if planned.get("extra_author_round"):
+                step["author_approval"] = approval
+                step["pending_author_approval"] = approval
         if args.action == "complete":
             if not args.evidence or not args.evidence.strip() or not args.handoff or not args.handoff.strip():
                 die("complete exige --evidence e --handoff duráveis")
@@ -844,6 +952,7 @@ def cmd_init(args) -> int:
         "quota": sk_quota.initial_state(),
     }
     save_state(run_dir, state)
+    emit_transition(state, None, "running")
     (run_dir / "RUN_LOG.md").write_text(
         f"# skipper — {run_id}\n\n"
         f"- Criado em {state['created_at']} · escopo: {scope!r} · kind: {args.kind}\n"
@@ -918,6 +1027,44 @@ def cmd_get(args) -> int:
     return 0
 
 
+def _guard_manual_state_update(before: dict, after: dict):
+    old_status = before.get("status")
+    new_status = after.get("status")
+    if old_status in PENDING_STATUSES and new_status != old_status:
+        raise sk_delivery.DeliveryError(
+            "protected_status",
+            f"status {old_status!r} só sai por `resume --answer-file`; set/push não pode mudar",
+        )
+    if new_status == "error" and old_status != "error":
+        raise sk_delivery.DeliveryError(
+            "protected_status", "status error só é gravado por `fail` ou review-limit"
+        )
+    for key in ("reviews", "resume_history", "error"):
+        if before.get(key) != after.get(key):
+            raise sk_delivery.DeliveryError(
+                "protected_evidence",
+                f"{key}: campo protegido; use `fail`/`resume`/`review-*` em vez de set/push",
+            )
+    old_units = {
+        unit.get("id"): unit
+        for unit in before.get("queue", [])
+        if isinstance(unit, dict)
+    }
+    new_units = {
+        unit.get("id"): unit
+        for unit in after.get("queue", [])
+        if isinstance(unit, dict)
+    }
+    for uid in sorted(set(old_units) | set(new_units), key=str):
+        old_rounds = (old_units.get(uid) or {}).get("rounds")
+        new_rounds = (new_units.get(uid) or {}).get("rounds")
+        if old_rounds != new_rounds:
+            raise sk_delivery.DeliveryError(
+                "protected_evidence",
+                f"queue.{uid}.rounds: campo protegido; use `review-*`/`step`",
+            )
+
+
 def cmd_set(args) -> int:
     run_dir = resolve_run_dir(args)
     value = parse_value(args.value)
@@ -927,12 +1074,12 @@ def cmd_set(args) -> int:
         set_path(state, args.path, value)
         try:
             sk_delivery.guard_manual_update(before, state)
+            _guard_manual_state_update(before, state)
             sk_delivery.validate_projection(state)
         except sk_delivery.DeliveryError as exc:
             die(exc.detail)
-        if state.get("status") != before.get("status"):
-            emit_transition(state, before.get("status"), state.get("status"))
-        save_state(run_dir, state)
+        old_status = before.get("status")
+        save_state_with_transition(run_dir, state, old_status)
     return 0
 
 
@@ -951,12 +1098,12 @@ def cmd_push(args) -> int:
         arr.append(value)
         try:
             sk_delivery.guard_manual_update(before, state)
+            _guard_manual_state_update(before, state)
             sk_delivery.validate_projection(state)
         except sk_delivery.DeliveryError as exc:
             die(exc.detail)
-        if state.get("status") != before.get("status"):
-            emit_transition(state, before.get("status"), state.get("status"))
-        save_state(run_dir, state)
+        old_status = before.get("status")
+        save_state_with_transition(run_dir, state, old_status)
     return 0
 
 
@@ -1202,7 +1349,7 @@ def claim(
                 f"{rec['attempts']} retomadas por {mode} {cron_id} sem heartbeat novo; "
                 "confira a sessão e responda 'continuar'"
             )
-            change_status(state, "error")
+            old_status = change_status(state, "error")
             state["error"] = {
                 "step": "watchdog_timeout",
                 "message": question,
@@ -1216,7 +1363,7 @@ def claim(
                 "at": now_local(),
             }
             state["waiting"] = None
-            save_state(run_dir, state)
+            save_state_with_transition(run_dir, state, old_status)
             gave_up = question
         else:
             rec.update(attempts=rec["attempts"] + 1, last_attempt_epoch=epoch)
@@ -1311,10 +1458,10 @@ def cmd_fail(args) -> int:
             "evidence": evidence,
             "at": now_local(),
         }
-        change_status(state, "error")
+        old_status = change_status(state, "error")
         state["error"] = error
         state["waiting"] = None
-        save_state(run_dir, state)
+        save_state_with_transition(run_dir, state, old_status)
     log_line(
         run_dir,
         "error",
@@ -1359,8 +1506,34 @@ def cmd_resume(args) -> int:
             except (OSError, json.JSONDecodeError) as exc:
                 die(f"--diagnosis-file ilegível ou JSON inválido: {exc}")
             try:
+                target = str(unit_id)
+                base_unit = target
+                review_key = None
+                meta = None
+                legacy = None
+                if "#" in target:
+                    base_unit, stage = target.split("#", 1)
+                    review_key = target
+                    meta = {"stage": stage}
+                    for candidate in state.get("queue", []):
+                        if candidate.get("id") == base_unit:
+                            for planned_step in (
+                                (candidate.get("execution_plan") or {}).get("steps") or []
+                            ):
+                                if planned_step.get("id") == stage:
+                                    legacy = (planned_step.get("rounds") or {}).get(
+                                        "review", 0
+                                    )
+                                    break
+                            break
                 result = sk_review.apply_diagnosis(
-                    state, unit_id, parsed, now_local()
+                    state,
+                    base_unit,
+                    parsed,
+                    now_local(),
+                    key=review_key,
+                    legacy_rounds=legacy,
+                    meta=meta,
                 )
             except sk_review.ReviewError as exc:
                 die(f"{exc.check}: {exc.detail}")
@@ -1385,7 +1558,7 @@ def cmd_resume(args) -> int:
                 review_cycle=review_cycle,
             )
         state.setdefault("resume_history", []).append(entry)
-        change_status(state, "running")
+        old_status = change_status(state, "running")
         state["waiting"] = None
         state["error"] = None
         state["last_heartbeat"] = now
@@ -1395,7 +1568,7 @@ def cmd_resume(args) -> int:
             recovery["attempts"] = 0
             recovery["last_attempt_epoch"] = None
             recovery["heartbeat_seen"] = state["last_heartbeat_epoch"]
-        save_state(run_dir, state)
+        save_state_with_transition(run_dir, state, old_status)
     summary = f"retomada manual de {status}: resposta com {len(answer)} caracteres"
     if fingerprint:
         summary += f"; diagnóstico {fingerprint[:12]} (ciclo {review_cycle})"
@@ -1421,6 +1594,18 @@ def _review_guard_running(state: dict, action: str) -> None:
         die(f"{action} exige run running; status atual: {status}")
 
 
+def _review_reject_android(state: dict, unit_id: str) -> None:
+    base = str(unit_id or "").split("#", 1)[0]
+    for unit in state.get("queue", []):
+        if isinstance(unit, dict) and unit.get("id") == base:
+            if str(unit.get("platform") or "").strip().lower() == "android":
+                die(
+                    f"{base} é unidade android; review-* não se aplica "
+                    "(use review-final/sk_delivery)"
+                )
+            return
+
+
 def cmd_review_begin(args) -> int:
     run_dir = resolve_run_dir(args)
     unit_id = str(args.unit or "").strip()
@@ -1429,6 +1614,7 @@ def cmd_review_begin(args) -> int:
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-begin")
+        _review_reject_android(state, unit_id)
         config = _state_config(state)
         try:
             result = sk_review.begin(
@@ -1440,18 +1626,7 @@ def cmd_review_begin(args) -> int:
             )
         except sk_review.ReviewError as exc:
             if exc.check == "review_limit":
-                error = {
-                    "step": "review_limit",
-                    "message": exc.detail,
-                    "unit": unit_id,
-                    "evidence": exc.extra.get("evidence"),
-                    "at": now_local(),
-                }
-                change_status(state, "error")
-                state["error"] = error
-                state["waiting"] = None
-                save_state(run_dir, state)
-                log_line(run_dir, "error", f"review_limit: {exc.detail}")
+                _record_review_limit(run_dir, state, unit_id, exc)
                 die(exc.detail)
             die(f"{exc.check}: {exc.detail}")
         save_state(run_dir, state)
@@ -1473,6 +1648,7 @@ def cmd_review_bind(args) -> int:
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-bind")
+        _review_reject_android(state, unit_id)
         try:
             result = sk_review.bind(
                 state, unit_id, args.round, args.reviewer_id, now_local()
@@ -1497,6 +1673,7 @@ def cmd_review_complete(args) -> int:
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-complete")
+        _review_reject_android(state, unit_id)
         try:
             result = sk_review.complete(
                 state,
@@ -1514,6 +1691,36 @@ def cmd_review_complete(args) -> int:
         "review",
         f"{unit_id}: rodada {result['round']} concluída como {result['result']} "
         f"(sha256 {result['report_sha256'][:12]})",
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_review_cancel(args) -> int:
+    run_dir = resolve_run_dir(args)
+    unit_id = str(args.unit or "").strip()
+    if not unit_id:
+        die("review-cancel exige --unit")
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        _review_guard_running(state, "review-cancel")
+        _review_reject_android(state, unit_id)
+        try:
+            result = sk_review.cancel(
+                state,
+                unit_id,
+                args.round,
+                now_local(),
+                reason=getattr(args, "reason", None),
+            )
+        except sk_review.ReviewError as exc:
+            die(f"{exc.check}: {exc.detail}")
+        save_state(run_dir, state)
+    log_line(
+        run_dir,
+        "review",
+        f"{unit_id}: rodada {result['round']} cancelada "
+        f"({'consumiu' if result['consumed'] else 'devolveu'} orçamento)",
     )
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -1620,8 +1827,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--commit")
     p_step.add_argument("--evidence")
     p_step.add_argument("--handoff")
+    p_step.add_argument("--reviewer-id",
+                        help="Step review: id novo do revisor daquela etapa")
+    p_step.add_argument("--report",
+                        help="Step review: arquivo de relatório para o SHA-256 da rodada")
+    p_step.add_argument("--review-result", choices=("approved", "changes"),
+                        help="Step review: resultado imutável da rodada")
     p_step.add_argument("--author-approved",
-                        help="Aprovação literal do autor; libera fix/review além do limite padrão de 2 revisões")
+                        help="Aprovação literal do autor; libera a rodada extra quando review_extra_with_author = true")
     p_step.set_defaults(func=cmd_step)
 
     p_fail = sub.add_parser("fail", help="registra erro operacional/gate bloqueando o avanço automático")
@@ -1664,6 +1877,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rdone.add_argument("--report", required=True)
     p_rdone.add_argument("--result", choices=("approved", "changes"), required=True)
     p_rdone.set_defaults(func=cmd_review_complete)
+
+    p_rcancel = sub.add_parser("review-cancel", help="cancela rodada reservada/vinculada")
+    p_rcancel.add_argument("--run", required=True)
+    p_rcancel.add_argument("--unit", required=True)
+    p_rcancel.add_argument("--round", type=int, required=True)
+    p_rcancel.add_argument("--reason")
+    p_rcancel.set_defaults(func=cmd_review_cancel)
     return parser
 
 

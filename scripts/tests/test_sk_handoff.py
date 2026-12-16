@@ -596,6 +596,48 @@ class HandoffRenderTests(unittest.TestCase):
         self.assertNotIn("1. Cada critério aberto", narrow)
         self.assertIn("Não reabra achados rejeitados nem faça nova auditoria geral.", narrow)
         self.assertIn("Audite:\nEsta é a rodada", narrow)
+        self.assertIn("Rodada 2/3 (escopo estreito)", TEMPLATE.read_text(encoding="utf-8"))
+
+    def test_orcamento_de_revisao_no_handoff_depende_de_review_extra_with_author(self):
+        config = load_fixture(STANDARD_CONFIG)
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn(
+            "Orçamento de revisão: até 2 rodada(s); a rodada extra (2+1) "
+            "só com aprovação explícita do autor",
+            reviewer,
+        )
+        narrow = sk_handoff.render_handoff(config, "reviewer_round")
+        self.assertIn(
+            "orçamento 2 + rodada extra só com aprovação explícita do autor",
+            narrow,
+        )
+        pr_body = sk_handoff.render_handoff(config, "pr_body")
+        self.assertIn(
+            "Rodada 3 (se houve, extra do orçamento 2+1 autorizada pelo autor",
+            pr_body,
+        )
+        template = TEMPLATE.read_text(encoding="utf-8")
+        for literal in (
+            "sk_state.py review-begin",
+            "sk_state.py review-bind",
+            "sk_state.py review-complete",
+            "review_extra_with_author",
+            "delivery.review_budget",
+        ):
+            self.assertIn(literal, template)
+
+        config["delivery"]["review_budget"] = 3
+        config["delivery"]["review_extra_with_author"] = False
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn("até 3 rodada(s); sem rodada extra", reviewer)
+        self.assertNotIn("só com aprovação explícita do autor", reviewer)
+        narrow = sk_handoff.render_handoff(config, "reviewer_round")
+        self.assertIn("orçamento 3, sem rodada extra", narrow)
+        pr_body = sk_handoff.render_handoff(config, "pr_body")
+        self.assertIn(
+            "Rodada extra não existe (orçamento 3, sem extra)", pr_body
+        )
+        self.assertNotIn("autorizada pelo autor", pr_body)
 
 
 if __name__ == "__main__":

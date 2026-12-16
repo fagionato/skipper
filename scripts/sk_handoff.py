@@ -218,6 +218,9 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
     return {
         "android_candidate": _has_android_candidate(config),
         "reviewer_round": role == "reviewer_round",
+        "review_extra_with_author": bool(
+            ((config.get("delivery") or {}).get("review_extra_with_author", True))
+        ),
         "run.diagnostic": _is_truthy(vars_map.get("run.diagnostic")),
         "run.final_review_correction": _is_truthy(
             vars_map.get("run.final_review_correction")
@@ -343,7 +346,8 @@ def _resolve(
     verify = config.get("verify") or {}
     commit = config.get("commit") or {}
     caps = ((config.get("prompt") or {}).get("caps")) or {}
-    android = ((config.get("delivery") or {}).get("android")) or {}
+    delivery = config.get("delivery") or {}
+    android = (delivery.get("android")) or {}
     branches = config.get("branches") or {}
 
     # --var tem precedência sobre o restante, inclusive unit.* e config.
@@ -632,6 +636,13 @@ def _resolve(
         )
         return f"`{build}`, `{focused_short}`"
 
+    if base == "delivery.review_budget":
+        value = delivery.get("review_budget")
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            missing.append("delivery.review_budget")
+            return ""
+        return str(value)
+
     if base.startswith("delivery.android."):
         key = base.split(".", 2)[2]
         if key not in android:
@@ -887,6 +898,7 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "verify.long_cmd_timeout_s",
     "verify.long_cmd_timeout_ms",
     "verify.long_cmds",
+    "delivery.review_budget",
     "delivery.android.each_sha",
     "delivery.android.candidate",
     "delivery.android.integration",
@@ -922,6 +934,7 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
 KNOWN_CONDITIONS = {
     "android_candidate",
     "reviewer_round",
+    "review_extra_with_author",
     "run.diagnostic",
     "run.final_review_correction",
     "harness.reviewer_may_run_tests",

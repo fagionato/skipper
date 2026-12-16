@@ -545,6 +545,142 @@ class ErrorStateTests(unittest.TestCase):
                 ],
             )
 
+    def test_set_push_nao_saem_de_waiting_user_error_nem_mexem_em_protegidos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for status in ("waiting_user", "error"):
+                with self.subTest(status=status):
+                    case_tmp = Path(tmp) / status
+                    case_tmp.mkdir()
+                    root, run_dir = self.make_run(
+                        case_tmp,
+                        status=status,
+                        error={
+                            "step": "gate",
+                            "message": "parado",
+                            "unit": "US-001",
+                            "evidence": None,
+                            "at": sk_state.now_local(),
+                        },
+                        waiting={"reason": "duvida", "questions": ["?"]}
+                        if status == "waiting_user"
+                        else None,
+                        reviews={
+                            "US-001": {
+                                "unit": "US-001",
+                                "cycles": [],
+                                "diagnoses": ["fp-1"],
+                            }
+                        },
+                        resume_history=[{"answer": "anterior"}],
+                    )
+                    original = (run_dir / "state.json").read_bytes()
+                    commands = (
+                        ["set", "--run", run_dir, "status", "running"],
+                        ["set", "--run", run_dir, "status", "completed"],
+                        ["set", "--run", run_dir, "reviews", "{}"],
+                        ["set", "--run", run_dir, "resume_history", "[]"],
+                        ["set", "--run", run_dir, "error", "null"],
+                        ["set", "--run", run_dir, "queue.0.rounds.review", "1"],
+                        ["push", "--run", run_dir, "resume_history", "novo"],
+                        [
+                            "push",
+                            "--run",
+                            run_dir,
+                            "reviews.US-001.diagnoses",
+                            "fp-2",
+                        ],
+                    )
+                    for argv in commands:
+                        with self.subTest(argv=argv):
+                            proc = sk_state_script(*argv)
+                            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                            self.assertEqual(
+                                (run_dir / "state.json").read_bytes(), original
+                            )
+            # push também não pode editar queue.*.rounds (mesmo quando é lista).
+            run_dir = Path(tmp) / "runs" / "run-push-rounds"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            sk_state.save_state(
+                run_dir,
+                {
+                    "schema": 1,
+                    "run_id": "run-push-rounds",
+                    "status": "running",
+                    "queue": [
+                        {"id": "US-001", "status": "pending", "rounds": [1]}
+                    ],
+                },
+            )
+            original = (run_dir / "state.json").read_bytes()
+            proc = sk_state_script(
+                "push", "--run", run_dir, "queue.0.rounds", "2"
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual((run_dir / "state.json").read_bytes(), original)
+            # Entrar em error via set também é recusado (só fail/review_limit).
+            _, run_dir = self.make_run(tmp)
+            original = (run_dir / "state.json").read_bytes()
+            proc = sk_state_script("set", "--run", run_dir, "status", "error")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual((run_dir / "state.json").read_bytes(), original)
+
+    def test_emit_transition_dispara_apos_salvar_e_init_emite_none_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, run_dir = self.make_run(tmp)
+            seen = []
+
+            def spy(state, old, new):
+                disk = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+                seen.append((old, new, disk.get("status")))
+
+            with (
+                mock.patch.object(sk_state, "emit_transition", side_effect=spy),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                sk_state.cmd_set(
+                    SimpleNamespace(
+                        run=str(run_dir), path="status", value='"waiting_user"'
+                    )
+                )
+            self.assertEqual(seen, [("running", "waiting_user", "waiting_user")])
+
+            canonical = Path(tmp) / "repo"
+            canonical.mkdir()
+            args = sk_state.build_parser().parse_args(
+                [
+                    "init",
+                    "--root",
+                    str(Path(tmp) / "runs-init"),
+                    "--run-id",
+                    "r-init",
+                    "--scope",
+                    "teste",
+                    "--kind",
+                    "single",
+                    "--canonical",
+                    str(canonical),
+                    "--orchestrator-session",
+                    "ses",
+                ]
+            )
+            init_dir = Path(tmp) / "runs-init" / "r-init"
+            init_seen = []
+
+            def init_spy(state, old, new):
+                disk = json.loads(
+                    (init_dir / "state.json").read_text(encoding="utf-8")
+                )
+                init_seen.append((old, new, disk.get("status")))
+
+            with (
+                mock.patch.object(
+                    sk_state, "emit_transition", side_effect=init_spy
+                ),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                args.func(args)
+            self.assertEqual(init_seen, [(None, "running", "running")])
+
 
 if __name__ == "__main__":
     unittest.main()

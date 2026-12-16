@@ -78,6 +78,31 @@ elif args[:1] == ["run"]:
 """
 
 
+def reserved_reviews(unit="US-999", rounds=(1, 2, 3)):
+    return {
+        unit: {
+            "unit": unit,
+            "key": unit,
+            "cycles": [
+                {
+                    "cycle": 1,
+                    "legacy_rounds": 0,
+                    "rounds": [
+                        {
+                            "round": number,
+                            "cycle": 1,
+                            "status": "reserved",
+                            "reviewer_id": None,
+                        }
+                        for number in rounds
+                    ],
+                }
+            ],
+            "diagnoses": [],
+        }
+    }
+
+
 class Runner(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ac-runner-test-")
@@ -166,7 +191,10 @@ class Runner(unittest.TestCase):
         roles["implementer"] = implementer
         (self.run_dir / "state.json").write_text(
             json.dumps(
-                {"profile": {"harness": "claude", "roles": roles, "source": "Teste"}}
+                {
+                    "profile": {"harness": "claude", "roles": roles, "source": "Teste"},
+                    "reviews": reserved_reviews(),
+                }
             ),
             encoding="utf-8",
         )
@@ -762,6 +790,35 @@ class Runner(unittest.TestCase):
             self.assertNotIn("author_approval", result)
             record = runner.read_record(runner.record_path(self.run_dir, "US-999", "reviewer_risk", 1))
             self.assertNotIn("author_approval", record)
+
+    def test_reviewer_exige_rodada_reservada_antes_de_lancar(self):
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state.pop("reviews", None)
+        state_path.write_text(json.dumps(state))
+        with self.risk_reviewer():
+            code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "1")
+        self.assertEqual(code, 2, result)
+        self.assertIn("review-begin", result["error"])
+        self.assertFalse(any(c["args"][:1] == ["run"] for c in self.calls()))
+
+    def test_budget_do_adaptador_3_sem_extra_aceita_terceira_e_recusa_quarta(self):
+        adapter = self.base / ".skipper.toml"
+        text = adapter.read_text(encoding="utf-8")
+        adapter.write_text(
+            text.replace(
+                "[delivery.android]",
+                "[delivery]\nreview_budget = 3\nreview_extra_with_author = false\n\n"
+                "[delivery.android]",
+            ),
+            encoding="utf-8",
+        )
+        with self.risk_reviewer():
+            code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "3")
+            self.assertEqual(code, 0, result)
+            code, result = self.run_unit("--role", "reviewer_risk", "--review-round", "4")
+        self.assertEqual(code, 2, result)
+        self.assertIn("orçamento", result["error"])
 
     def test_reviewer_policy_denies_edits_commits_and_builds_and_cannot_disable_sandbox(self):
         rules = runner.parse_agent_rules(AGENT_FILE.with_name("skipper-revisor.md").read_text())

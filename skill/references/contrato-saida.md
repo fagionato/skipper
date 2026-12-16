@@ -30,20 +30,39 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
 - `status = "error"` guarda `error = {step, message, unit, evidence, at}` e conta como
   ativo para unicidade (`ACTIVE_STATUSES`). Sentinela, watchdog e retomada automática
   param como em `waiting_user` (não relançam).
+- `set`/`push` não tiram o run de `waiting_user`/`error` (só `resume`), não gravam
+  `status = error` (só `fail`/review-limit) e protegem `reviews`, `resume_history`,
+  `error` e `queue.*.rounds` (e subchaves). `emit_transition(state, old, new)` é chamado
+  depois de persistir cada troca de status, inclusive `None → running` no `init`.
 - `fail --step S --message M [--unit U] [--evidence E]` registra erro operacional/gate
   que não é pergunta ao autor. `resume --answer-file F [--diagnosis-file D]` só retoma
   `waiting_user`/`error` com resposta não vazia (gravada em `resume_history`); resposta
   vazia mantém a espera.
 - `review-begin` reserva a rodada antes do revisor; `review-bind` exige `reviewer-id`
-  novo para a unidade; `review-complete` guarda SHA-256 do relatório e resultado imutável
-  (`approved`/`changes`). Orçamento por repo em `delivery.review_budget` +
-  `delivery.review_extra_with_author`; estouro vira `error` com `step = review_limit`.
-  Novo ciclo só com `resume` + diagnóstico `{unit, cause, corrective_action, evidence}`;
-  fingerprint repetido é recusado.
+  novo para a chave; `review-complete` guarda SHA-256 do relatório e resultado imutável
+  (`approved`/`changes`); `review-cancel` devolve o orçamento se a rodada ainda não tinha
+  revisor vinculado e consome a rodada se já estava vinculada. Orçamento por repo em
+  `delivery.review_budget` + `delivery.review_extra_with_author`: a rodada extra
+  (`budget + 1`) só existe quando `review_extra_with_author = true` e exige aprovação
+  literal do autor; faltar essa aprovação recusa sem `error` (pergunta ao autor);
+  `error` com `step = review_limit` só nasce quando o orçamento todo (inclusive a extra
+  habilitada) esgotou ou quando não há extra.
+- Novo ciclo só com `resume` + diagnóstico `{unit, cause, corrective_action, evidence}`;
+  `evidence` aceita qualquer JSON não vazio, o objeto inteiro (inclusive chaves extras)
+  entra no fingerprint e fingerprint repetido é recusado.
+- `step` (bug em etapas) usa `sk_review` com a chave `UNIDADE#ETAPA`: cada etapa tem o
+  próprio ciclo/orçamento lido do adaptador; `--action review` exige `--reviewer-id`,
+  `--report`, `--review-result` e `--action fix` respeita o mesmo orçamento (a 3ª rodada
+  só com aprovação quando habilitada; estouro vira `error/review_limit` com diagnóstico
+  para `UNIDADE#ETAPA`).
+- Runners externos de revisor (`opencode`/`codex`/`muse`) conferem que a rodada está
+  reservada e vinculável em `state["reviews"]` (`review-begin`) antes de lançar e derivam
+  `--review-round`/aprovação do orçamento do adaptador; `--final-review` Android continua
+  no `sk_delivery`.
 - O fluxo Android mantém o `review_limit` próprio em `sk_delivery.py` (correção 2 + 3ª
   com aprovação do autor). O orçamento de `sk_review.py` vive em `state["reviews"]` e o
   Android em `queue[i].delivery`; os comandos `review-*` recusam run fora de `running` e
-  não alteram o bloco `delivery` Android.
+  unidade `android`, e não alteram o bloco `delivery` Android.
 
 ## `sk_done.py`: `queue.on_done`
 
@@ -55,12 +74,15 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   `*_before_pr`.
 - `sync-docs --run RUN --unit ID`: só depois de merge confirmado; grava
   `delivery_evidence {main_sha, pr, merged_at, evidence}`, cria branch/worktree
-  documental por `branches.docs`, marca `delivered` (parser `cc_plan` ou
-  `[queue.on_done_edit].command`), commita e valida o `sync-gate` de
-  `delivery.post_merge.allowed_paths`. Com `gate = "light_ok"` publica e mescla pelo modo
-  de merge configurado e marca `documentation_synced = true`; com `review_required` para
-  em `needs_review` mantendo a unidade `implemented` (não entregue) e o trabalho no
-  branch documental.
+  documental a partir da main atual (`queue.ref`), marca `delivered` (parser `cc_plan`
+  ou `[queue.on_done_edit].command`), commita e valida o `sync-gate` de
+  `delivery.post_merge.allowed_paths` usando `merge-base(main, head)..head`. Com
+  `gate = "light_ok"` publica e mescla pelo modo de merge configurado e marca
+  `documentation_synced = true`; com `review_required` para em `needs_review` mantendo a
+  unidade `implemented` (não entregue) e o trabalho no branch documental. O retry
+  reconcilia quando a unidade já está `delivered` na main atual com
+  `delivery_evidence` registrada (pending label ou crash entre merge e finish), limpa a
+  worktree/branches local e `origin/<branch-docs>` e finaliza o estado.
 
 ## Estados de saída que não são JSON de falha
 

@@ -186,6 +186,19 @@ def _diff_files(repo, base_sha: str, head_sha: str) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
+def _main_branch(config) -> str:
+    """Branch base derivada de `queue.ref` (ex.: origin/main -> main), com fallback."""
+    queue_ref = str(((config or {}).get("queue") or {}).get("ref") or "").strip()
+    if queue_ref and queue_ref != "HEAD":
+        name = queue_ref.rstrip("/").split("/")[-1]
+        if name and name != "HEAD":
+            return name
+    project = str(
+        ((config or {}).get("project") or {}).get("main_branch") or ""
+    ).strip()
+    return project or "main"
+
+
 def _file_at(repo, sha: str, path: str):
     if not path:
         return None
@@ -276,13 +289,19 @@ def check_unit(
             f"diff entre {base_name} e {ref_name} não toca o arquivo da unidade: {source_path}"
         )
     if strat == "frontmatter_before_pr":
+        kind = str(head_unit.get("kind") or "").lower() or "<tipo>"
+        sections_map = queue.get("on_done_sections")
         sections = (
-            (queue.get("on_done_sections") or {}).get(
-                str(head_unit.get("kind") or "").lower(), []
-            )
-            if isinstance(queue.get("on_done_sections"), dict)
-            else []
+            sections_map.get(kind)
+            if isinstance(sections_map, dict)
+            else None
         )
+        if not isinstance(sections, list) or not sections:
+            missing.append(
+                f"queue.on_done_sections.{kind} ausente/vazio: estratégia "
+                "frontmatter_before_pr exige as seções obrigatórias do tipo"
+            )
+            sections = []
         text = _file_at(repo, head_sha, source_path)
         for section in sections:
             if text is None or not _has_section(text, section):
@@ -451,6 +470,8 @@ def _publish_and_merge(
     unit_id: str,
     evidence: dict,
     pending: dict | None,
+    *,
+    base_branch: str = "main",
 ):
     delivery = (config.get("delivery") or {})
     merge_mode = delivery.get("merge", "gh")
@@ -483,7 +504,7 @@ def _publish_and_merge(
                     "pr",
                     "create",
                     "--base",
-                    "main",
+                    base_branch,
                     "--head",
                     branch,
                     "--title",
@@ -602,6 +623,57 @@ def _publish_and_merge(
     }
 
 
+def _unit_closed_at(config, repo, ref: str, unit_id: str) -> bool:
+    try:
+        _, _, current, _ = _resolve_unit(config, repo, ref, unit_id)
+    except DoneError:
+        return False
+    return _closed(current)
+
+
+def _cleanup_docs_worktree(
+    canonical_path: Path, docs_wt: Path | None, branch: str | None, main_branch: str
+) -> list[str]:
+    warnings: list[str] = []
+    fetch = _run(
+        ["git", "-C", str(canonical_path), "fetch", "origin", main_branch],
+        canonical_path,
+    )
+    if fetch.returncode != 0:
+        warnings.append(f"fetch da main após sync-docs falhou: {_tail(fetch)}")
+    if docs_wt and _worktree_listed(canonical_path, docs_wt):
+        removed = _run(
+            ["git", "-C", str(canonical_path), "worktree", "remove", str(docs_wt)],
+            canonical_path,
+        )
+        if removed.returncode != 0:
+            warnings.append(
+                f"remoção da worktree documental pendente: {_tail(removed)}"
+            )
+    if branch and _rev(canonical_path, f"refs/heads/{branch}"):
+        deleted = _run(
+            ["git", "-C", str(canonical_path), "branch", "-D", branch],
+            canonical_path,
+        )
+        if deleted.returncode != 0:
+            warnings.append(f"remoção da branch local {branch} pendente: {_tail(deleted)}")
+    if branch:
+        remote = _run(
+            ["git", "-C", str(canonical_path), "ls-remote", "--heads", "origin", branch],
+            canonical_path,
+        )
+        if remote.returncode == 0 and remote.stdout.strip():
+            deleted = _run(
+                ["git", "-C", str(canonical_path), "push", "origin", "--delete", branch],
+                canonical_path,
+            )
+            if deleted.returncode != 0:
+                warnings.append(
+                    f"remoção de origin/{branch} pendente: {_tail(deleted)}"
+                )
+    return warnings
+
+
 def sync_docs(
     run_dir,
     unit_id: str,
@@ -656,33 +728,26 @@ def sync_docs(
             target["documentation_synced"] = False
 
         _mutate_state(run_dir, mark_merge_started)
+        main_branch = _main_branch(config)
+        main_ref = f"origin/{main_branch}"
         fetch = _run(
-            ["git", "-C", str(canonical_path), "fetch", "origin", "main"],
+            ["git", "-C", str(canonical_path), "fetch", "origin", main_branch],
             canonical_path,
         )
         if fetch.returncode != 0:
             raise DoneError(
-                "sync_fetch", f"git fetch origin main falhou:\n{_tail(fetch)}"
+                "sync_fetch", f"git fetch origin {main_branch} falhou:\n{_tail(fetch)}"
             )
-        main_sha = _rev(canonical_path, "origin/main")
+        main_sha = _rev(canonical_path, main_ref)
         if not main_sha:
-            raise DoneError("sync_main", "origin/main não resolveu depois do fetch")
-        evidence = {
-            "main_sha": main_sha,
-            "pr": pr_number,
-            "merged_at": merged_at,
-            "evidence": f"PR #{pr_number} mesclado em {merged_at or main_sha} "
-            f"(main {main_sha[:12]})",
-        }
+            raise DoneError("sync_main", f"{main_ref} não resolveu depois do fetch")
         template = str(((config.get("branches") or {}).get("docs") or "")).strip()
-        if not template:
-            raise DoneError(
-                "sync_branch", "branches.docs ausente no adaptador para post_merge_docs_branch"
-            )
         harness = str(((state.get("orchestrator") or {}).get("harness") or "skipper"))
         title = str(unit.get("title") or "")
-        branch = _render_branch(template, unit_id, title, harness)
-        if not branch or branch in {"main", "master"}:
+        branch = (
+            _render_branch(template, unit_id, title, harness) if template else ""
+        )
+        if branch and branch in {"main", "master"}:
             raise DoneError(
                 "sync_branch", f"branches.docs rendeu branch inválida: {branch!r}"
             )
@@ -698,6 +763,94 @@ def sync_docs(
         if not isinstance(pending, dict):
             pending = {}
         started_at = pending.get("started_at") or sk_state.now_local()
+        existing_evidence = (
+            dict(unit.get("delivery_evidence"))
+            if isinstance(unit.get("delivery_evidence"), dict)
+            and unit.get("delivery_evidence")
+            else None
+        )
+        if existing_evidence and _unit_closed_at(
+            config, canonical_path, main_sha, unit_id
+        ):
+            pending_branch = pending.get("branch") or branch or None
+            pending_wt = (
+                Path(pending["worktree"])
+                if isinstance(pending.get("worktree"), str) and pending.get("worktree")
+                else (docs_wt if pending_branch else None)
+            )
+            warnings = (
+                _cleanup_docs_worktree(
+                    canonical_path, pending_wt, pending_branch, main_branch
+                )
+                if pending_branch
+                else []
+            )
+
+            def finish_reconciled(state_):
+                target = _find_unit(state_, unit_id)
+                target["status"] = "merged"
+                target["documentation_synced"] = True
+                target["documentation_sync"] = {
+                    **(pending if isinstance(pending, dict) else {}),
+                    "status": "synced",
+                    "branch": pending_branch,
+                    "worktree": str(pending_wt) if pending_wt else None,
+                    "head": pending.get("head"),
+                    "pr": pending.get("pr", existing_evidence.get("pr")),
+                    "merged_at": pending.get(
+                        "merged_at", existing_evidence.get("merged_at")
+                    ),
+                    "started_at": started_at,
+                    "reconciled_at": sk_state.now_local(),
+                    "updated_at": sk_state.now_local(),
+                }
+
+            _mutate_state(run_dir, finish_reconciled)
+            return {
+                "ok": True,
+                "strategy": POST_MERGE_STRATEGY,
+                "unit": unit_id,
+                "status": "synced",
+                "needs_review": False,
+                "documentation_synced": True,
+                "reconciled": True,
+                "delivery_evidence": existing_evidence,
+                "branch": pending_branch,
+                "worktree": str(pending_wt) if pending_wt else None,
+                "head": pending.get("head"),
+                "changed": list(pending.get("changed") or []),
+                "pr": pending.get("pr", existing_evidence.get("pr")),
+                "merged_at": pending.get(
+                    "merged_at", existing_evidence.get("merged_at")
+                ),
+                "warnings": warnings,
+            }
+        if existing_evidence:
+            evidence = dict(existing_evidence)
+            evidence.setdefault("main_sha", main_sha)
+            evidence.setdefault("pr", pr_number)
+            evidence.setdefault("merged_at", merged_at)
+            evidence.setdefault(
+                "evidence",
+                f"PR #{pr_number} mesclado em {merged_at or main_sha} "
+                f"(main {main_sha[:12]})",
+            )
+        else:
+            evidence = {
+                "main_sha": main_sha,
+                "pr": pr_number,
+                "merged_at": merged_at,
+                "evidence": f"PR #{pr_number} mesclado em {merged_at or main_sha} "
+                f"(main {main_sha[:12]})",
+            }
+        if not template:
+            raise DoneError(
+                "sync_branch", "branches.docs ausente no adaptador para post_merge_docs_branch"
+            )
+        if branch in {"main", "master"} or not branch:
+            raise DoneError(
+                "sync_branch", f"branches.docs rendeu branch inválida: {branch!r}"
+            )
 
         def record_start(state_):
             target = _find_unit(state_, unit_id)
@@ -752,6 +905,7 @@ def sync_docs(
                 docs_wt=docs_wt,
                 pending=pending,
                 started_at=started_at,
+                main_branch=main_branch,
             )
             return result
         except DoneError as exc:
@@ -773,6 +927,7 @@ def _sync_docs_after_start(
     docs_wt: Path,
     pending: dict,
     started_at: str,
+    main_branch: str = "main",
 ):
     pending_branch = pending.get("branch") == branch
     pending_wt = pending.get("worktree") == str(docs_wt) and docs_wt.is_dir()
@@ -879,7 +1034,7 @@ def _sync_docs_after_start(
             f"{unit_id} não aparece como entregue no commit documental: {exc.detail}",
             missing=exc.missing,
         ) from exc
-    changed = _diff_files(docs_wt, main_sha, head_sha)
+    changed = _changed_between(docs_wt, main_sha, head_sha)
     if not changed:
         raise DoneError("sync_gate", "diff documental vazio")
     allowed = (
@@ -937,6 +1092,7 @@ def _sync_docs_after_start(
         unit_id,
         evidence,
         pending,
+        base_branch=main_branch,
     )
     if merged["status"] == "pending":
         def record_pending(state_):
@@ -988,18 +1144,9 @@ def _sync_docs_after_start(
         }
 
     _mutate_state(run_dir, finish)
-    warnings = []
-    try:
-        _run(["git", "-C", str(canonical_path), "fetch", "origin", "main"], canonical_path)
-        if _worktree_listed(canonical_path, docs_wt):
-            _run(
-                ["git", "-C", str(canonical_path), "worktree", "remove", str(docs_wt)],
-                canonical_path,
-            )
-        if _rev(canonical_path, f"refs/heads/{branch}"):
-            _run(["git", "-C", str(canonical_path), "branch", "-D", branch], canonical_path)
-    except DoneError as exc:
-        warnings.append(f"limpeza da branch documental pendente: {exc.detail}")
+    warnings = _cleanup_docs_worktree(
+        canonical_path, docs_wt, branch, main_branch
+    )
     return {
         "ok": True,
         "strategy": POST_MERGE_STRATEGY,

@@ -85,6 +85,31 @@ EXPECTED_DEFAULT_ROLES = {
 FORBIDDEN_FLAGS = ("--yolo", "--disable-sandbox", "--disable-approval", "--trust-workspace")
 
 
+def reserved_reviews(unit="US-999", rounds=(1, 2, 3)):
+    return {
+        unit: {
+            "unit": unit,
+            "key": unit,
+            "cycles": [
+                {
+                    "cycle": 1,
+                    "legacy_rounds": 0,
+                    "rounds": [
+                        {
+                            "round": number,
+                            "cycle": 1,
+                            "status": "reserved",
+                            "reviewer_id": None,
+                        }
+                        for number in rounds
+                    ],
+                }
+            ],
+            "diagnoses": [],
+        }
+    }
+
+
 class MuseRunner(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ac-muse-runner-test-")
@@ -162,6 +187,7 @@ class MuseRunner(unittest.TestCase):
                 "id": "US-999", "platform": "ios", "risk": "normal",
                 "opus": False, "foundation": False, "opus_marker": False,
             }],
+            "reviews": reserved_reviews(),
         }
         (self.run_dir / "state.json").write_text(
             json.dumps(state), encoding="utf-8"
@@ -295,6 +321,41 @@ class MuseRunner(unittest.TestCase):
         self.assertEqual(code, 1, result)
         self.assertEqual(result["status"], "failed")
         self.assertIn("incomplete", [e["type"] for e in result["errors"]])
+
+    def test_reviewer_exige_rodada_reservada_antes_de_lancar(self):
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state.pop("reviews", None)
+        state_path.write_text(json.dumps(state))
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 2, result)
+        self.assertIn("review-begin", result["error"])
+        self.assertEqual(self.exec_argvs(), [])
+
+    def test_budget_do_adaptador_3_sem_extra_aceita_terceira_sem_aprovacao(self):
+        self.spec(text="Parecer da rodada.")
+        self.set_profile(self.roles(
+            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
+        ))
+        (self.repo / ".skipper.toml").write_text(
+            (self.repo / ".skipper.toml").read_text(encoding="utf-8")
+            + "\n[delivery]\nreview_budget = 3\nreview_extra_with_author = false\n",
+            encoding="utf-8",
+        )
+        self.git("add", ".skipper.toml")
+        self.git("commit", "-qm", "budget de revisão")
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer", "--review-round", "3",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["review_round"], 3)
+        self.assertNotIn("author_approval", result)
 
     def test_reviewer_read_only_new_round_each_time(self):
         self.spec(text="Parecer da rodada.")

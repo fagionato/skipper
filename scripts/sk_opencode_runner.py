@@ -27,6 +27,7 @@ from pathlib import Path
 
 import sk_config
 import sk_delivery
+import sk_review
 import sk_claude_profile
 import sk_codex_profile
 import sk_handoff
@@ -44,7 +45,9 @@ READ_ONLY_ROLES = (*REVIEW_ROLES, ARBITER)
 READ_ONLY_AGENTS = (REVIEW_AGENT, ARBITER_AGENT)
 EXTERNAL_ROLES = ("implementer", "implementer_risk", *READ_ONLY_ROLES)
 CALL_LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
-REVIEW_ROUNDS = (1, 2, 3)  # limite padrão 2; a 3ª só com a aprovação explícita do autor
+def review_rounds(config=None):
+    """Rodadas permitidas pelo orçamento do adaptador (não há limite fixo)."""
+    return sk_review.allowed_rounds(config)
 AUXILIARY_AGENTS = {"compaction", "summary", "title"}
 UNIT_ID = re.compile(r"(?:US|BUG)-\d{3,}")
 MODEL_ID = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+")
@@ -183,10 +186,35 @@ def nfc(value):
     return unicodedata.normalize("NFC", str(value))
 
 
-def check_author_approval(review_round, approval):
+def check_delivery_approval(review_round, approval):
+    """Aprovação do caminho Android `--final-review` (sk_delivery, inalterado)."""
     try:
         return sk_delivery.round_approval(review_round, approval)
     except sk_delivery.DeliveryError as exc:
+        raise Usage(exc.detail) from exc
+
+
+def check_author_approval(review_round, approval, config=None):
+    """Aprovação do revisor externo derivada de `delivery.review_budget`."""
+    try:
+        return sk_review.check_round_approval(review_round, approval, config)
+    except sk_review.ReviewError as exc:
+        raise Usage(exc.detail) from exc
+
+
+def require_review_reservation(run, unit, review_round):
+    """Exige rodada reservada e vinculável em `state["reviews"]` antes do revisor."""
+    if not run:
+        return None
+    try:
+        state = json.loads(
+            (Path(run) / "state.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as exc:
+        raise Usage(f"estado do run ilegível para conferir reserva: {exc}") from exc
+    try:
+        return sk_review.require_reserved(state, unit, review_round)
+    except sk_review.ReviewError as exc:
         raise Usage(exc.detail) from exc
 
 
@@ -1282,7 +1310,7 @@ def validate_final_mode(args, review):
     if args.final_review:
         if not review or not args.run or args.review_round is not None or getattr(args, "session", None):
             raise Usage("--final-review exige revisor Android, --run, sessão nova e dispensa --review-round")
-        check_author_approval(args.correction_round, args.author_approved)
+        check_delivery_approval(args.correction_round, args.author_approved)
     elif args.correction_round is not None:
         raise Usage("--correction-round só existe em --final-review após achados que pedem correção")
 
@@ -1310,9 +1338,16 @@ def cmd_run(args):
         raise Usage("revisão exige --review-round e sessão nova; não use --session")
     if not review and args.review_round is not None:
         raise Usage("--review-round só é usado pelo revisor")
-    approval = check_author_approval(args.correction_round if args.final_review else args.review_round, args.author_approved)
-    model, variant = resolve_profile(args)
     config = adapter_config(args.worktree)
+    if args.final_review:
+        approval = check_delivery_approval(args.correction_round, args.author_approved)
+    else:
+        approval = check_author_approval(
+            args.review_round, args.author_approved, config
+        )
+    if review and not args.final_review and args.run:
+        require_review_reservation(args.run, args.unit, args.review_round)
+    model, variant = resolve_profile(args)
     agent = agent_for(args.role, config)
     failures = agent_file_check(args.worktree, agent, config=config)
     if failures:
@@ -1546,12 +1581,12 @@ def parser():
         if name == "probe":
             p.add_argument("--out-dir")
         if name == "run":
-            p.add_argument("--review-round", type=int, choices=REVIEW_ROUNDS)
+            p.add_argument("--review-round", type=int)
             p.add_argument("--final-review", action="store_true")
             p.add_argument("--correction-round", type=int, choices=(2, 3))
             p.add_argument(
                 "--author-approved",
-                help="Texto literal da aprovação do autor; exclusivo da rodada 3",
+                help="Texto literal da aprovação do autor; vale só para a rodada extra (ou rodada 3 do final-review Android)",
             )
             p.add_argument("--unit", required=True)
             p.add_argument("--call", help="Rótulo da chamada do árbitro (só --role arbiter)")

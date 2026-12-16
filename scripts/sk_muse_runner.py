@@ -582,7 +582,12 @@ def cmd_run(args):
         )
     if not review and args.review_round is not None:
         raise Usage("--review-round só é usado pelo revisor")
-    approval = oc.check_author_approval(args.review_round, args.author_approved)
+    config = oc.adapter_config(args.worktree)
+    approval = oc.check_author_approval(
+        args.review_round, args.author_approved, config
+    )
+    if review and args.run:
+        oc.require_review_reservation(args.run, args.unit, args.review_round)
     model, effort = resolve_profile(args)
     branch = git(args.worktree, "branch", "--show-current")
     if branch in ("", "main", "master"):
@@ -637,7 +642,6 @@ def cmd_run(args):
     label = f"{args.role}-{args.unit}" + (
         f"-r{args.review_round}" if review else ""
     )
-    config = oc.adapter_config(args.worktree)
     preamble = sk_preamble.build(config, args.role, RUNNER, model)
     prompt = preamble.rstrip() + "\n\n---\n\n" + prompt
     result = execute(
@@ -778,7 +782,7 @@ def parser():
                 help="Limite de passos do modelo na sonda",
             )
         if name == "run":
-            p.add_argument("--review-round", type=int, choices=oc.REVIEW_ROUNDS)
+            p.add_argument("--review-round", type=int)
             p.add_argument(
                 "--author-approved",
                 help="Texto literal da aprovação do autor; exclusivo da rodada 3",

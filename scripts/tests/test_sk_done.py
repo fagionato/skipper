@@ -64,6 +64,31 @@ if args.fora:
 '''
 
 
+def fake_gh_text():
+    text = FAKE_GH
+    text = text.replace(
+        '    p["body"] = open(opt("--body-file")).read()\n    save()',
+        '    if "--add-label" in a:\n'
+        '        p.setdefault("labels", []).append(opt("--add-label"))\n'
+        '    if "--body-file" in a:\n'
+        '        p["body"] = open(opt("--body-file")).read()\n'
+        '    save()',
+    )
+    text = text.replace(
+        '"baseRefName": "main", "state": "OPEN",',
+        '"baseRefName": opt("--base") or "main", "state": "OPEN",',
+    )
+    text = text.replace(
+        '["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", "main"]',
+        '["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", p.get("baseRefName", "main")]',
+    )
+    text = text.replace(
+        '["push", "-q", "origin", "HEAD:main"]',
+        '["push", "-q", "origin", "HEAD:" + p.get("baseRefName", "main")]',
+    )
+    return text
+
+
 def git(repo, *args, check=True):
     proc = subprocess.run(
         ["git", "-C", str(repo), *[str(arg) for arg in args]],
@@ -263,6 +288,38 @@ class CheckStrategyTests(unittest.TestCase):
             )
             self.assertTrue(out["ok"])
 
+    def test_frontmatter_sem_secoes_para_o_tipo_falha_fechado(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base, _helper, _bin = make_git_repo(
+                tmp,
+                "backlog_dir",
+                queue_config(
+                    "backlog_dir",
+                    BACKLOG_OPTIONS,
+                    on_done="frontmatter_before_pr",
+                ),
+                None,
+            )
+            task = repo / "docs/product/backlog/tasks/TASK-001-tecnica.md"
+            task.write_text(
+                task.read_text(encoding="utf-8").replace("state: ready", "state: done"),
+                encoding="utf-8",
+            )
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "marca sem configurar seções")
+            with self.assertRaises(sk_done.DoneError) as caught:
+                sk_done.check_unit(
+                    "TASK-001",
+                    repo,
+                    config=sk_config.load_config(repo),
+                    ref="HEAD",
+                    base=base,
+                )
+            self.assertIn(
+                "queue.on_done_sections.task",
+                "; ".join(caught.exception.missing),
+            )
+
     def test_check_falha_quando_unidade_ja_constava_entregue_na_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, base, _helper, _bin = make_git_repo(
@@ -337,7 +394,7 @@ class SyncDocsTests(unittest.TestCase):
         self.bin_dir = self.root / "bin"
         self.bin_dir.mkdir()
         gh = self.bin_dir / "gh"
-        gh.write_text(FAKE_GH, encoding="utf-8")
+        gh.write_text(fake_gh_text(), encoding="utf-8")
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
         self.helper = self.root / "mark_unit.py"
         self.helper.write_text(ACTIVITY, encoding="utf-8")
@@ -474,6 +531,10 @@ class SyncDocsTests(unittest.TestCase):
                 )
                 self.assertFalse(
                     (root / "wts" / "run" / f"{unit_id}-docs").exists()
+                )
+                self.assertEqual(
+                    git(repo, "ls-remote", "--heads", "origin", result["branch"]),
+                    "",
                 )
 
     def test_sync_docs_review_required_para_em_needs_review_sem_entregar(self):
@@ -719,6 +780,256 @@ class SyncDocsTests(unittest.TestCase):
         self.assertEqual(sk_state.load_state(run_dir)["queue"][0]["status"], "implemented")
         self.assertFalse(
             sk_state.load_state(run_dir)["queue"][0]["documentation_synced"]
+        )
+
+    def _setup_cc_run(
+        self,
+        sub,
+        *,
+        gate="light_ok",
+        merge_mode="gh",
+        main_branch="main",
+        allowed=("docs/execution/",),
+        with_edit=True,
+        unit_id="CC-US-003",
+        pr_number=7,
+    ):
+        root = self.root / sub
+        root.mkdir(parents=True, exist_ok=True)
+        repo = copy_fixture("cc_plan", root / "repo")
+        command = (
+            f"python3 {self.helper} --file {{path}} --unit {{unit}} "
+            f"--status {{status}}"
+        )
+        edit_block = (
+            f"\n[queue.on_done_edit]\ncommand = \"{command}\"\n"
+            if with_edit
+            else "\n"
+        )
+        config = (
+            '[project]\nid = "demo"\nname = "Demo"\n'
+            f'main_branch = "{main_branch}"\n\n'
+            "[queue]\n"
+            'parser = "cc_plan"\n'
+            f'ref = "origin/{main_branch}"\n'
+            'on_done = "post_merge_docs_branch"\n\n'
+            "[queue.options]\n"
+            + CC_OPTIONS
+            + edit_block
+            + "\n[branches]\ndocs = \"docs/{slug}\"\n\n"
+            "[delivery]\n"
+            f'merge = "{merge_mode}"\nmerge_label = "verde"\n\n'
+            "[delivery.post_merge]\n"
+            "allowed_paths = ["
+            + ", ".join(f'"{path}"' for path in allowed)
+            + "]\n"
+            f'gate = "{gate}"\n'
+        )
+        (repo / ".skipper.toml").write_text(config, encoding="utf-8")
+        git(repo, "init", "-q", "-b", main_branch)
+        git(repo, "config", "user.name", "t")
+        git(repo, "config", "user.email", "t@example.test")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "base")
+        origin = root / "origin.git"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", main_branch, str(origin)],
+            check=True,
+        )
+        git(repo, "remote", "add", "origin", str(origin))
+        git(repo, "push", "-q", "origin", main_branch)
+        git(repo, "fetch", "-q", "origin", main_branch)
+        import sk_queue
+
+        envelope = sk_queue.resolve_queue(
+            repo, {"kind": "single", "unit": unit_id}
+        )
+        queue = sk_state.queue_from_resolved(envelope)
+        queue[0]["status"] = "in_progress"
+        queue[0]["pr"] = {
+            "number": pr_number,
+            "state": "MERGED",
+            "merged_at": "2026-01-02T03:04:05Z",
+        }
+        run_dir = root / "run"
+        run_dir.mkdir()
+        sk_state.save_state(
+            run_dir,
+            {
+                "schema": 1,
+                "run_id": "run-docs",
+                "status": "running",
+                "queue": queue,
+                "repo": {
+                    "canonical_dir": str(repo),
+                    "worktrees_base": str(root / "wts" / "run"),
+                },
+                "orchestrator": {"harness": "codex", "model": "modelo-ficticio"},
+            },
+        )
+        base_sha = git(repo, "rev-parse", f"origin/{main_branch}")
+        env_ctx = mock.patch.dict(
+            os.environ,
+            {
+                "FAKE_GH_DB": str(root / "gh.json"),
+                "FAKE_GH_ORIGIN": str(origin),
+            },
+        )
+        return root, repo, origin, run_dir, env_ctx, base_sha
+
+    def test_sync_docs_label_pending_reconcilia_merge_externo(self):
+        root, repo, origin, run_dir, env_ctx, base_sha = self._setup_cc_run(
+            "label-reconcile", merge_mode="label", gate="light_ok"
+        )
+        with env_ctx:
+            first = sk_done.sync_docs(
+                run_dir, "CC-US-003", config=sk_config.load_config(repo)
+            )
+            self.assertEqual(first["status"], "pending", first)
+            self.assertFalse(first["needs_review"])
+            self.assertFalse(first["documentation_synced"])
+            unit = sk_state.load_state(run_dir)["queue"][0]
+            self.assertEqual(unit["status"], "implemented")
+            self.assertFalse(unit["documentation_synced"])
+            self.assertEqual(unit["delivery_evidence"]["main_sha"], base_sha)
+            db = json.loads((root / "gh.json").read_text(encoding="utf-8"))
+            self.assertEqual((db[0]["state"], db[0]["labels"]), ("OPEN", ["verde"]))
+            branch = first["branch"]
+            self.assertTrue(Path(first["worktree"]).is_dir())
+            env = {
+                **os.environ,
+                "FAKE_GH_DB": str(root / "gh.json"),
+                "FAKE_GH_ORIGIN": str(origin),
+            }
+            merge = subprocess.run(
+                [
+                    str(self.bin_dir / "gh"),
+                    "pr",
+                    "merge",
+                    str(db[0]["number"]),
+                    "--merge",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(merge.returncode, 0, merge.stderr)
+            second = sk_done.sync_docs(
+                run_dir, "CC-US-003", config=sk_config.load_config(repo)
+            )
+        self.assertEqual(second["status"], "synced", second)
+        self.assertTrue(second.get("reconciled"))
+        self.assertTrue(second["documentation_synced"])
+        self.assertFalse(second["needs_review"])
+        state = sk_state.load_state(run_dir)
+        unit = state["queue"][0]
+        self.assertEqual(unit["status"], "merged")
+        self.assertTrue(unit["documentation_synced"])
+        self.assertFalse(Path(first["worktree"]).exists())
+        self.assertEqual(git(repo, "ls-remote", "--heads", "origin", branch), "")
+        self.assertIn(
+            'status: "delivered"',
+            git(repo, "show", f"origin/main:{unit['path']}"),
+        )
+
+    def test_sync_docs_reconcilia_crash_entre_merge_e_finish(self):
+        root, repo, origin, run_dir, env_ctx, _base_sha = self._setup_cc_run(
+            "crash-reconcile", gate="light_ok"
+        )
+        original = sk_done._mutate_state
+        calls = {"n": 0}
+
+        def flaky(rd, fn):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise RuntimeError("crash simulado antes de finalizar o estado")
+            return original(rd, fn)
+
+        with env_ctx, mock.patch.object(
+            sk_done, "_mutate_state", side_effect=flaky
+        ):
+            with self.assertRaises(RuntimeError):
+                sk_done.sync_docs(
+                    run_dir, "CC-US-003", config=sk_config.load_config(repo)
+                )
+        state = sk_state.load_state(run_dir)
+        unit = state["queue"][0]
+        self.assertEqual(unit["status"], "implemented")
+        self.assertFalse(unit["documentation_synced"])
+        self.assertTrue(unit["delivery_evidence"])
+        git(repo, "fetch", "-q", "origin", "main")
+        self.assertIn(
+            'status: "delivered"',
+            git(repo, "show", f"origin/main:{unit['path']}"),
+        )
+        with env_ctx:
+            result = sk_done.sync_docs(
+                run_dir, "CC-US-003", config=sk_config.load_config(repo)
+            )
+        self.assertEqual(result["status"], "synced", result)
+        self.assertTrue(result.get("reconciled"))
+        state = sk_state.load_state(run_dir)
+        unit = state["queue"][0]
+        self.assertEqual(unit["status"], "merged")
+        self.assertTrue(unit["documentation_synced"])
+
+    def test_sync_gate_usa_merge_base_com_main_avancando(self):
+        root, repo, origin, run_dir, env_ctx, _base_sha = self._setup_cc_run(
+            "merge-base", gate="review_required", allowed=("docs/execution/",)
+        )
+        with env_ctx:
+            first = sk_done.sync_docs(
+                run_dir, "CC-US-003", config=sk_config.load_config(repo)
+            )
+        self.assertEqual(first["status"], "needs_review")
+        other = root / "advance"
+        subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
+        git(other, "config", "user.name", "t")
+        git(other, "config", "user.email", "t@example.test")
+        (other / "fora.txt").write_text("mudança alheia\n", encoding="utf-8")
+        git(other, "add", ".")
+        git(other, "commit", "-qm", "main avança")
+        git(other, "push", "-q", "origin", "HEAD:main")
+        config_path = repo / ".skipper.toml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace(
+                'gate = "review_required"', 'gate = "light_ok"'
+            ),
+            encoding="utf-8",
+        )
+        with env_ctx:
+            second = sk_done.sync_docs(
+                run_dir, "CC-US-003", config=sk_config.load_config(repo)
+            )
+        self.assertEqual(second["status"], "synced", second)
+        self.assertNotIn("fora.txt", second["changed"])
+        self.assertEqual(second["changed"], ["docs/execution/units/CC-US-003.md"])
+        state = sk_state.load_state(run_dir)
+        unit = state["queue"][0]
+        self.assertEqual((unit["status"], unit["documentation_synced"]), ("merged", True))
+        self.assertEqual(git(repo, "show", "origin/main:fora.txt").strip(), "mudança alheia")
+        self.assertIn(
+            'status: "delivered"',
+            git(repo, "show", f"origin/main:{unit['path']}"),
+        )
+
+    def test_sync_docs_deriva_base_do_queue_ref_e_limpa_branch_remota(self):
+        root, repo, origin, run_dir, env_ctx, _base_sha = self._setup_cc_run(
+            "trunk", gate="light_ok", main_branch="trunk"
+        )
+        with env_ctx:
+            result = sk_done.sync_docs(
+                run_dir, "CC-US-003", config=sk_config.load_config(repo)
+            )
+        self.assertEqual(result["status"], "synced", result)
+        db = json.loads((root / "gh.json").read_text(encoding="utf-8"))
+        self.assertEqual(db[0]["baseRefName"], "trunk")
+        self.assertEqual(git(repo, "ls-remote", "--heads", "origin", result["branch"]), "")
+        state = sk_state.load_state(run_dir)
+        unit = state["queue"][0]
+        self.assertIn(
+            'status: "delivered"',
+            git(repo, "show", f"origin/trunk:{unit['path']}"),
         )
 
     def test_sync_docs_exige_merge_confirmado(self):

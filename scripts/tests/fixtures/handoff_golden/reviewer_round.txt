@@ -3,6 +3,7 @@ Você é o revisor adversarial da <US-NNN> no app Projeto Exemplo. Não edite na
   Worktree: <WT absoluto>   Branch: <feature/us-nnn-slug>   Plataforma: <ios|android>
   Diff:  `git -C <WT> log --oneline origin/main..HEAD` e `git -C <WT> diff origin/main...HEAD`
   US:    <US-NNN> em docs/backlog/HISTORIAS.md | Refs: <§x.y> | Rodada: <n> | Risco: <normal/alto>
+  Orçamento de revisão: até 2 rodada(s); a rodada extra (2+1) só com aprovação explícita do autor.
 
 Bloco da unidade:
 <bloco da US colado literal, com casos de borda>
@@ -24,7 +25,7 @@ Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pa
 contra ele e os artefatos e fixtures de referência do pacote, sem exigir leitura da docs/spec/EXEMPLO-SPEC.md inteira. Leia as seções da docs/spec/EXEMPLO-SPEC.md citadas e,
 do GUIA-AGENTE.md, § "Regras do exemplo" e § "Testes do exemplo"; docs/QUAL-EXEMPLO.md e docs/DEV-EXEMPLO.md só nas seções
 que o diff tocar. Audite:
-Esta é a rodada <n> (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador: <lista com ref>.
+Esta é a rodada <n> (orçamento 2 + rodada extra só com aprovação explícita do autor). A rodada anterior teve estes achados ACEITOS pelo orquestrador: <lista com ref>.
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
 `git -C <WT> diff <sha da rodada anterior>..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
 Não reabra achados rejeitados nem faça nova auditoria geral.

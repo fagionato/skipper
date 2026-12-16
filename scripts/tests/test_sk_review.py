@@ -138,9 +138,32 @@ class ReviewBudgetTests(ReviewBase):
         self.bind(2, "rev-2")
         report2 = self.report("r2.md", "segunda revisão")
         self.complete(2, report2, "changes")
-        # Terceira sem aprovação literal do autor estoura o orçamento.
+        # Rodada extra sem aprovação literal recusa sem virar error (pergunta ao autor).
         proc = self.fails(
             "review-begin", "--run", self.run_dir, "--unit", "US-001"
+        )
+        self.assertIn("--author-approved", proc.stderr)
+        state = self.state()
+        self.assertEqual(state["status"], "running")
+        self.assertIsNone(state.get("error"))
+        self.assertEqual(len(state["reviews"]["US-001"]["cycles"][0]["rounds"]), 2)
+        self.assertEqual(state["queue"][0]["rounds"]["review"], 2)
+        # Com a aprovação literal do autor, a rodada extra é reservada.
+        third = self.begin("US-001", "--author-approved", "autorizo a terceira")
+        self.assertEqual(third["round"], 3)
+        self.assertTrue(third["extra_author_round"])
+        self.bind(3, "rev-3")
+        report3 = self.report("r3.md", "terceira")
+        self.complete(3, report3, "changes")
+        # Só depois de a rodada extra também ser gasta nasce o error/review_limit.
+        proc = self.fails(
+            "review-begin",
+            "--run",
+            self.run_dir,
+            "--unit",
+            "US-001",
+            "--author-approved",
+            "nova",
         )
         self.assertIn("orçamento", proc.stderr)
         state = self.state()
@@ -148,10 +171,10 @@ class ReviewBudgetTests(ReviewBase):
         self.assertEqual(state["error"]["step"], "review_limit")
         self.assertEqual(state["error"]["unit"], "US-001")
         self.assertEqual(state["error"]["evidence"]["budget"], 2)
-        self.assertTrue(state["error"]["evidence"]["requires_author_approval"])
+        self.assertEqual(state["error"]["evidence"]["used"], 3)
         for field in ("step", "message", "unit", "evidence", "at"):
             self.assertIn(field, state["error"])
-        # O run está em error; review-begin não rereserva sem resume.
+        # O run está em error; review-begin não rereserva sem resume/diagnóstico.
         self.fails("review-begin", "--run", self.run_dir, "--unit", "US-001")
         answer = self.root / "answer.txt"
         answer.write_text("continuar", encoding="utf-8")
@@ -162,7 +185,7 @@ class ReviewBudgetTests(ReviewBase):
                     "unit": "US-001",
                     "cause": "terceira rodada ainda necessária",
                     "corrective_action": "revisar com autor",
-                    "evidence": "relatórios r1/r2",
+                    "evidence": "relatórios r1/r2/r3",
                 }
             ),
             encoding="utf-8",
@@ -176,31 +199,9 @@ class ReviewBudgetTests(ReviewBase):
             "--diagnosis-file",
             diagnosis,
         )
-        # Ciclo novo: rodadas 1 e 2 normais; a 3ª exige aprovação literal do autor.
-        self.begin()
-        self.bind(1, "rev-3")
-        self.complete(1, self.report("c2r1.md", "ciclo 2 rodada 1"), "changes")
-        self.begin()
-        self.bind(2, "rev-4")
-        self.complete(2, self.report("c2r2.md", "ciclo 2 rodada 2"), "changes")
-        third = self.begin("US-001", "--author-approved", "autorizo a terceira")
-        self.assertEqual(third["round"], 3)
-        self.assertTrue(third["extra_author_round"])
-        self.bind(3, "rev-5")
-        report3 = self.report("c2r3.md", "terceira")
-        self.complete(3, report3, "changes")
-        # Depois da rodada extra, a quarta estoura mesmo com aprovação.
-        proc = self.fails(
-            "review-begin",
-            "--run",
-            self.run_dir,
-            "--unit",
-            "US-001",
-            "--author-approved",
-            "nova",
-        )
-        self.assertIn("orçamento", proc.stderr)
-        self.assertEqual(self.state()["error"]["step"], "review_limit")
+        # Ciclo novo tem orçamento integral de novo.
+        new_cycle = self.begin()
+        self.assertEqual((new_cycle["cycle"], new_cycle["round"]), (2, 1))
 
     def test_bind_exige_revisor_novo_e_rodada_aberta_unica(self):
         self.begin()
@@ -335,12 +336,11 @@ class ReviewBudgetTests(ReviewBase):
         state["queue"][0]["rounds"] = {"review": 2, "fix": 0}
         sk_state.save_state(self.run_dir, state)
         proc = self.fails("review-begin", "--run", self.run_dir, "--unit", "US-001")
-        self.assertIn("orçamento", proc.stderr)
-        self.assertEqual(self.state()["error"]["step"], "review_limit")
+        self.assertIn("--author-approved", proc.stderr)
+        # Falta de aprovação na extra não vira error; run segue running.
         state = self.state()
-        state["status"] = "running"
-        state["error"] = None
-        sk_state.save_state(self.run_dir, state)
+        self.assertEqual(state["status"], "running")
+        self.assertIsNone(state.get("error"))
         third = self.begin("US-001", "--author-approved", "autorizo")
         self.assertEqual((third["round"], third["extra_author_round"]), (3, True))
 
@@ -471,6 +471,307 @@ class ReviewResumeDiagnosisTests(ReviewBase):
         self.assertEqual(state["status"], "running")
         self.assertIsNone(state["waiting"])
         self.assertEqual(state["resume_history"][-1]["answer"], "resposta literal do autor")
+
+    def test_diagnostico_aceita_evidence_json_e_inclui_chaves_extras_no_fingerprint(self):
+        self.trigger_limit()
+        base = {
+            "unit": "US-001",
+            "cause": "evidência estruturada",
+            "corrective_action": "corrigir",
+            "evidence": {"logs": ["a.log"], "checks": [{"nome": "x"}]},
+            "severity": "major",
+        }
+        proc = self.resume("continuar", base)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        state = self.state()
+        self.assertEqual(
+            state["reviews"]["US-001"]["cycles"][-1]["diagnosis"]["evidence"],
+            base["evidence"],
+        )
+        # Esgota o ciclo 2 e tenta o mesmo diagnóstico: repetido.
+        self.exhaust_round(1, "rev-2", self.report("r2.md", "mudanças"))
+        self.fails("review-begin", "--run", self.run_dir, "--unit", "US-001")
+        repeated = self.resume("outra", base)
+        self.assertNotEqual(repeated.returncode, 0)
+        self.assertIn("repetido", repeated.stderr.lower())
+        # Mudar só uma chave extra muda o fingerprint e é aceito.
+        other = dict(base, severity="minor")
+        proc = self.resume("nova", other)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(len(self.state()["reviews"]["US-001"]["diagnoses"]), 2)
+
+
+class ReviewCancelTests(ReviewBase):
+    def test_cancel_sem_revisor_devolve_orcamento_e_vinculado_consome(self):
+        self.begin()
+        result = self.ok(
+            "review-cancel",
+            "--run",
+            self.run_dir,
+            "--unit",
+            "US-001",
+            "--round",
+            "1",
+            "--reason",
+            "revisor não lançado",
+        )
+        self.assertFalse(result["consumed"])
+        self.assertTrue(result["refunded"])
+        state = self.state()
+        self.assertEqual(state["reviews"]["US-001"]["cycles"][0]["rounds"], [])
+        self.assertEqual(state["queue"][0]["rounds"]["review"], 0)
+        self.assertEqual(
+            state["reviews"]["US-001"]["cycles"][0]["cancelled"][0]["consumed"], False
+        )
+        again = self.begin()
+        self.assertEqual(again["round"], 1)
+        self.bind(1, "rev-1")
+        result = self.ok(
+            "review-cancel",
+            "--run",
+            self.run_dir,
+            "--unit",
+            "US-001",
+            "--round",
+            "1",
+        )
+        self.assertTrue(result["consumed"])
+        self.assertFalse(result["refunded"])
+        state = self.state()
+        record = state["reviews"]["US-001"]["cycles"][0]["rounds"][0]
+        self.assertEqual((record["status"], record["consumed_budget"]), ("cancelled", True))
+        self.assertEqual(state["queue"][0]["rounds"]["review"], 1)
+        # A rodada vinculada consumiu o orçamento: a próxima é a rodada 2.
+        next_round = self.begin()
+        self.assertEqual(next_round["round"], 2)
+        self.bind(2, "rev-2")
+
+
+class ReviewAndroidRefusalTests(ReviewBase):
+    def test_comandos_review_recusam_unidade_android(self):
+        state = self.state()
+        state["queue"].append(
+            {
+                "id": "US-003",
+                "title": "Android",
+                "status": "pending",
+                "platform": "android",
+            }
+        )
+        sk_state.save_state(self.run_dir, state)
+        report = self.report("android.md", "relatório")
+        for command in (
+            ["review-begin"],
+            ["review-bind", "--round", "1", "--reviewer-id", "rev-a"],
+            [
+                "review-complete",
+                "--round",
+                "1",
+                "--report",
+                str(report),
+                "--result",
+                "approved",
+            ],
+            ["review-cancel", "--round", "1"],
+        ):
+            proc = self.fails(
+                command[0], "--run", self.run_dir, "--unit", "US-003", *command[1:]
+            )
+            self.assertIn("android", proc.stderr.lower())
+        state = self.state()
+        self.assertEqual(state["status"], "running")
+        self.assertNotIn("US-003", state.get("reviews", {}))
+
+
+class StepBudgetMixin(ReviewBase):
+    budget = 2
+    extra = True
+
+    def setUp(self):
+        super().setUp()
+        state = self.state()
+        state["queue"].append(
+            {
+                "id": "BUG-224",
+                "title": "Bug em etapas",
+                "status": "pending",
+                "rounds": {"review": 0, "fix": 0},
+            }
+        )
+        sk_state.save_state(self.run_dir, state)
+        plan = self.root / "plan.json"
+        plan.write_text(
+            json.dumps(
+                [
+                    {"id": "E1", "title": "Etapa 1", "briefing": "Critério 1"},
+                    {"id": "E2", "title": "Etapa 2", "briefing": "Critério 2"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        self.ok(
+            "steps-plan", "--run", self.run_dir, "--unit", "BUG-224", "--file", plan
+        )
+
+    def step(self, action, step_id="E1", *extra, expect_ok=True):
+        args = [
+            "step",
+            "--run",
+            self.run_dir,
+            "--unit",
+            "BUG-224",
+            "--step",
+            step_id,
+            "--action",
+            action,
+        ]
+        if action == "start":
+            args += ["--commit", "a" * 40]
+        args += list(extra)
+        proc = self.call(*args)
+        if expect_ok:
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            return json.loads(proc.stdout) if proc.stdout.strip() else None
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc
+
+    def review(self, reviewer, step_id="E1", *extra, expect_ok=True, name=None):
+        report = self.report(name or f"{step_id}-{reviewer}.md", f"relatório {reviewer}")
+        args = [
+            "--reviewer-id",
+            reviewer,
+            "--report",
+            str(report),
+            "--review-result",
+            "changes",
+        ] + list(extra)
+        return self.step("review", step_id, *args, expect_ok=expect_ok)
+
+    def bug(self):
+        state = self.state()
+        return next(u for u in state["queue"] if u["id"] == "BUG-224")
+
+
+class StepBudgetExtraTests(StepBudgetMixin):
+    budget = 2
+    extra = True
+
+    def test_step_usa_budget_do_adaptador_2_mais_extra_com_autor(self):
+        self.step("start")
+        self.review("rev-1")
+        self.step("fix")
+        self.review("rev-2")
+        # Extra sem aprovação recusa sem error (pergunta ao autor).
+        proc = self.step("fix", expect_ok=False)
+        self.assertIn("--author-approved", proc.stderr)
+        state = self.state()
+        self.assertEqual(state["status"], "running")
+        self.assertIsNone(state.get("error"))
+        # Aprovação literal na passagem para correção libera a rodada extra.
+        self.step("fix", "E1", "--author-approved", "autorizo a extra")
+        self.review("rev-3")
+        stage = self.bug()["execution_plan"]["steps"][0]
+        self.assertEqual(stage["rounds"], {"review": 3, "fix": 2})
+        self.assertEqual(stage["author_approval"], "autorizo a extra")
+        entry = self.state()["reviews"]["BUG-224#E1"]
+        self.assertEqual(len(entry["cycles"][0]["rounds"]), 3)
+        self.assertEqual(
+            [r["reviewer_id"] for r in entry["cycles"][0]["rounds"]],
+            ["rev-1", "rev-2", "rev-3"],
+        )
+        # Outra etapa tem o próprio ciclo/orçamento.
+        self.step("verify")
+        self.step(
+            "complete",
+            "E1",
+            "--commit",
+            "b" * 40,
+            "--evidence",
+            "RUN_LOG",
+            "--handoff",
+            "CONTEXTO",
+        )
+        self.step("start", "E2")
+        fresh = self.review("rev-4", "E2")
+        self.assertIn("review", json.dumps(fresh).lower())
+        self.assertIn("BUG-224#E2", self.state()["reviews"])
+        # A etapa E2 também segue 2 + extra com aprovação, e a 4ª estoura.
+        self.step("fix", "E2")
+        self.review("rev-5", "E2")
+        proc = self.step("fix", "E2", expect_ok=False)
+        self.assertIn("--author-approved", proc.stderr)
+        self.assertEqual(self.state()["status"], "running")
+        self.step("fix", "E2", "--author-approved", "autorizo a extra da E2")
+        self.review("rev-6", "E2")
+        proc = self.step("fix", "E2", "--author-approved", "nova", expect_ok=False)
+        self.assertIn("orçamento", proc.stderr)
+        state = self.state()
+        self.assertEqual(state["status"], "error")
+        self.assertEqual(state["error"]["step"], "review_limit")
+        self.assertEqual(state["error"]["unit"], "BUG-224#E2")
+        # Resume com diagnóstico da chave unidade+etapa abre novo ciclo da etapa.
+        answer = self.root / "answer.txt"
+        answer.write_text("continuar", encoding="utf-8")
+        diag = self.root / "diag.json"
+        diag.write_text(
+            json.dumps(
+                {
+                    "unit": "BUG-224#E2",
+                    "cause": "etapa precisa de nova revisão",
+                    "corrective_action": "corrigir e revisar",
+                    "evidence": {"stage": "E2"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.ok(
+            "resume",
+            "--run",
+            self.run_dir,
+            "--answer-file",
+            answer,
+            "--diagnosis-file",
+            diag,
+        )
+        self.assertEqual(self.state()["status"], "running")
+        self.assertEqual(
+            len(self.state()["reviews"]["BUG-224#E2"]["cycles"]), 2
+        )
+
+    def test_revisor_reutilizado_na_etapa_e_recusado(self):
+        self.step("start")
+        self.review("rev-1")
+        self.step("fix")
+        before = (self.run_dir / "state.json").read_bytes()
+        proc = self.review("rev-1", expect_ok=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(before, (self.run_dir / "state.json").read_bytes())
+        self.review("rev-2")
+
+
+class StepBudgetThreeNoExtraTests(StepBudgetMixin):
+    budget = 3
+    extra = False
+
+    def test_step_budget_3_sem_extra_aceita_terceira_e_recusa_quarta_em_error(self):
+        self.step("start")
+        self.review("rev-1")
+        self.step("fix")
+        self.review("rev-2")
+        self.step("fix")
+        # Terceira sem aprovação é permitida no orçamento 3 sem extra.
+        self.review("rev-3")
+        proc = self.step("fix", expect_ok=False)
+        self.assertIn("orçamento", proc.stderr)
+        state = self.state()
+        self.assertEqual(state["status"], "error")
+        self.assertEqual(state["error"]["step"], "review_limit")
+        self.assertEqual(state["error"]["unit"], "BUG-224#E1")
+        self.assertEqual(state["error"]["evidence"]["budget"], 3)
+        self.assertFalse(state["error"]["evidence"]["extra_with_author"])
+        # Nunca há 3ª com aprovação quando extra desabilitado? A 3ª já foi normal;
+        # a 4ª é recusada mesmo com aprovação.
+        self.assertNotIn("author_approval", self.bug()["execution_plan"]["steps"][0])
 
 
 if __name__ == "__main__":
