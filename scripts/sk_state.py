@@ -1481,7 +1481,21 @@ def claim(
             return {"action": "stop", "reason": "automation_mismatch" if mode == "heartbeat" else "cron_mismatch"}
         if mode == "heartbeat" and rec.get("quota_hook"):
             return {"action": "skip", "reason": "quota_hook"}
+        harness = (state.get("orchestrator") or {}).get("harness")
+        pause = None
+        if harness == "dsh" and isinstance(rec.get("quota_pause"), dict):
+            pause = rec["quota_pause"]
+            wake_at = pause.get("wake_at")
+            if not isinstance(wake_at, (int, float)) or isinstance(wake_at, bool):
+                pause = None
+            elif epoch < wake_at:
+                # Ainda na pausa agendada: não consulta cota nem conta tentativa.
+                return {"action": "skip", "reason": "quota", "quota": state.get("quota") or {}}
+        first_rec = rec
     quota = sk_quota.check(run_dir, epoch=epoch)
+    restore = None
+    if pause is not None and quota["action"] == "continue":
+        restore = sk_quota.dsh_restore_plan({"recovery": first_rec}, pause)
     if quota["action"] == "wait" and mode != "heartbeat":
         return {"action": "skip", "reason": "quota", "quota": quota}
     if quota["action"] == "stop":
@@ -1499,8 +1513,16 @@ def claim(
             return {"action": "skip", "reason": "quota_hook"}
         if quota["action"] == "wait":
             return {"action": "skip", "reason": "quota", "quota": quota}
+        cleared = False
+        if pause is not None and quota["action"] == "continue":
+            if isinstance(rec.get("quota_pause"), dict):
+                rec.pop("quota_pause", None)
+                cleared = True
+        restored = {"dsh_restore": restore} if restore is not None else {}
         if quota_only:
-            return {"action": "continue", "quota": quota}
+            if cleared:
+                save_state(run_dir, state)
+            return {"action": "continue", "quota": quota, **restored}
         quota_resumed_at = (state.get("quota") or {}).get("resumed_at") or 0
         if quota_resumed_at > rec.get("quota_resume_seen", 0):
             # A espera por renovação da cota não é uma tentativa sem progresso.
@@ -1512,11 +1534,11 @@ def claim(
             rec.update(attempts=0, heartbeat_seen=beat)
         if epoch - beat < rec["stall_seconds"]:
             save_state(run_dir, state)
-            return {"action": "skip", "reason": "recent_progress"}
+            return {"action": "skip", "reason": "recent_progress", **restored}
         last = rec.get("last_attempt_epoch")
         if last and epoch - last < rec["cooldown_seconds"]:
             save_state(run_dir, state)
-            return {"action": "skip", "reason": "cooldown"}
+            return {"action": "skip", "reason": "cooldown", **restored}
         if rec["attempts"] >= rec["max_attempts"]:
             question = (
                 f"{rec['attempts']} retomadas por {mode} {cron_id} sem heartbeat novo; "
@@ -1553,7 +1575,7 @@ def claim(
         "resume",
         f"retomada por {mode} {cron_id} (tentativa {rec['attempts']}/{rec['max_attempts']})",
     )
-    return {"action": "continue", "attempt": rec["attempts"], "quota": quota}
+    return {"action": "continue", "attempt": rec["attempts"], "quota": quota, **restored}
 
 
 def cmd_claim(args) -> int:
