@@ -443,6 +443,71 @@ class RunFixture(unittest.TestCase):
         self.assertEqual(round(sum(s["total_pct"] for s in report["shares"].values() if s["total_pct"] is not None)), 100)
 
 
+class S6aReviewMetricsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.projects = self.root / "projects"
+        self.codex = self.root / "codex"
+        self.projects.mkdir()
+        self.codex.mkdir()
+
+    def run_with_agent(self, agent):
+        run = self.root / "run"
+        run.mkdir(exist_ok=True)
+        state = {
+            "run_id": "metrics-review",
+            "created_at": "2026-11-01T09:00:00+00:00",
+            "status": "completed",
+            "orchestrator": {"harness": "claude", "session_id": "local_hostid", "model": "x"},
+            "queue": [{
+                "id": "US-1", "title": "x", "status": "merged",
+                "agents": [{"started_at": "2026-11-01T10:00:00Z",
+                            "ended_at": "2026-11-01T10:20:00Z", **agent}],
+            }],
+        }
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (run / "RUN_LOG.md").write_text("# run\n\n## Log\n", encoding="utf-8")
+        return run
+
+    def test_transcript_without_origin_is_null_and_never_codex(self):
+        session = "55555555-5555-5555-5555-555555555555"
+        unknown = self.root / "sem-origem.bin"
+        agent = {"role": "reviewer", "session": session,
+                 "verification": {"transcript": str(unknown)}}
+        run = self.run_with_agent(agent)
+        sources = m.Sources(run, projects=self.projects, codex=self.codex,
+                            opencode_export=None)
+        with mock.patch.dict(os.environ, {"MUSE_HOME": str(self.root / "muse-empty")}):
+            data = m.collect_unit(run, "US-1", sources=sources)
+        entry = data["agents"][1]
+        self.assertIsNone(entry["tokens"])
+        self.assertIsNone(entry["source"])
+        self.assertTrue(any("desconhecido" in w for w in data["warnings"]))
+        self.assertIsNone(m.session_kind(session, str(unknown)))
+
+    def test_multiple_claude_transcripts_are_ambiguous_null_with_warning(self):
+        session = "66666666-6666-6666-6666-666666666666"
+        for index, folder in enumerate(("-cwd-a", "-cwd-b")):
+            path = self.projects / folder / f"{session}.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "\n".join(jl(claude_line(f"m{index}", "2026-11-01T10:05:00Z", 1, 5, 0, 0))),
+                encoding="utf-8",
+            )
+        self.assertIsNone(m.find_claude_transcript(session, self.projects))
+        run = self.run_with_agent({"role": "reviewer", "session": session})
+        sources = m.Sources(run, projects=self.projects, codex=self.codex,
+                            opencode_export=None)
+        with mock.patch.dict(os.environ, {"MUSE_HOME": str(self.root / "muse-empty")}):
+            data = m.collect_unit(run, "US-1", sources=sources)
+        entry = data["agents"][1]
+        self.assertIsNone(entry["tokens"])
+        self.assertIsNone(entry["source"])
+        self.assertTrue(any("ambígua" in w for w in data["warnings"]))
+
+
 class SummaryEscapedTests(unittest.TestCase):
     def test_summary_tolerates_old_run_without_new_fields(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -30,23 +30,6 @@ def run(*cmd, cwd=None, env=None):
 def sk_state_script(*args):
     return run(sys.executable, "-B", SCRIPTS / "sk_state.py", *args)
 
-
-
-_NOTIFY_ENV_BACKUP = None
-
-
-def setUpModule():
-    global _NOTIFY_ENV_BACKUP
-    _NOTIFY_ENV_BACKUP = os.environ.get("SKIPPER_NOTIFY_DISABLED")
-    os.environ["SKIPPER_NOTIFY_DISABLED"] = "1"
-
-
-def tearDownModule():
-    if _NOTIFY_ENV_BACKUP is None:
-        os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
-    else:
-        os.environ["SKIPPER_NOTIFY_DISABLED"] = _NOTIFY_ENV_BACKUP
-
 class RuntimeCopyTests(unittest.TestCase):
     def test_arm_copia_runtime_que_importa_sozinho(self):
         with tempfile.TemporaryDirectory() as tmp:

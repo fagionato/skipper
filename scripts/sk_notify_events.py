@@ -21,11 +21,14 @@ Ledger: `<run>/notify-ledger.jsonl`, uma linha JSON por chave (a última vence; 
    "tag": "...", "message": "..."}  # e "error" quando a tentativa falhou
 
 Chave confirmada nunca é reenviada. Falha de envio fica `pending` e é reenviada na próxima
-transição ou por `sk_notify_events.py flush --run <run-dir>`. O envio é síncrono e curto
-(timeout ≤ 10 s); erro de rede não propaga para o comando de estado.
+transição (no máximo `MAX_PENDING_PER_TRANSITION` por transição) ou por
+`sk_notify_events.py flush --run <run-dir>`. Cada tentativa é gravada no ledger sob a trava
+(com fsync), antes de seguir para a próxima. `SKIPPER_NOTIFY_DISABLED` e
+`SKIPPER_NOTIFY_DRY_RUN` nunca confirmam envio: viram `pending` com erro explícito. O envio é
+síncrono e curto (timeout ≤ 10 s); erro de rede não propaga para o comando de estado.
 
 CLI:
-  sk_notify_events.py flush --run <run-dir>
+  sk_notify_events.py flush --run <run-dir> [--dry-run]
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ EVENTS = ("needs_user", "error", "unit_done", "user_story_done", "run_done")
 DONE_STATUSES = ("merged", "delivered")
 DEFAULT_EVENTS = list(EVENTS)
 LEDGER_FILENAME = "notify-ledger.jsonl"
+MAX_PENDING_PER_TRANSITION = 5
 TAGS = {
     "needs_user": "aguardando você",
     "error": "erro",
@@ -79,6 +83,19 @@ def _load_ledger(run_dir: Path) -> dict[str, dict]:
     return entries
 
 
+def _fsync_dir(run_dir: Path) -> None:
+    try:
+        fd = os.open(run_dir, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _write_ledger(run_dir: Path, entries: dict[str, dict]) -> None:
     path = run_dir / LEDGER_FILENAME
     fd, tmp_name = tempfile.mkstemp(prefix=".notify-ledger.", dir=run_dir, text=True)
@@ -86,7 +103,10 @@ def _write_ledger(run_dir: Path, entries: dict[str, dict]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             for entry in entries.values():
                 handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp_name, path)
+        _fsync_dir(run_dir)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -125,7 +145,29 @@ def _resolve_run_dir(state, context) -> Path | None:
     return None
 
 
-def _resolve_config(state, context) -> dict:
+def _log_config_error(run_dir, message: str) -> None:
+    if run_dir is None:
+        return
+    run_dir = Path(run_dir).expanduser()
+    clean = " ".join(str(message).split())
+    marker = f"config: [notify] inválida: {clean}"
+    try:
+        with _ledger_lock(run_dir):
+            log_path = run_dir / "notify.log"
+            try:
+                existing = log_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                existing = ""
+            if marker in existing:
+                return
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"[{stamp}] {marker}\n")
+    except OSError:
+        pass
+
+
+def _resolve_config(state, context, run_dir=None) -> dict:
     if isinstance(context, dict) and isinstance(context.get("config"), dict):
         return context["config"]
     canonical = None
@@ -138,8 +180,8 @@ def _resolve_config(state, context) -> dict:
             loaded = sk_config.try_load(canonical)
             if loaded is not None:
                 return loaded
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_config_error(run_dir, str(exc))
     try:
         import sk_config
 
@@ -164,15 +206,45 @@ def _resolve_sender(context):
     return send_notification
 
 
-def send_notification(run_dir, tag: str, message: str) -> bool:
-    """Envio padrão: `sk_state.notify` -> `notify.sh --run` (timeout curto)."""
+def _env_enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def send_notification(run_dir, tag: str, message: str):
+    """Envio padrão: `sk_state.notify` -> `notify.sh --run --no-local` (timeout curto).
+
+    `SKIPPER_NOTIFY_DISABLED` e `SKIPPER_NOTIFY_DRY_RUN` nunca contam como entrega:
+    devolvem falha explícita antes de chamar o `notify.sh` (o ledger fica `pending`).
+    """
+    if _env_enabled("SKIPPER_NOTIFY_DISABLED"):
+        return False, "notificação desativada por SKIPPER_NOTIFY_DISABLED (não conta como entrega)"
+    if _env_enabled("SKIPPER_NOTIFY_DRY_RUN"):
+        return False, "SKIPPER_NOTIFY_DRY_RUN ativo (não confirma envio)"
     try:
+        import inspect
+
         import sk_state
 
-        result = sk_state.notify(Path(run_dir), tag, message)
-        return result is not False
-    except Exception:
-        return False
+        target = sk_state.notify
+        kwargs = {}
+        try:
+            parameters = inspect.signature(target).parameters
+            if "no_local" in parameters or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            ):
+                kwargs["no_local"] = True
+        except (TypeError, ValueError):
+            pass
+        result = target(Path(run_dir), tag, message, **kwargs)
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"[:240]
+    if isinstance(result, tuple) and result and result[0] is False:
+        detail = result[1] if len(result) > 1 else "envio falhou"
+        return False, str(detail)[:240]
+    if result is False:
+        return False, "notify.sh falhou"
+    return True
 
 
 def _deliver(sender, run_dir: Path, tag: str, message: str):
@@ -425,9 +497,11 @@ def _specs_from_snapshots(
     return specs
 
 
-def _event_specs(state: dict, old, new, context: dict) -> list[dict]:
+def _event_specs(state: dict, old, new, context: dict, config: dict | None = None) -> list[dict]:
+    if config is None:
+        config = _resolve_config(state, context)
     if isinstance(old, dict) and isinstance(new, dict):
-        return _specs_from_snapshots(old, new, context, _resolve_config(state, context))
+        return _specs_from_snapshots(old, new, context, config)
     unit_raw = context.get("unit") if isinstance(context, dict) else None
     unit_id = None
     unit = None
@@ -444,16 +518,47 @@ def _event_specs(state: dict, old, new, context: dict) -> list[dict]:
             unit = _unit_by_id(state, unit_id)
         if unit is None and isinstance(context.get("unit"), dict):
             unit = context["unit"]
-        config = _resolve_config(state, context)
         event = _unit_event(config, state, old, new, unit_id, unit, context)
         if not event:
             return []
         return [_event_spec(event, state, old, new, unit_id, unit, context)]
-    config = _resolve_config(state, context)
     event = _run_event(old, new)
     if not event:
         return []
     return [_event_spec(event, state, old, new, None, None, context)]
+
+
+def _prepare_context(context):
+    if context is None:
+        return {}
+    if isinstance(context, (str, os.PathLike)):
+        return {"run_dir": context}
+    if isinstance(context, dict):
+        return context
+    return {}
+
+
+def _planned_specs(state, old, new, context, run_dir, config):
+    allowed = _allowed_events(config)
+    return [
+        spec
+        for spec in _event_specs(state, old, new, context, config)
+        if spec["event"] in allowed
+    ]
+
+
+def transition_has_event(state, old, new, context=None) -> bool:
+    """True se a transição tem evento permitido e ainda não confirmado no ledger."""
+    context = _prepare_context(context)
+    run_dir = _resolve_run_dir(state, context)
+    config = _resolve_config(state, context, run_dir=run_dir)
+    specs = _planned_specs(state, old, new, context, run_dir, config)
+    if not specs:
+        return False
+    if run_dir is None:
+        return True
+    entries = _load_ledger(run_dir)
+    return any(entries.get(spec["key"], {}).get("status") != "confirmed" for spec in specs)
 
 
 def _apply_attempt(entries: dict, entry: dict, sender, run_dir: Path) -> dict:
@@ -472,18 +577,12 @@ def _apply_attempt(entries: dict, entry: dict, sender, run_dir: Path) -> dict:
 
 def emit(state, old, new, context=None):
     """Emite as notificações da transição (sem nunca mutar `state`)."""
-    if context is None:
-        context = {}
-    elif isinstance(context, (str, os.PathLike)):
-        context = {"run_dir": context}
-    elif not isinstance(context, dict):
-        context = {}
+    context = _prepare_context(context)
     run_dir = _resolve_run_dir(state, context)
     if run_dir is None:
         return []
-    config = _resolve_config(state, context)
-    allowed = _allowed_events(config)
-    specs = [spec for spec in _event_specs(state, old, new, context) if spec["event"] in allowed]
+    config = _resolve_config(state, context, run_dir=run_dir)
+    specs = _planned_specs(state, old, new, context, run_dir, config)
     sender = _resolve_sender(context)
     results = []
     with _ledger_lock(run_dir):
@@ -491,9 +590,10 @@ def emit(state, old, new, context=None):
         pending_keys = [
             key for key, entry in entries.items() if entry.get("status") != "confirmed"
         ]
-        for key in pending_keys:
+        for key in pending_keys[:MAX_PENDING_PER_TRANSITION]:
             entry = dict(entries[key])
             results.append(dict(_apply_attempt(entries, entry, sender, run_dir)))
+            _write_ledger(run_dir, entries)
         for spec in specs:
             key = spec["key"]
             if key in entries:
@@ -512,12 +612,16 @@ def emit(state, old, new, context=None):
                 "message": spec["message"],
             }
             results.append(dict(_apply_attempt(entries, entry, sender, run_dir)))
-        _write_ledger(run_dir, entries)
+            _write_ledger(run_dir, entries)
     return results
 
 
-def flush(run_dir, state=None, config=None, notifier=None):
-    """Reenvia as notificações `pending` do ledger do run."""
+def flush(run_dir, state=None, config=None, notifier=None, dry_run: bool = False):
+    """Reenvia as notificações `pending` do ledger do run.
+
+    Com `dry_run=True`, apenas pré-visualiza os pendentes sem chamar o sender nem
+    tocar no ledger.
+    """
     run_dir = Path(run_dir).expanduser().resolve()
     if state is None:
         try:
@@ -529,6 +633,19 @@ def flush(run_dir, state=None, config=None, notifier=None):
     else:
         context = {"run_dir": run_dir, "config": config}
     sender = _resolve_sender(context)
+    if dry_run:
+        entries = _load_ledger(run_dir)
+        pending = [
+            key for key, entry in entries.items() if entry.get("status") != "confirmed"
+        ]
+        return {
+            "run_dir": str(run_dir),
+            "dry_run": True,
+            "retried": 0,
+            "would_retry": len(pending),
+            "confirmed": [],
+            "pending": pending,
+        }
     retried, confirmed, pending = 0, [], []
     with _ledger_lock(run_dir):
         entries = _load_ledger(run_dir)
@@ -538,15 +655,15 @@ def flush(run_dir, state=None, config=None, notifier=None):
                 continue
             entry = dict(entry)
             updated = _apply_attempt(entries, entry, sender, run_dir)
+            _write_ledger(run_dir, entries)
             retried += 1
             if updated.get("status") == "confirmed":
                 confirmed.append(key)
             else:
                 pending.append(key)
-        if retried:
-            _write_ledger(run_dir, entries)
     return {
         "run_dir": str(run_dir),
+        "dry_run": False,
         "retried": retried,
         "confirmed": confirmed,
         "pending": pending,
@@ -559,6 +676,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_flush = sub.add_parser("flush", help="reenvia notificações pending do ledger do run")
     p_flush.add_argument("--run", required=True)
     p_flush.add_argument("--config", help="adaptador explícito (informativo; notify.sh resolve o run)")
+    p_flush.add_argument(
+        "--dry-run", action="store_true",
+        help="pré-visualiza pendentes sem chamar o sender nem tocar no ledger",
+    )
     return parser
 
 
@@ -574,7 +695,7 @@ def main(argv=None) -> int:
             except Exception as exc:
                 print(f"sk_notify_events: {exc}", file=sys.stderr)
                 return 2
-        result = flush(args.run, config=config)
+        result = flush(args.run, config=config, dry_run=getattr(args, "dry_run", False))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     return 2

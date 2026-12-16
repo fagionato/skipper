@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import sk_notify_events
 import sk_state
 import sk_unit
 
@@ -102,23 +103,6 @@ echo "make $1 ok"
 def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
-
-
-_NOTIFY_ENV_BACKUP = None
-
-
-def setUpModule():
-    global _NOTIFY_ENV_BACKUP
-    _NOTIFY_ENV_BACKUP = os.environ.get("SKIPPER_NOTIFY_DISABLED")
-    os.environ["SKIPPER_NOTIFY_DISABLED"] = "1"
-
-
-def tearDownModule():
-    if _NOTIFY_ENV_BACKUP is None:
-        os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
-    else:
-        os.environ["SKIPPER_NOTIFY_DISABLED"] = _NOTIFY_ENV_BACKUP
-
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -143,6 +127,15 @@ class Base(unittest.TestCase):
         notes = mock.patch.object(sk_state, "notify")
         self.notify = notes.start()
         self.addCleanup(notes.stop)
+        # Caminho de notificação dos testes: chama o `sk_state.notify` mockado
+        # (o fail-safe de `tests/__init__.py` desliga o envio real).
+        sender = mock.patch.object(
+            sk_notify_events,
+            "send_notification",
+            side_effect=lambda run_dir, tag, message: sk_state.notify(run_dir, tag, message),
+        )
+        sender.start()
+        self.addCleanup(sender.stop)
 
         sh(root, "git", "init", "-q", "--bare", "-b", "main", "origin.git")
         sh(root, "git", "clone", "-q", "origin.git", "demo")
@@ -2760,6 +2753,61 @@ class MergeTests(Base):
         again = self.ok("merge")
         self.assertFalse(again["cleanup_pending"])
         self.assertEqual(self.notify.call_count, 1)
+
+    def test_notificado_so_quando_evento_de_unidade_e_permitido(self):
+        self.prready()
+        out = self.ok("merge")
+        self.assertIn("notificado", out["done"])
+
+    def test_notificado_ausente_quando_evento_e_filtrado(self):
+        fixture = (Path(__file__).resolve().parent / "fixtures" / "ios-android.skipper.toml").read_text(encoding="utf-8")
+        self.write_config(fixture + '\n[notify]\nevents = ["needs_user"]\n')
+        self.prready()
+        out = self.ok("merge")
+        self.assertNotIn("notificado", out["done"])
+        self.assertEqual(self.notify.call_count, 0)
+
+    def test_envio_do_merge_ocorre_depois_de_liberar_travas_de_estado_e_entrega(self):
+        from contextlib import contextmanager
+
+        active = {"file": 0, "delivery": 0}
+        original_file = sk_state.file_lock
+        original_delivery = sk_state.delivery_lock
+
+        @contextmanager
+        def file_wrap(path):
+            active["file"] += 1
+            try:
+                with original_file(path):
+                    yield
+            finally:
+                active["file"] -= 1
+
+        @contextmanager
+        def delivery_wrap(path):
+            active["delivery"] += 1
+            try:
+                with original_delivery(path):
+                    yield
+            finally:
+                active["delivery"] -= 1
+
+        sent = []
+
+        def sender(run_dir, tag, message):
+            sent.append((active["file"], active["delivery"], tag, message))
+            return True
+
+        self.prready()
+        with (
+            mock.patch.object(sk_state, "file_lock", file_wrap),
+            mock.patch.object(sk_state, "delivery_lock", delivery_wrap),
+            mock.patch.object(sk_notify_events, "send_notification", side_effect=sender),
+        ):
+            out = self.ok("merge")
+        self.assertIn("notificado", out["done"])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual((sent[0][0], sent[0][1]), (0, 0))
 
     def test_not_mergeable_does_not_retry(self):
         self.prready()

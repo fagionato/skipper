@@ -130,15 +130,12 @@ send_local() { # <titulo> <texto>
 }
 
 thread_id_for_project() {
-  local value=""
+  local value="" lookup="${PROJECT_LOOKUP_NAME:-$PROJECT_NAME}"
   if [ -n "${PROJECT_ID:-}" ]; then
     value="$(conf_get "telegram.projects.$PROJECT_ID.message_thread_id")"
   fi
-  if [ -z "$value" ] && [ -n "${PROJECT_NAME:-}" ]; then
-    value="$(conf_get "telegram.projects.$PROJECT_NAME.message_thread_id")"
-  fi
-  if [ -z "$value" ] && [ -n "${PROJECT_NAME:-}" ]; then
-    value="$(python3 - "$CONF" "$PROJECT_NAME" <<'PY' 2>/dev/null || true
+  if [ -z "$value" ] && [ -n "$lookup" ]; then
+    value="$(python3 - "$CONF" "$lookup" <<'PY' 2>/dev/null || true
 import json, re, sys
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -164,9 +161,6 @@ for key, entry in projects.items():
 PY
 )"
   fi
-  if [ -z "$value" ] && [ -n "${PROJECT_ID:-}" ]; then
-    value="$(conf_get "telegram.projects.$PROJECT_ID.message_thread_id")"
-  fi
   if [ -z "$value" ] && [ -n "${PROJECT_CONFIG_THREAD:-}" ]; then
     value="$PROJECT_CONFIG_THREAD"
   fi
@@ -180,13 +174,13 @@ send_telegram() { # <texto>; motivo da falha vai para stderr
   local text="$1" chat tok resp rc thread
   chat="$(conf_get telegram.chat_id)"
   [ -n "$chat" ] || { echo "sem chat_id configurado (rode discover-chat)" >&2; return 1; }
-  tok="$(token_value)" || { echo "token do bot ausente/vazio ($(token_file_path))" >&2; return 1; }
+  tok="$(token_value)" || { echo "token do bot ausente/vazio (arquivo de token ausente ou vazio)" >&2; return 1; }
   thread="$(thread_id_for_project)"
   if [ -n "$thread" ]; then
-    resp="$(curl -fsS --max-time 10 -X POST "$API_BASE/bot$tok/sendMessage" \
+    resp="$(curl -fsS --max-time 5 -X POST "$API_BASE/bot$tok/sendMessage" \
         -d chat_id="$chat" -d message_thread_id="$thread" --data-urlencode text="$text" 2>&1)"
   else
-    resp="$(curl -fsS --max-time 10 -X POST "$API_BASE/bot$tok/sendMessage" \
+    resp="$(curl -fsS --max-time 5 -X POST "$API_BASE/bot$tok/sendMessage" \
         -d chat_id="$chat" --data-urlencode text="$text" 2>&1)"
   fi
   rc=$?
@@ -333,10 +327,12 @@ done
 PROJECT_NAME=""
 PROJECT_ID=""
 STATE_PROJECT_NAME=""
+PROJECT_LOOKUP_NAME=""
 PROJECT_CONFIG_THREAD=""
 if [ -n "$RUN_DIR" ] && [ "$RUN_DIR" != "-" ] && [ -f "$RUN_DIR/state.json" ]; then
   state_project="$(python3 - "$RUN_DIR/state.json" "$SCRIPT_DIR" <<'PY' 2>/dev/null || true
 import json, os, sys
+from pathlib import Path
 try:
     state = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception:
@@ -353,32 +349,52 @@ label = name
 thread = ""
 canonical = ((state.get("repo") or {}).get("canonical_dir")
              if isinstance(state, dict) else None)
+cfg_error = None
 if canonical:
     try:
         sys.path.insert(0, sys.argv[2])
         import sk_config
         cfg = sk_config.try_load(canonical)
-    except Exception:
+    except Exception as exc:
         cfg = None
+        cfg_error = exc
     notify = (cfg or {}).get("notify") or {}
     label = notify.get("project_label") or name
     value = notify.get("telegram_thread_id")
     thread = "" if value in (None, "") else str(value)
+if cfg_error is not None:
+    try:
+        from datetime import datetime
+        log_path = Path(sys.argv[1]).parent / "notify.log"
+        marker = "config: [notify] inválida: " + " ".join(str(cfg_error).split())
+        try:
+            existing = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            existing = ""
+        if marker not in existing:
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"[{stamp}] {marker}\n")
+    except Exception:
+        pass
 print(chr(31).join((str(pid), str(label), str(thread), str(name))))
 PY
 )"
   if [ -n "$state_project" ]; then
     IFS=$'\x1f' read -r PROJECT_ID state_label PROJECT_CONFIG_THREAD STATE_PROJECT_NAME <<< "$state_project"
     PROJECT_NAME="$state_label"
+    PROJECT_LOOKUP_NAME="$STATE_PROJECT_NAME"
   fi
 fi
 if [ -n "$PROJECT_ARG" ]; then
   if [ "$PROJECT_NAME" != "$PROJECT_ARG" ] && [ "$STATE_PROJECT_NAME" != "$PROJECT_ARG" ]; then
     PROJECT_ID=""
     PROJECT_CONFIG_THREAD=""
+    PROJECT_LOOKUP_NAME="$PROJECT_ARG"
   fi
   PROJECT_NAME="$PROJECT_ARG"
 fi
+[ -n "$PROJECT_LOOKUP_NAME" ] || PROJECT_LOOKUP_NAME="${STATE_PROJECT_NAME:-$PROJECT_NAME}"
 [ -n "$PROJECT_NAME" ] || PROJECT_NAME="Skipper"
 
 case "$MODE" in

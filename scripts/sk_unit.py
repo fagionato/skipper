@@ -220,15 +220,15 @@ class Ctx:
         return self.unit.get("worktree")
 
     def mutate(self, fn):
-        """Aplica fn(state, unit) sob file_lock e grava; notifica transições de unidade."""
+        """Aplica fn(state, unit) sob file_lock e grava; notifica fora da trava."""
         with sk_state.file_lock(self.run_dir):
             state = sk_state.load_state(self.run_dir)
             before = sk_state.unit_snapshots(state)
             self.idx = next(i for i, unit in enumerate(state["queue"]) if unit["id"] == self.unit_id)
             fn(state, state["queue"][self.idx])
             sk_state.save_state(self.run_dir, state)
-            sk_state.emit_unit_transitions(self.run_dir, state, before)
             self.state = state
+        return sk_state.emit_unit_transitions(self.run_dir, state, before)
 
     def heartbeat(self):
         def beat(state, _unit):
@@ -797,7 +797,7 @@ def cmd_review_final(ctx: Ctx, args):
 
 def final_review_start(run_dir, unit_id, worktree, correction_round=None, author_approved=None):
     """Adaptador comum aos runners oficiais e ao comando usado para revisão nativa."""
-    with sk_state.delivery_lock(Path(run_dir)):
+    with sk_state.notify_batch(), sk_state.delivery_lock(Path(run_dir)):
         ctx = Ctx(argparse.Namespace(cmd="review-final", run=str(run_dir), unit=unit_id))
         if Path(worktree).resolve() != Path(ctx.profile.review_worktree(ctx)).resolve():
             raise Usage("worktree da revisão difere da registrada")
@@ -807,7 +807,7 @@ def final_review_start(run_dir, unit_id, worktree, correction_round=None, author
 
 
 def final_review_finish(run_dir, unit_id, ticket, result_file):
-    with sk_state.delivery_lock(Path(run_dir)):
+    with sk_state.notify_batch(), sk_state.delivery_lock(Path(run_dir)):
         ctx = Ctx(argparse.Namespace(cmd="review-final", run=str(run_dir), unit=unit_id))
         cmd_review_final(ctx, argparse.Namespace(start=False, finish=ticket["review_id"], cancel=None, triage=None,
                                                 result=str(result_file)))
@@ -848,10 +848,10 @@ def finish_merged(ctx: Ctx, pr: dict, pending: bool):
         if state.get("current_us") == ctx.unit_id:
             state["current_us"] = None
 
-    ctx.mutate(record)
+    notified = ctx.mutate(record)
     ctx.done.append("estado")
     delivered_now = not (post_merge and not ctx.unit.get("documentation_synced"))
-    if delivered_now and not already:
+    if delivered_now and not already and notified:
         # A notificação é disparada pela transição persistida em `emit_unit_transitions`
         # (ledger/deduplicação de `sk_notify_events`), não por um gancho manual.
         ctx.done.append("notificado")
@@ -1067,7 +1067,7 @@ def main(argv=None) -> int:
         ctx = Ctx(args)
         code, failed = 0, None
         try:
-            with sk_state.delivery_lock(ctx.run_dir):
+            with sk_state.notify_batch(), sk_state.delivery_lock(ctx.run_dir):
                 ctx.state = sk_state.load_state(ctx.run_dir)
                 ctx.idx = next(i for i, unit in enumerate(ctx.state["queue"]) if unit["id"] == ctx.unit_id)
                 _refresh_context(ctx)

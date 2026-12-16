@@ -223,11 +223,11 @@ class EventMappingTests(unittest.TestCase):
         before = json.dumps(state, sort_keys=True)
         write_json(self.run_dir / "state.json", state)
         out = io.StringIO()
-        with mock.patch.object(sk_state, "notify", return_value=True) as notify:
+        with mock.patch.object(ne, "send_notification", return_value=True) as sender:
             with contextlib.redirect_stdout(out):
                 code = ne.main(["flush", "--run", str(self.run_dir)])
         self.assertEqual(code, 0)
-        self.assertTrue(notify.called)
+        self.assertTrue(sender.called)
         payload = json.loads(out.getvalue())
         self.assertEqual(payload["retried"], 1)
         self.assertEqual(ledger(self.run_dir)[0]["status"], "confirmed")
@@ -242,7 +242,11 @@ class EventMappingTests(unittest.TestCase):
                                    "merged_at": "2026-01-01T00:00:00Z"}
         sk_state.save_state(self.run_dir, state)
         with mock.patch.object(sk_state, "notify", return_value=True) as notify:
-            sk_state.emit_unit_transitions(self.run_dir, state, before)
+            with mock.patch.object(
+                ne, "send_notification",
+                side_effect=lambda run_dir, tag, message: sk_state.notify(run_dir, tag, message),
+            ):
+                sk_state.emit_unit_transitions(self.run_dir, state, before)
         self.assertEqual(notify.call_count, 1)
         tag, message = notify.call_args.args[1], notify.call_args.args[2]
         self.assertEqual(tag, "unidade concluída")
@@ -274,7 +278,7 @@ class StateIntegrationTests(unittest.TestCase):
                 sent.append((tag, message))
                 return True
 
-            with mock.patch.object(sk_state, "notify", side_effect=fake_notify):
+            with mock.patch.object(ne, "send_notification", side_effect=fake_notify):
                 with contextlib.redirect_stdout(io.StringIO()):
                     sk_state.cmd_fail(type("A", (), {
                         "run": str(run_dir), "step": "gate", "message": "vermelho",
@@ -304,6 +308,338 @@ class StateIntegrationTests(unittest.TestCase):
                 json.loads((run_dir / "state.json").read_text(encoding="utf-8"))["status"],
                 "completed",
             )
+
+
+class ReviewFixesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        self.default_config = DEFAULT_CONFIG
+
+    def test_disabled_and_dry_run_are_pending_with_explicit_error_and_never_call_notify(self):
+        for index, env_name in enumerate(("SKIPPER_NOTIFY_DISABLED", "SKIPPER_NOTIFY_DRY_RUN")):
+            with self.subTest(env=env_name):
+                run_dir = self.root / f"run-{index}"
+                run_dir.mkdir()
+                state = make_state(waiting={"reason": "dúvida"})
+                before = json.dumps(state, sort_keys=True)
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
+                    os.environ.pop("SKIPPER_NOTIFY_DRY_RUN", None)
+                    os.environ[env_name] = "1"
+                    with mock.patch.object(sk_state, "notify") as notify:
+                        with mock.patch.object(sk_state.subprocess, "run") as subprocess_run:
+                            results = ne.emit(
+                                state, "running", "waiting_user",
+                                {"run_dir": run_dir, "config": self.default_config},
+                            )
+                notify.assert_not_called()
+                subprocess_run.assert_not_called()
+                self.assertEqual(results[0]["status"], "pending")
+                self.assertIn(env_name, results[0]["error"])
+                entries = ledger(run_dir)
+                self.assertEqual(entries[0]["status"], "pending")
+                self.assertNotEqual(entries[0]["status"], "confirmed")
+                self.assertIn(env_name, entries[0]["error"])
+                self.assertEqual(json.dumps(state, sort_keys=True), before)
+
+    def test_flush_dry_run_previews_without_touching_ledger_or_calling_sender(self):
+        failing = FakeSender(results=[False])
+        state = make_state(waiting={"reason": "dúvida"})
+        ne.emit(state, "running", "waiting_user",
+                {"run_dir": self.run_dir, "config": self.default_config, "notifier": failing})
+        ledger_path = self.run_dir / ne.LEDGER_FILENAME
+        before = ledger_path.read_bytes()
+        out = io.StringIO()
+        with mock.patch.object(ne, "send_notification", side_effect=AssertionError("não enviar")) as sender:
+            with contextlib.redirect_stdout(out):
+                code = ne.main(["flush", "--run", str(self.run_dir), "--dry-run"])
+        self.assertEqual(code, 0)
+        sender.assert_not_called()
+        self.assertEqual(ledger_path.read_bytes(), before)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["dry_run"])
+        self.assertEqual(payload["would_retry"], 1)
+        self.assertEqual(payload["retried"], 0)
+        self.assertEqual(len(payload["pending"]), 1)
+
+    def test_flush_with_dry_run_env_stays_pending_and_never_confirms(self):
+        failing = FakeSender(results=[False])
+        state = make_state(waiting={"reason": "dúvida"})
+        ne.emit(state, "running", "waiting_user",
+                {"run_dir": self.run_dir, "config": self.default_config, "notifier": failing})
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
+            os.environ["SKIPPER_NOTIFY_DRY_RUN"] = "1"
+            with mock.patch.object(sk_state, "notify") as notify:
+                result = ne.flush(self.run_dir, state=state)
+        notify.assert_not_called()
+        self.assertEqual(result["retried"], 1)
+        self.assertEqual(result["confirmed"], [])
+        self.assertEqual(len(result["pending"]), 1)
+        entry = ledger(self.run_dir)[0]
+        self.assertEqual(entry["status"], "pending")
+        self.assertIn("SKIPPER_NOTIFY_DRY_RUN", entry["error"])
+
+    def test_ledger_write_fsyncs_and_survives_kill_between_attempts_without_resending_confirmed(self):
+        fsync_dir = self.root / "run-fsync"
+        fsync_dir.mkdir()
+        with mock.patch.object(ne.os, "fsync", wraps=os.fsync) as fsync:
+            ne._write_ledger(fsync_dir, {
+                "k": {"key": "k", "event": "error", "status": "pending", "attempts": 0,
+                      "at": "t", "tag": "erro", "message": "m"},
+            })
+        self.assertGreaterEqual(fsync.call_count, 1)
+
+        failing = FakeSender(results=[False, False, False])
+        error_state = make_state(error={"step": "gate", "message": "falhou", "at": "1"})
+        ne.emit(error_state, "running", "error",
+                {"run_dir": self.run_dir, "config": self.default_config, "notifier": failing})
+        wait_state = make_state(waiting={"reason": "duvida"})
+        ne.emit(wait_state, "running", "waiting_user",
+                {"run_dir": self.run_dir, "config": self.default_config, "notifier": failing})
+        keys = [entry["key"] for entry in ledger(self.run_dir)]
+        self.assertEqual(len(keys), 2)
+
+        class InterruptOnSecond:
+            def __init__(self):
+                self.calls = []
+
+            def __call__(self, run_dir, tag, message):
+                self.calls.append((tag, message))
+                if len(self.calls) == 1:
+                    return True
+                raise KeyboardInterrupt("kill no meio do laço")
+
+        killer = InterruptOnSecond()
+        with self.assertRaises(KeyboardInterrupt):
+            ne.flush(self.run_dir, state=wait_state, notifier=killer)
+        entries = {entry["key"]: entry for entry in ledger(self.run_dir)}
+        self.assertEqual(entries[keys[0]]["status"], "confirmed")
+        self.assertEqual(entries[keys[1]]["status"], "pending")
+
+        fixed = FakeSender()
+        result = ne.flush(self.run_dir, state=wait_state, notifier=fixed)
+        self.assertEqual(result["retried"], 1)
+        self.assertEqual(len(fixed.calls), 1)
+        self.assertNotIn(entries[keys[0]]["message"], fixed.calls[0][2])
+        self.assertIn(entries[keys[1]]["message"], fixed.calls[0][2])
+        entries = {entry["key"]: entry for entry in ledger(self.run_dir)}
+        self.assertEqual(entries[keys[0]]["status"], "confirmed")
+        self.assertEqual(entries[keys[1]]["status"], "confirmed")
+
+    def test_pending_retry_cap_per_transition_keeps_rest_for_next_flush(self):
+        state = make_state()
+        state["queue"][0].update(status="merged", kind="story")
+        failing = FakeSender(results=[False] * 100)
+        for index in range(7):
+            ne.emit(state, "in_progress", "merged", {
+                "run_dir": self.run_dir, "config": self.default_config, "notifier": failing,
+                "unit": "US-001", "kind": "story", "transition_id": f"t{index}",
+            })
+        self.assertEqual(sum(1 for e in ledger(self.run_dir) if e["status"] == "pending"), 7)
+        success = FakeSender()
+        ne.emit(state, "in_progress", "merged", {
+            "run_dir": self.run_dir, "config": self.default_config, "notifier": success,
+            "unit": "US-001", "kind": "story", "transition_id": "t-new",
+        })
+        # 5 pendings retomados + o evento novo; os outros 2 pendings ficam para depois.
+        self.assertEqual(len(success.calls), 6)
+        statuses = [e["status"] for e in ledger(self.run_dir)]
+        self.assertEqual(statuses.count("confirmed"), 6)
+        self.assertEqual(statuses.count("pending"), 2)
+        remaining = FakeSender()
+        result = ne.flush(self.run_dir, state=state, notifier=remaining)
+        self.assertEqual(result["retried"], 2)
+        self.assertEqual(len(remaining.calls), 2)
+        self.assertTrue(all(e["status"] == "confirmed" for e in ledger(self.run_dir)))
+
+    def test_default_sender_optout_uses_no_local_and_curl_timeout_below_subprocess(self):
+        home = self.root / "home"
+        run_dir = self.root / "run-send"
+        run_dir.mkdir()
+        state = make_state(waiting={"reason": "duvida"})
+        write_json(run_dir / "state.json", state)
+        write_json(home / ".config/secretaria/skipper-notify.json", {
+            "telegram": {"chat_id": "42", "token_file": str(self.root / "token")},
+            "local": {"enabled": True},
+        })
+        (self.root / "token").write_text("111:fromfile\n", encoding="utf-8")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        curl_log = self.root / "curl.log"
+        osa_log = self.root / "osa.log"
+        curl = bin_dir / "curl"
+        curl.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CURL_LOG\"\nprintf '{\"ok\":true}'\n",
+            encoding="utf-8",
+        )
+        curl.chmod(0o755)
+        osascript = bin_dir / "osascript"
+        osascript.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$OSA_LOG\"\n",
+            encoding="utf-8",
+        )
+        osascript.chmod(0o755)
+        env = {
+            "HOME": str(home),
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "CURL_LOG": str(curl_log),
+            "OSA_LOG": str(osa_log),
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            results = ne.emit(state, "running", "waiting_user",
+                              {"run_dir": run_dir, "config": self.default_config})
+        self.assertEqual(results[0]["status"], "confirmed")
+        curl_args = curl_log.read_text(encoding="utf-8")
+        self.assertIn("/sendMessage", curl_args)
+        self.assertIn("--max-time", curl_args)
+        self.assertIn("--max-time\n5", curl_args)
+        self.assertIn("[Demo · skipper] aguardando você", curl_args)
+        self.assertFalse(osa_log.exists())
+        self.assertEqual(ledger(run_dir)[0]["status"], "confirmed")
+
+    def test_state_locks_are_released_before_sending(self):
+        from contextlib import contextmanager
+
+        sent = []
+        active = {"file": 0, "delivery": 0}
+        original_file = sk_state.file_lock
+        original_delivery = sk_state.delivery_lock
+
+        @contextmanager
+        def file_wrap(path):
+            active["file"] += 1
+            try:
+                with original_file(path):
+                    yield
+            finally:
+                active["file"] -= 1
+
+        @contextmanager
+        def delivery_wrap(path):
+            active["delivery"] += 1
+            try:
+                with original_delivery(path):
+                    yield
+            finally:
+                active["delivery"] -= 1
+
+        def sender(run_dir, tag, message):
+            sent.append((active["file"], active["delivery"], tag, message))
+            return True
+
+        sk_state.save_state(self.run_dir, make_state(status="running"))
+        with (
+            mock.patch.object(sk_state, "file_lock", file_wrap),
+            mock.patch.object(sk_state, "delivery_lock", delivery_wrap),
+            mock.patch.object(ne, "send_notification", side_effect=sender),
+        ):
+            with contextlib.redirect_stdout(io.StringIO()):
+                sk_state.cmd_set(type("A", (), {
+                    "run": str(self.run_dir), "path": "status",
+                    "value": '"waiting_user"',
+                })())
+                sk_state.cmd_fail(type("A", (), {
+                    "run": str(self.run_dir), "step": "gate",
+                    "message": "falhou", "unit": None, "evidence": None,
+                })())
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(all(entry[0] == 0 and entry[1] == 0 for entry in sent), sent)
+
+    def test_claim_watchdog_timeout_sends_only_error_event_with_step_in_message(self):
+        recovery = {
+            "mode": "cron", "cron_id": "cron-1", "attempts": 3, "max_attempts": 3,
+            "stall_seconds": 120, "cooldown_seconds": 300,
+            "last_attempt_epoch": 100, "heartbeat_seen": 0,
+        }
+        state = make_state(status="running", recovery=recovery, last_heartbeat_epoch=0)
+        sk_state.save_state(self.run_dir, state)
+        sent = []
+
+        def sender(run_dir, tag, message):
+            sent.append((tag, message))
+            return True
+
+        with (
+            mock.patch.object(sk_state.sk_quota, "check",
+                              return_value={"action": "continue", "warnings": []}),
+            mock.patch.object(ne, "send_notification", side_effect=sender),
+            mock.patch.object(sk_state, "notify", side_effect=AssertionError("manual duplicado")),
+        ):
+            result = sk_state.claim(self.run_dir, "cron-1", 1000000)
+        self.assertEqual((result["action"], result["reason"]), ("stop", "resume_limit"))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "erro")
+        self.assertIn("watchdog_timeout", sent[0][1])
+        self.assertEqual([e["event"] for e in ledger(self.run_dir)], ["error"])
+
+    def test_invalid_notify_config_logs_once_and_keeps_default_fallback(self):
+        repo = self.root / "repo-invalid"
+        repo.mkdir()
+        (repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n\n'
+            "[notify]\ndesconhecido = 1\n",
+            encoding="utf-8",
+        )
+        state = make_state(status="running")
+        state["repo"] = {"canonical_dir": str(repo)}
+        sender = FakeSender()
+        ne.emit(state, "running", "error",
+                {"run_dir": self.run_dir, "notifier": sender})
+        ne.emit(state, "running", "waiting_user",
+                {"run_dir": self.run_dir, "notifier": sender})
+        log = (self.run_dir / "notify.log").read_text(encoding="utf-8")
+        self.assertEqual(log.count("config: [notify] inválida:"), 1)
+        self.assertIn("notify.desconhecido", log)
+        self.assertEqual(len(sender.calls), 2)
+
+
+class StepAndFailSafeTests(unittest.TestCase):
+    def test_cmd_step_passes_through_emit_unit_transitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
+            state = make_state(status="running")
+            state["queue"] = [{
+                "id": "BUG-224", "title": "Bug", "kind": "bug", "status": "pending",
+                "execution_plan": {
+                    "current_step": None,
+                    "steps": [{"id": "E1", "title": "Step", "briefing": "x",
+                               "status": "pending", "entry_sha": None, "exit_sha": None,
+                               "agents": [], "findings": [],
+                               "rounds": {"review": 0, "fix": 0},
+                               "evidence": None, "handoff": None}],
+                },
+            }]
+            sk_state.save_state(run_dir, state)
+            with mock.patch.object(sk_state, "emit_unit_transitions", return_value=0) as emit:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sk_state.cmd_step(type("A", (), {
+                        "run": str(run_dir), "unit": "BUG-224", "step": "E1",
+                        "action": "start", "commit": "a" * 40,
+                    })())
+            self.assertEqual(emit.call_count, 1)
+            args = emit.call_args.args
+            self.assertEqual(args[0], run_dir.resolve())
+            self.assertEqual(args[1]["queue"][0]["status"], "in_progress")
+            self.assertEqual(args[2]["BUG-224"]["status"], "pending")
+
+    def test_tests_package_sets_fail_safe_env_by_default_and_allows_optout(self):
+        scripts = Path(__file__).resolve().parents[1]
+        base_env = {key: value for key, value in os.environ.items()
+                    if key != "SKIPPER_NOTIFY_DISABLED"}
+        code = (
+            f"import sys, os; sys.path.insert(0, {str(scripts)!r}); "
+            "import tests; print(os.environ.get('SKIPPER_NOTIFY_DISABLED'))"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], env=base_env,
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "1")
 
 
 class NetworkFailureTests(unittest.TestCase):

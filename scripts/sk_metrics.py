@@ -942,14 +942,19 @@ def find_muse_session_path(session, home=None):
     return found[0] if len(found) == 1 else None
 
 
-def find_claude_transcript(session, projects=None):
+def _claude_transcript_matches(session, projects=None):
     if not UUID_RE.match(str(session or "")):
-        return None
+        return []
     projects = projects or claude_profile.projects_dir()
     if not projects.is_dir():
-        return None
-    found = sorted(projects.glob(f"*/{session}.jsonl"))
-    return found[0] if found else None
+        return []
+    return sorted(projects.glob(f"*/{session}.jsonl"))
+
+
+def find_claude_transcript(session, projects=None):
+    """Transcrição Claude única para a sessão; vários candidatos são ambíguos (None)."""
+    found = _claude_transcript_matches(session, projects)
+    return found[0] if len(found) == 1 else None
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1126,15 +1131,20 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
         explicit = agent.get("harness") or agent.get("runner_harness")
         if explicit in ("muse", "codex", "claude", "opencode", "dsh"):
             kind = explicit
+    claude_ambiguous = 0
     if kind is None and session and UUID_RE.match(str(session)):
         if find_codex_rollout(str(session), getattr(sources, "codex", None)):
             kind = "codex"
         elif find_muse_session_path(str(session)):
             kind = "muse"
-        elif find_claude_transcript(str(session), getattr(sources, "projects", None)):
-            kind = "claude"
-    if transcript and kind is None:
-        kind = "codex"
+        else:
+            matches = _claude_transcript_matches(
+                str(session), getattr(sources, "projects", None)
+            )
+            if len(matches) == 1:
+                kind = "claude"
+            elif len(matches) > 1:
+                claude_ambiguous = len(matches)
     entry = {
         "role": agent.get("role"),
         "profile_role": agent.get("profile_role"),
@@ -1175,6 +1185,12 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
         return entry
     if blocked:
         warnings.append(f"{label}: sessão compartilhada com outra entrada sem started_at; tokens atribuídos só à primeira")
+        return entry
+    if kind is None and claude_ambiguous:
+        warnings.append(
+            f"{label}: transcrição do Claude ambígua para {str(session)[:12]}… "
+            f"({claude_ambiguous} candidatos)"
+        )
         return entry
     try:
         if kind == "opencode":

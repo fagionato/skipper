@@ -344,8 +344,8 @@ def _mutate_state(run_dir: Path, fn):
         before = sk_state.unit_snapshots(state)
         result = fn(state)
         sk_state.save_state(run_dir, state)
-        sk_state.emit_unit_transitions(run_dir, state, before)
-        return result
+    sk_state.emit_unit_transitions(run_dir, state, before)
+    return result
 
 
 def _mutate_unit(run_dir: Path, unit_id: str, fn):
@@ -677,6 +677,20 @@ def _cleanup_docs_worktree(
 
 
 def sync_docs(
+    run_dir,
+    unit_id: str,
+    *,
+    config=None,
+    pr=None,
+    lock_delivery: bool = True,
+):
+    with sk_state.notify_batch():
+        return _sync_docs_impl(
+            run_dir, unit_id, config=config, pr=pr, lock_delivery=lock_delivery
+        )
+
+
+def _sync_docs_impl(
     run_dir,
     unit_id: str,
     *,

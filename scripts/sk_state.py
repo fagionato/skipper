@@ -154,27 +154,53 @@ def now_epoch() -> int:
 
 _RUN_DIR_CTX = contextvars.ContextVar("skipper_run_dir", default=None)
 _UNIT_CTX = contextvars.ContextVar("skipper_unit_transition", default=None)
+_DEFERRED_EMITS = contextvars.ContextVar("skipper_deferred_emits", default=None)
 
 
-def emit_transition(state, old, new):
-    """Ponto único da transição de status: notifica via `sk_notify_events.emit`.
-
-    O envio é best-effort e síncrono curto; nenhuma falha de rede ou ledger pode
-    derrubar o comando de estado.
-    """
+def _deliver_emit(state, old, new, context):
     try:
         import sk_notify_events
 
-        context = {}
-        run_dir = _RUN_DIR_CTX.get()
-        if run_dir is not None:
-            context["run_dir"] = run_dir
-        unit_ctx = _UNIT_CTX.get()
-        if isinstance(unit_ctx, dict):
-            context.update(unit_ctx)
-        sk_notify_events.emit(state, old, new, context)
+        return sk_notify_events.emit(state, old, new, context)
     except Exception:
-        pass
+        return []
+
+
+@contextmanager
+def notify_batch():
+    """Adia os acontecimentos para emitir depois de liberar as travas de estado/entrega."""
+    existing = _DEFERRED_EMITS.get()
+    if existing is not None:
+        yield existing
+        return
+    batch = []
+    token = _DEFERRED_EMITS.set(batch)
+    try:
+        yield batch
+    finally:
+        _DEFERRED_EMITS.reset(token)
+        for state_copy, old, new, context in batch:
+            _deliver_emit(state_copy, old, new, context)
+
+
+def emit_transition(state, old, new):
+    """Ponto único da transição de status: agenda/notifica via `sk_notify_events.emit`.
+
+    Dentro de `notify_batch` o snapshot é enfileirado e o envio só ocorre depois de
+    liberar as travas; fora dele o envio é imediato. Falha de rede/ledger não propaga.
+    """
+    context = {}
+    run_dir = _RUN_DIR_CTX.get()
+    if run_dir is not None:
+        context["run_dir"] = run_dir
+    unit_ctx = _UNIT_CTX.get()
+    if isinstance(unit_ctx, dict):
+        context.update(unit_ctx)
+    batch = _DEFERRED_EMITS.get()
+    if batch is not None:
+        batch.append((copy.deepcopy(state), old, new, copy.deepcopy(context)))
+        return None
+    _deliver_emit(state, old, new, context)
     return None
 
 
@@ -216,8 +242,12 @@ def unit_snapshots(state: dict) -> dict:
     return snapshots
 
 
-def emit_unit_transitions(run_dir: Path, state: dict, before: dict):
-    """Chama `emit_transition` para cada unidade cujo status/sync mudou após salvar."""
+def emit_unit_transitions(run_dir: Path, state: dict, before: dict) -> int:
+    """Chama `emit_transition` para cada unidade cujo status/sync mudou após salvar.
+
+    Devolve quantas transições têm evento permitido e não confirmado no ledger.
+    """
+    notified = 0
     for unit in state.get("queue") or []:
         if not isinstance(unit, dict) or not unit.get("id"):
             continue
@@ -235,6 +265,16 @@ def emit_unit_transitions(run_dir: Path, state: dict, before: dict):
             "kind": unit.get("kind") or old_unit.get("kind"),
             "old_documentation_synced": bool(old_unit.get("documentation_synced")),
         }
+        try:
+            import sk_notify_events
+
+            if sk_notify_events.transition_has_event(
+                state, old_status, new_status,
+                {**unit_ctx, "run_dir": Path(run_dir)},
+            ):
+                notified += 1
+        except Exception:
+            pass
         run_token = _RUN_DIR_CTX.set(Path(run_dir))
         unit_token = _UNIT_CTX.set(unit_ctx)
         try:
@@ -242,6 +282,7 @@ def emit_unit_transitions(run_dir: Path, state: dict, before: dict):
         finally:
             _UNIT_CTX.reset(unit_token)
             _RUN_DIR_CTX.reset(run_token)
+    return notified
 
 
 def die(msg: str, code: int = 2):
@@ -583,8 +624,9 @@ def _record_review_limit(run_dir: Path, state: dict, key: str, exc) -> None:
 
 def cmd_step(args):
     run_dir = resolve_run_dir(args)
-    with file_lock(run_dir):
+    with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
+        before_units = unit_snapshots(state)
         unit = step_unit(state, args.unit)
         plan = unit.get("execution_plan")
         if not plan:
@@ -705,6 +747,7 @@ def cmd_step(args):
         state["current_us"] = args.unit
         unit["status"] = {"implementing": "in_progress", "completed": "verifying"}.get(target, target)
         save_state(run_dir, state)
+        emit_unit_transitions(run_dir, state, before_units)
         print(json.dumps(step, ensure_ascii=False))
     return 0
 
@@ -1159,7 +1202,7 @@ def _guard_manual_state_update(before: dict, after: dict):
 def cmd_set(args) -> int:
     run_dir = resolve_run_dir(args)
     value = parse_value(args.value)
-    with delivery_lock(run_dir), file_lock(run_dir):
+    with notify_batch(), delivery_lock(run_dir), file_lock(run_dir):
         state = load_state(run_dir)
         before = copy.deepcopy(state)
         set_path(state, args.path, value)
@@ -1177,7 +1220,7 @@ def cmd_set(args) -> int:
 def cmd_push(args) -> int:
     run_dir = resolve_run_dir(args)
     value = parse_value(args.value)
-    with delivery_lock(run_dir), file_lock(run_dir):
+    with notify_batch(), delivery_lock(run_dir), file_lock(run_dir):
         state = load_state(run_dir)
         before = copy.deepcopy(state)
         arr = get_path(state, args.path)
@@ -1303,13 +1346,22 @@ def cmd_status(args) -> int:
     return 0
 
 
-def notify(run_dir: Path, tag: str, message: str, *, require: bool = True):
+def notify(
+    run_dir: Path,
+    tag: str,
+    message: str,
+    *,
+    require: bool = True,
+    no_local: bool = False,
+):
     """Envia aviso pelo `notify.sh` com timeout curto; devolve True se o envio foi aceito."""
     script = Path(__file__).resolve().parent / "notify.sh"
     if not script.exists():
         return False
     if os.environ.get("SKIPPER_NOTIFY_DISABLED", "").lower() in ("1", "true", "yes"):
-        return True
+        return False
+    if os.environ.get("SKIPPER_NOTIFY_DRY_RUN", "").lower() in ("1", "true", "yes"):
+        return False
     argv = [
         "bash",
         str(script),
@@ -1322,8 +1374,8 @@ def notify(run_dir: Path, tag: str, message: str, *, require: bool = True):
     ]
     if require:
         argv.append("--require-telegram")
-    if os.environ.get("SKIPPER_NOTIFY_DRY_RUN", "").lower() in ("1", "true", "yes"):
-        argv.append("--dry-run")
+    if no_local:
+        argv.append("--no-local")
     try:
         proc = subprocess.run(
             argv,
@@ -1397,7 +1449,7 @@ def claim(
     run_dir: Path, cron_id: str, epoch: int, mode: str = "cron", quota_only: bool = False
 ) -> dict:
     # Não fazer consulta de rede nem modificar o run para um cron inválido/desarmado.
-    with file_lock(run_dir):
+    with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         rec = state.get("recovery") or {}
         if state.get("status") != "running":
@@ -1413,7 +1465,7 @@ def claim(
         return {"action": "skip", "reason": "quota", "quota": quota}
     if quota["action"] == "stop":
         return quota
-    with file_lock(run_dir):
+    with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         rec = state.get("recovery") or {}
         if state.get("status") != "running":
@@ -1474,7 +1526,6 @@ def claim(
             gave_up = None
     if gave_up:
         log_line(run_dir, "error", f"watchdog_timeout: {gave_up}")
-        notify(run_dir, "watchdog", f"{run_dir.name}: {gave_up}")
         return {"action": "stop", "reason": "resume_limit"}
     log_line(
         run_dir,
@@ -1487,7 +1538,7 @@ def claim(
 def cmd_claim(args) -> int:
     """Decide, no disparo do cron/heartbeat, se a sessão deve retomar o run."""
     run_dir = resolve_run_dir(args)
-    with open(run_dir / ".recovery.lock", "a") as lock:
+    with notify_batch(), open(run_dir / ".recovery.lock", "a") as lock:
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -1547,7 +1598,7 @@ def cmd_fail(args) -> int:
         die("fail exige --message não vazia")
     unit_id = str(args.unit).strip() if getattr(args, "unit", None) else None
     evidence = _parse_evidence(getattr(args, "evidence", None))
-    with file_lock(run_dir):
+    with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         if state.get("status") in {"completed", "aborted"}:
             die(f"run {state.get('status')} não pode falhar")
@@ -1576,7 +1627,7 @@ def cmd_resume(args) -> int:
     answer_path = getattr(args, "answer_file", None)
     if not answer_path:
         die("resume exige --answer-file com resposta real")
-    with file_lock(run_dir):
+    with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         status = state.get("status")
         if status not in PENDING_STATUSES:
@@ -1699,7 +1750,7 @@ def cmd_review_begin(args) -> int:
     unit_id = str(args.unit or "").strip()
     if not unit_id:
         die("review-begin exige --unit")
-    with file_lock(run_dir):
+    with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-begin")
         config = _state_config(state)

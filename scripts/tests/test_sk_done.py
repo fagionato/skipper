@@ -166,23 +166,6 @@ CC_OPTIONS = (
     'order_policy = "plan-order-v1"\n'
 )
 
-
-
-_NOTIFY_ENV_BACKUP = None
-
-
-def setUpModule():
-    global _NOTIFY_ENV_BACKUP
-    _NOTIFY_ENV_BACKUP = os.environ.get("SKIPPER_NOTIFY_DISABLED")
-    os.environ["SKIPPER_NOTIFY_DISABLED"] = "1"
-
-
-def tearDownModule():
-    if _NOTIFY_ENV_BACKUP is None:
-        os.environ.pop("SKIPPER_NOTIFY_DISABLED", None)
-    else:
-        os.environ["SKIPPER_NOTIFY_DISABLED"] = _NOTIFY_ENV_BACKUP
-
 class CheckStrategyTests(unittest.TestCase):
     def test_markdown_before_pr_verifica_parser_e_diff(self):
         with tempfile.TemporaryDirectory() as tmp:
