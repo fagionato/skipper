@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,6 +29,7 @@ import sk_state
 
 MODEL, EFFORT = "muse-ember-1.1", "high"
 MUSE_SPEC = {"model": MODEL, "effort": EFFORT, "runner": "muse"}
+MUSE_MAX_SPEC = {"model": MODEL, "effort": "max", "runner": "muse"}
 
 FAKE = """#!{python}
 import json, os, sys
@@ -184,10 +186,39 @@ class MuseRunner(unittest.TestCase):
         roles.update(overrides)
         return roles
 
-    def set_profile(self, roles=None):
+    def claude_roles(self, **overrides):
+        roles = {
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "medium"},
+            "implementer": {
+                "model": "opencode-go/deepseek-v4.1-flash",
+                "effort": "max",
+                "runner": "opencode",
+            },
+            "reviewer": {"model": "claude-sonnet-5-5", "effort": "high"},
+            "arbiter": {"model": "claude-opus-5-5", "effort": "high"},
+            "implementer_risk": {"model": "claude-opus-5-5", "effort": "xhigh"},
+            "reviewer_risk": {
+                "model": "gpt-6.1-sol", "effort": "xhigh", "runner": "codex",
+            },
+            "implementer_fallback": {"model": "claude-sonnet-5-5", "effort": "high"},
+        }
+        roles.update(overrides)
+        return roles
+
+    def set_profile(self, roles=None, harness="codex"):
+        if roles is None:
+            raised = (
+                lambda: self.claude_roles(reviewer=dict(MUSE_MAX_SPEC))
+                if harness == "claude"
+                else self.roles(implementer=dict(MUSE_SPEC))
+            )
+            roles = raised()
         state = {
-            "profile": {"harness": "codex", "roles": roles or self.roles(implementer=dict(MUSE_SPEC))},
-            "orchestrator": {"harness": "codex", "session_id": "01a2607f-f8f7-7af1-a74a-4f77099e101e"},
+            "profile": {"harness": harness, "roles": roles},
+            "orchestrator": {
+                "harness": harness,
+                "session_id": "01a2607f-f8f7-7af1-a74a-4f77099e101e",
+            },
             "queue": [{
                 "id": "US-999", "platform": "ios", "risk": "normal",
                 "opus": False, "foundation": False, "opus_marker": False,
@@ -214,9 +245,9 @@ class MuseRunner(unittest.TestCase):
             code = runner.main(argv)
         return code, json.loads(out.getvalue())
 
-    def assert_exact_headless_argv(self, argv, read_only=False):
+    def assert_exact_headless_argv(self, argv, read_only=False, effort=EFFORT):
         expected = [
-            "exec", "--model", MODEL, "--reasoning-effort", EFFORT,
+            "exec", "--model", MODEL, "--reasoning-effort", effort,
             "--approval-mode", "never", "--workspace", str(self.repo),
             "--prompt-file",
         ]
@@ -289,9 +320,7 @@ class MuseRunner(unittest.TestCase):
 
     def test_reviewer_prompt_file_receives_read_only_preamble(self):
         self.spec(text="Parecer da rodada.")
-        self.set_profile(self.roles(
-            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
-        ))
+        self.set_profile(self.roles(reviewer=dict(MUSE_SPEC)))
         code, result = self.cli([
             "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
             "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
@@ -328,9 +357,7 @@ class MuseRunner(unittest.TestCase):
         self.assertIn("incomplete", [e["type"] for e in result["errors"]])
 
     def test_reviewer_exige_rodada_reservada_antes_de_lancar(self):
-        self.set_profile(self.roles(
-            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
-        ))
+        self.set_profile(self.roles(reviewer=dict(MUSE_SPEC)))
         state_path = self.run_dir / "state.json"
         state = json.loads(state_path.read_text())
         state.pop("reviews", None)
@@ -346,9 +373,7 @@ class MuseRunner(unittest.TestCase):
 
     def test_budget_do_adaptador_3_sem_extra_aceita_terceira_sem_aprovacao(self):
         self.spec(text="Parecer da rodada.")
-        self.set_profile(self.roles(
-            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
-        ))
+        self.set_profile(self.roles(reviewer=dict(MUSE_SPEC)))
         (self.repo / ".skipper.toml").write_text(
             (self.repo / ".skipper.toml").read_text(encoding="utf-8")
             + "\n[delivery]\nreview_budget = 3\nreview_extra_with_author = false\n",
@@ -367,9 +392,7 @@ class MuseRunner(unittest.TestCase):
 
     def test_reviewer_read_only_new_round_each_time(self):
         self.spec(text="Parecer da rodada.")
-        self.set_profile(self.roles(
-            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
-        ))
+        self.set_profile(self.roles(reviewer=dict(MUSE_SPEC)))
         argv = [
             "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
             "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
@@ -390,9 +413,7 @@ class MuseRunner(unittest.TestCase):
 
     def test_reviewer_touching_worktree_fails(self):
         self.spec(scenario="touch", text="Parecer.")
-        self.set_profile(self.roles(
-            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_SPEC),
-        ))
+        self.set_profile(self.roles(reviewer=dict(MUSE_SPEC)))
         code, result = self.cli([
             "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
             "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
@@ -458,6 +479,81 @@ class MuseRunner(unittest.TestCase):
         self.assert_exact_headless_argv(result["argv"][1:])
         self.assertEqual(self.exec_argvs(), [])
 
+    def test_resolve_profile_explicit_accepts_high_and_max_and_rejects_invalid(self):
+        for effort in ("high", "max"):
+            with self.subTest(effort=effort):
+                self.assertEqual(
+                    runner.resolve_profile(SimpleNamespace(
+                        run=None, model=MODEL, effort=effort,
+                    )),
+                    (MODEL, effort),
+                )
+        self.assertEqual(
+            runner.resolve_profile(SimpleNamespace(
+                run=None, model=MODEL, effort=None,
+            )),
+            (MODEL, "high"),
+        )
+        for model, effort in ((MODEL, "medium"), (MODEL, "low"), ("outro", "max")):
+            with self.subTest(model=model, effort=effort):
+                with self.assertRaises(runner.Usage):
+                    runner.resolve_profile(SimpleNamespace(
+                        run=None, model=model, effort=effort,
+                    ))
+
+    def test_reviewer_claude_profile_uses_muse_max_effort(self):
+        self.spec(text="Parecer da rodada.", export_effort="max")
+        self.set_profile(harness="claude")
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual((result["model"], result["effort"]), (MODEL, "max"))
+        self.assertTrue(result["verification"]["match"])
+        self.assert_exact_headless_argv(
+            self.exec_argvs()[0], read_only=True, effort="max",
+        )
+        record = json.loads(
+            (self.run_dir / "external-agents" / "US-999-reviewer-r1.json")
+            .read_text(encoding="utf-8")
+        )
+        self.assertEqual(record["runner"], "muse")
+        self.assertEqual((record["model"], record["variant"]), (MODEL, "max"))
+
+    def test_runner_recusa_perfil_claude_sem_runner_muse(self):
+        self.set_profile(self.claude_roles(), harness="claude")
+        code, result = self.cli([
+            "run", "--run", str(self.run_dir), "--worktree", str(self.repo),
+            "--unit", "US-999", "--role", "reviewer", "--review-round", "1",
+            "--prompt-file", str(self.prompt),
+        ])
+        self.assertEqual(code, 2, result)
+        self.assertIn("não usa o runner Muse", result["error"])
+        self.assertEqual(self.exec_argvs(), [])
+
+    def test_check_export_confers_effective_effort(self):
+        session = "01a2607f-f8f7-7af1-a74a-4f77099e101e"
+        def export(effort):
+            return {
+                "sessions": [{"session_id": session, "step_count": 2}],
+                "events": [{"payload": {
+                    "model": MODEL, "reasoning_effort": effort,
+                    "workspace": str(self.repo),
+                }}],
+            }
+        checked = runner.check_export(
+            export("max"), session, MODEL, "max", self.repo,
+        )
+        self.assertTrue(checked["match"], checked)
+        mismatch = runner.check_export(
+            export("high"), session, MODEL, "max", self.repo,
+        )
+        self.assertFalse(mismatch["match"])
+        self.assertTrue(any("esforço" in reason for reason in mismatch["reasons"]))
+
     def test_status_groups_muse_records_only(self):
         directory = self.run_dir / "external-agents"
         directory.mkdir()
@@ -480,6 +576,25 @@ class MuseProfileValidation(unittest.TestCase):
         roles.update(overrides)
         return {"harness": "codex", "roles": roles}
 
+    def claude_profile(self, **overrides):
+        roles = {
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "medium"},
+            "implementer": {
+                "model": "opencode-go/deepseek-v4.1-flash",
+                "effort": "max",
+                "runner": "opencode",
+            },
+            "reviewer": {"model": "claude-sonnet-5-5", "effort": "high"},
+            "arbiter": {"model": "claude-opus-5-5", "effort": "high"},
+            "implementer_risk": {"model": "claude-opus-5-5", "effort": "xhigh"},
+            "reviewer_risk": {
+                "model": "gpt-6.1-sol", "effort": "xhigh", "runner": "codex",
+            },
+            "implementer_fallback": {"model": "claude-sonnet-5-5", "effort": "high"},
+        }
+        roles.update(overrides)
+        return {"harness": "claude", "roles": roles}
+
     def test_default_roles_unchanged(self):
         self.assertEqual(sk_codex_profile.DEFAULT_ROLES, EXPECTED_DEFAULT_ROLES)
         sk_state.validate_profile({"harness": "codex", "roles": copy.deepcopy(EXPECTED_DEFAULT_ROLES)})
@@ -499,10 +614,62 @@ class MuseProfileValidation(unittest.TestCase):
                     sk_state.validate_profile(self.codex_profile(**{role: dict(MUSE_SPEC)}))
 
     def test_muse_rejected_in_other_harnesses(self):
-        profile = self.codex_profile(implementer=dict(MUSE_SPEC))
-        profile["harness"] = "claude"
+        for harness in ("opencode", "dsh", "muse"):
+            with self.subTest(harness=harness):
+                profile = self.codex_profile(implementer=dict(MUSE_SPEC))
+                profile["harness"] = harness
+                with self.assertRaises(ValueError):
+                    sk_state.validate_profile(profile)
+
+    def test_claude_muse_reviewer_accepts_high_and_max(self):
+        for effort in ("high", "max"):
+            with self.subTest(effort=effort):
+                spec = {"model": MODEL, "effort": effort, "runner": "muse"}
+                sk_state.validate_profile(self.claude_profile(reviewer=dict(spec)))
+                sk_state.validate_profile(self.claude_profile(reviewer_risk=dict(spec)))
+                sk_state.validate_profile(self.claude_profile(implementer=dict(spec)))
+                sk_state.validate_profile(self.claude_profile(implementer_risk=dict(spec)))
+
+    def test_claude_muse_rejected_with_wrong_model_effort_or_role(self):
+        for spec in (
+            {"model": "outro", "effort": "max", "runner": "muse"},
+            {"model": MODEL, "effort": "medium", "runner": "muse"},
+            {"model": MODEL, "effort": "low", "runner": "muse"},
+            {"model": MODEL, "effort": "xhigh", "runner": "muse"},
+        ):
+            with self.subTest(spec=spec):
+                with self.assertRaises(ValueError):
+                    sk_state.validate_profile(
+                        self.claude_profile(reviewer=dict(spec))
+                    )
+        for role in ("orchestrator", "arbiter", "implementer_fallback"):
+            with self.subTest(role=role):
+                with self.assertRaises(ValueError):
+                    sk_state.validate_profile(
+                        self.claude_profile(**{role: dict(MUSE_MAX_SPEC)})
+                    )
+
+    def test_claude_muse_rejects_repeated_family_between_reviewer_and_implementer(self):
         with self.assertRaises(ValueError):
-            sk_state.validate_profile(profile)
+            sk_state.validate_profile(self.claude_profile(
+                implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_MAX_SPEC),
+            ))
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(self.claude_profile(
+                implementer_risk=dict(MUSE_SPEC),
+                reviewer_risk=dict(MUSE_MAX_SPEC),
+            ))
+
+    def test_codex_muse_accepts_max_and_rejects_invalid_effort(self):
+        sk_state.validate_profile(self.codex_profile(
+            implementer={"model": MODEL, "effort": "max", "runner": "muse"},
+        ))
+        for effort in ("medium", "low", "xhigh"):
+            with self.subTest(effort=effort):
+                with self.assertRaises(ValueError):
+                    sk_state.validate_profile(self.codex_profile(
+                        implementer={"model": MODEL, "effort": effort, "runner": "muse"},
+                    ))
 
     def test_muse_rejected_with_wrong_model_or_effort(self):
         with self.assertRaises(ValueError):

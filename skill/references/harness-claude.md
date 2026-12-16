@@ -1,7 +1,8 @@
 # Claude Code — perfil, subagentes, retomada e cota
 
 Leia se o harness é Claude Code. Com `runner: opencode` no perfil leia também
-[`runner-opencode.md`](runner-opencode.md); com `runner: codex`, [`runner-codex.md`](runner-codex.md).
+[`runner-opencode.md`](runner-opencode.md); com `runner: codex`, [`runner-codex.md`](runner-codex.md);
+com `runner: muse`, [`runner-muse.md`](runner-muse.md).
 A parte comum está em [`harness-e-modelos.md`](harness-e-modelos.md); o contrato de cota nos três
 harnesses e no Muse está em [`cotas-e-pausa.md`](cotas-e-pausa.md). Comandos usam
 `S="$SKIPPER_DIR/scripts"` (ver `../SKILL.md` §0).
@@ -20,7 +21,24 @@ O perfil resolved com `sk_profiles.py resolve --harness claude` traz:
 
 A tabela e os overrides `[agents.claude.<nível>.<papel>]` são descritos em
 [`harness-e-modelos.md`](harness-e-modelos.md); não edite `.claude/agents/` nem o adaptador para
-mudar um run. As definições nativas do repo estão em `agents/claude/`:
+mudar um run.
+
+O runner Muse também atende o Claude Code, por override do adaptador sem mudar a tabela default:
+`runner = "muse"` com `model = "muse-ember-1.1"` e `effort = "high"` ou `"max"` nos papéis
+externos `implementer`, `implementer_risk`, `reviewer` e `reviewer_risk`. Exemplo para o revisor
+`max` (valida em `sk_config`/`sk_profiles.py resolve --harness claude` e gera perfil válido):
+
+```toml
+[agents.claude.normal.reviewer]
+model = "muse-ember-1.1"
+effort = "max"
+runner = "muse"
+```
+
+A regra de família continua valendo (revisor e implementador não podem ser ambos da família
+`muse`); detalhes de papéis, probe, argv e verificação em [`runner-muse.md`](runner-muse.md).
+
+As definições nativas do repo estão em `agents/claude/`:
 
 - `skipper-implementador.md` — implementador/corretor nativo; o frontmatter traz o fallback normal
   (`claude-sonnet-5-5` `high`). Para `implementer_risk` (unidade complexa, `[Opus]` ou fundação
@@ -77,6 +95,15 @@ pelo `runner-opencode.md`. O fallback normal é o `skipper-implementador` nativo
 
   ```bash
   python3 "$S/sk_wait.py" --run "$RUN_DIR" --pid <PID> [--timeout 540] [--interval 5]
+  ```
+
+  Exemplo para o revisor Muse (`runner: muse`): lance o `run` em segundo plano com o PID à mão e
+  espere com `sk_wait.py` em segundo plano:
+
+  ```bash
+  python3 "$S/sk_muse_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+    --role reviewer --review-round 1 --prompt-file "$RUN_DIR/prompts/<ID>-review-r1.md"
+  python3 "$S/sk_wait.py" --run "$RUN_DIR" --pid <PID> --timeout 540 --interval 5
   ```
 
   Saída `0` = ao menos um alvo terminou; `3` = teto de 540 s sem término (chame de novo); `20` = o

@@ -861,6 +861,7 @@ def validate_profile(
     """Runner OpenCode: implementador, revisores e árbitro no Claude Code; papéis externos do Codex.
     Runner Codex: qualquer papel do Claude Code menos o orquestrador, ou o árbitro no OpenCode.
     Runner Claude: árbitro do OpenCode. DSH/Muse aceitam os runners externos dos papéis do perfil.
+    Runner Muse: papéis externos do Codex e do Claude Code, com muse-ember-1.1 e esforço high/max.
     Perfis novos (com `table_version`) revalidam a regra de família; perfis antigos sem
     `table_version` não são revalidados, para compatibilidade dos runs gravados, salvo quando
     `strict_family=True` (resolução do perfil gravado nos runners, que nunca relaxa a família).
@@ -907,7 +908,13 @@ def validate_profile(
     # Perfis novos (resolvidos da tabela) carregam `table_version` e revalidam a regra
     # de família §6.2, com a mesma exceção pinada de sk_profiles. Perfis antigos sem
     # `table_version` seguem sem revalidação para não quebrar runs já gravados.
-    if strict_family is True or (strict_family is None and "table_version" in profile):
+    has_muse_runner = any(
+        isinstance(spec, dict) and spec.get("runner") == "muse"
+        for spec in roles.values()
+    )
+    if strict_family is True or (
+        strict_family is None and ("table_version" in profile or has_muse_runner)
+    ):
         try:
             import sk_profiles
             sk_profiles.validate_profile_families(profile)
@@ -949,25 +956,30 @@ def validate_profile(
                 )
             continue
         if spec["runner"] == "muse":
-            # Runner Muse opcional: só papéis externos do harness Codex, espelhando os
-            # papéis que o OpenCode pode assumir nesse harness; modelo/esforço são os do comando
-            # headless validado, sem provider. Nenhum default muda: só vale com spec explícita.
-            muse_allowed = harness == "codex" and (
-                role in ("implementer", "reviewer_risk")
-                or (
+            # Runner Muse opcional: só papéis externos do Codex e do Claude Code; modelo/esforço
+            # são os do comando headless validado no probe do Muse (high/max), sem provider.
+            # Nenhum default muda: só vale com spec explícita.
+            if harness == "codex":
+                muse_allowed = role in ("implementer", "reviewer_risk") or (
                     "orchestrator_risk" in roles
                     and role in ("implementer_risk", "reviewer")
                 )
-            )
+            elif harness == "claude":
+                muse_allowed = role in (
+                    "implementer", "implementer_risk", "reviewer", "reviewer_risk"
+                )
+            else:
+                muse_allowed = False
             if (
                 not muse_allowed
                 or spec.get("model") != "muse-ember-1.1"
-                or spec.get("effort") != "high"
+                or spec.get("effort") not in ("high", "max")
             ):
                 raise ValueError(
                     "runner: muse só em papéis externos do Codex (implementer, "
-                    "implementer_risk/reviewer no perfil por risco, reviewer_risk), "
-                    "com model muse-ember-1.1 e effort high"
+                    "implementer_risk/reviewer no perfil por risco, reviewer_risk) ou do "
+                    "Claude Code (implementer, implementer_risk, reviewer, reviewer_risk), "
+                    "com model muse-ember-1.1 e effort high ou max"
                 )
             continue
         if spec["runner"] == "codex":

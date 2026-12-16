@@ -151,6 +151,40 @@ class GoldenTableTests(unittest.TestCase):
 
 
 class OverrideTests(unittest.TestCase):
+    def test_claude_reviewer_muse_max_override_from_adapter_toml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            config_path = repo / ".skipper.toml"
+            config_path.write_text(
+                '[project]\nid = "demo"\n'
+                '[agents.claude.normal.reviewer]\n'
+                'model = "muse-ember-1.1"\neffort = "max"\nrunner = "muse"\n',
+                encoding="utf-8",
+            )
+            config = sk_config.load_config(repo)
+            self.assertEqual(
+                config["agents"]["claude"]["normal"]["reviewer"],
+                {"model": "muse-ember-1.1", "effort": "max", "runner": "muse"},
+            )
+            profile = sk_profiles.resolve("claude", config)
+            self.assertEqual(
+                profile["roles"]["reviewer"],
+                {"model": "muse-ember-1.1", "effort": "max", "runner": "muse"},
+            )
+            sk_state.validate_profile(profile)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = sk_profiles.main([
+                    "resolve", "--harness", "claude", "--config", str(config_path),
+                ])
+            self.assertEqual(code, 0, err.getvalue())
+            resolved = json.loads(out.getvalue())
+            self.assertEqual(
+                resolved["roles"]["reviewer"],
+                {"model": "muse-ember-1.1", "effort": "max", "runner": "muse"},
+            )
+
     def test_valid_override_applies_model_effort_and_runner(self):
         config = {"agents": {"claude": {"normal": {"reviewer": {
             "model": "gpt-6.2-sol", "effort": "high", "runner": "codex",
