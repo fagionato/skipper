@@ -226,12 +226,21 @@ def decide(rules, action, resource="*"):
     return result
 
 
+AGENT_PREFIXES = ("skipper", "ac")
+
+
 def agent_prefix(config=None):
     """Prefixo dos agentes OpenCode: padrão `skipper`; `ac` na convivência com a skill antiga."""
     harness = (config or {}).get("harness") or {}
     opencode = harness.get("opencode") or {}
-    prefix = str(opencode.get("agent_prefix") or AGENT_PREFIX).strip()
-    return prefix or AGENT_PREFIX
+    raw = opencode.get("agent_prefix", AGENT_PREFIX) if opencode else AGENT_PREFIX
+    prefix = raw.strip() if isinstance(raw, str) else raw
+    if prefix not in AGENT_PREFIXES:
+        raise Usage(
+            f"harness.opencode.agent_prefix inválido: {raw!r} "
+            f"(esperado um de: {', '.join(AGENT_PREFIXES)})"
+        )
+    return prefix
 
 
 def agent_for(role, config=None):

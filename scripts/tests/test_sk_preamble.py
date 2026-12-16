@@ -39,16 +39,50 @@ def run_cli(args):
 
 
 class PreambleTests(unittest.TestCase):
-    def test_every_role_and_harness_renders_with_report_heading_and_no_questions(self):
+    def test_every_role_and_harness_renders_with_correct_output_contract(self):
         config = load_fixture()
         for role in ROLES:
             for harness in HARNESSES:
                 with self.subTest(role=role, harness=harness):
                     text = sk_preamble.build(config, role, harness, "Modelo Exemplo")
                     self.assertTrue(text.strip())
-                    self.assertIn(sk_handoff.REPORT_HEADING, text)
                     self.assertIn("Não faça perguntas", text)
                     self.assertIn("sk_handoff", text)
+                    if role in ("implementer", "fixer"):
+                        self.assertIn(sk_handoff.REPORT_HEADING, text)
+                        self.assertIn(
+                            f"comece pelo cabeçalho `{sk_handoff.REPORT_HEADING}`",
+                            text,
+                        )
+                    else:
+                        self.assertNotIn(sk_handoff.REPORT_HEADING, text)
+                        self.assertNotIn("comece pelo cabeçalho", text)
+                        self.assertIn(
+                            "A última mensagem segue exatamente o formato de saída "
+                            "pedido pelo prompt",
+                            text,
+                        )
+                        self.assertIn("começando pelo primeiro heading dele", text)
+                        self.assertIn("sem cabeçalho adicional", text)
+
+    def test_reviewer_preamble_plus_handoff_has_no_conflicting_first_line(self):
+        config = load_fixture()
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                preamble = sk_preamble.build(
+                    config, "reviewer", harness, "Modelo Exemplo"
+                )
+                handoff = sk_handoff.render_handoff(
+                    config, "reviewer", harness=harness
+                )
+                prompt = preamble.rstrip() + "\n\n---\n\n" + handoff
+                self.assertNotIn(sk_handoff.REPORT_HEADING, preamble)
+                self.assertNotIn(sk_handoff.REPORT_HEADING, prompt)
+                self.assertIn("## Veredito", prompt)
+                self.assertEqual(prompt.count("Formato da resposta (obrigatório):"), 1)
+                self.assertIn("começando pelo primeiro heading dele", preamble)
+                self.assertIn("sem cabeçalho adicional", preamble)
+                self.assertNotIn("comece pelo cabeçalho", preamble)
 
     def test_implementer_and_fixer_carry_worktree_git_docs_verify_and_trailer(self):
         config = load_fixture()
@@ -69,6 +103,7 @@ class PreambleTests(unittest.TestCase):
                 self.assertNotIn(
                     sk_handoff.format_trailer(config, "Outro Modelo"), text
                 )
+                self.assertIn(sk_handoff.REPORT_HEADING, text)
 
     def test_reviewer_tests_depend_on_harness_capability_and_arbiter_never_runs(self):
         config = load_fixture()
@@ -183,6 +218,18 @@ class AgentDefinitionsTests(unittest.TestCase):
                 self.assertEqual(
                     sk_opencode_runner.policy_failures(rules, name, config=config), []
                 )
+
+    def test_agent_prefix_revalidates_the_allowlist_in_the_runner(self):
+        for good in ("skipper", "ac"):
+            with self.subTest(good=good):
+                config = {"harness": {"opencode": {"agent_prefix": good}}}
+                self.assertEqual(sk_opencode_runner.agent_prefix(config), good)
+        for bad in ("../x", "Ac", "", "outro"):
+            with self.subTest(bad=bad):
+                config = {"harness": {"opencode": {"agent_prefix": bad}}}
+                with self.assertRaises(sk_opencode_runner.Usage) as caught:
+                    sk_opencode_runner.agent_prefix(config)
+                self.assertIn("agent_prefix", str(caught.exception))
 
     def test_claude_agent_frontmatter_has_normal_model_and_role_limits(self):
         expected = {

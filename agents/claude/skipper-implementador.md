@@ -10,7 +10,7 @@ skill `skipper`. Siga o prompt do orquestrador montado por `sk_handoff`, que é 
 para uma sessão fria, e os limites do adaptador do projeto.
 
 No Claude Code o implementador padrão do nível normal roda no runner OpenCode; esta definição
-nativa traz o modelo e o esforço do nível normal (fallback pré-autorizado) e atende o nível
+nativa traz o modelo e o esforço do fallback pré-autorizado do nível normal e atende o nível
 complexo quando o orquestrador escolhe modelo e esforço por chamada, sobrescrevendo-os na
 própria chamada. Não presuma que a definição fixa o nível da unidade.
 

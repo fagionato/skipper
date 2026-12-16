@@ -205,7 +205,9 @@ class CodexRunner(CodexRunnerBase):
         self.assertEqual(args[-1], "-")
         self.assertIn("-- Revise", call["stdin"])
         self.assertIn("Você é o revisor adversarial", call["stdin"])
-        self.assertIn(sk_handoff.REPORT_HEADING, call["stdin"])
+        self.assertNotIn(sk_handoff.REPORT_HEADING, call["stdin"])
+        self.assertIn("começando pelo primeiro heading dele", call["stdin"])
+        self.assertIn("sem cabeçalho adicional", call["stdin"])
         self.assertLess(
             call["stdin"].index("Você é o revisor adversarial"),
             call["stdin"].index("-- Revise"),
@@ -460,7 +462,9 @@ class CodexRunner(CodexRunnerBase):
         self.assertEqual(code, 0, result)
         review_stdin = self.calls()[-1]["stdin"]
         self.assertIn("Você é o revisor adversarial", review_stdin)
-        self.assertIn(sk_handoff.REPORT_HEADING, review_stdin)
+        self.assertNotIn(sk_handoff.REPORT_HEADING, review_stdin)
+        self.assertIn("começando pelo primeiro heading dele", review_stdin)
+        self.assertIn("sem cabeçalho adicional", review_stdin)
         self.assertIn("Não rode build nem testes", review_stdin)
         self.assertIn("-- Revise", review_stdin)
 
@@ -470,7 +474,9 @@ class CodexRunner(CodexRunnerBase):
         self.assertEqual(code, 0, result)
         arbiter_stdin = self.calls()[-1]["stdin"]
         self.assertIn("Você é o árbitro", arbiter_stdin)
-        self.assertIn(sk_handoff.REPORT_HEADING, arbiter_stdin)
+        self.assertNotIn(sk_handoff.REPORT_HEADING, arbiter_stdin)
+        self.assertIn("começando pelo primeiro heading dele", arbiter_stdin)
+        self.assertIn("sem cabeçalho adicional", arbiter_stdin)
         self.assertIn("Não rode build nem testes", arbiter_stdin)
         self.assertIn("-- Revise", arbiter_stdin)
 
@@ -518,6 +524,7 @@ class CodexImplementer(CodexRunnerBase):
         self.assertIn("--ignore-rules", call["args"])
         self.assertNotIn("-s", call["args"])
         self.assertIn("Você é o implementador", call["stdin"])
+        self.assertIn(sk_handoff.REPORT_HEADING, call["stdin"])
         self.assertIn("docs/HISTORIAS.md", call["stdin"])
         self.assertIn("comando build", call["stdin"])
         self.assertIn(

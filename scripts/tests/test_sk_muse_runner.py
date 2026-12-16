@@ -269,7 +269,9 @@ class MuseRunner(unittest.TestCase):
         self.assertEqual(code, 0, result)
         text = self.prompt_text(result)
         self.assertIn("Você é o revisor adversarial", text)
-        self.assertIn(sk_handoff.REPORT_HEADING, text)
+        self.assertNotIn(sk_handoff.REPORT_HEADING, text)
+        self.assertIn("começando pelo primeiro heading dele", text)
+        self.assertIn("sem cabeçalho adicional", text)
         self.assertIn("Não rode build nem testes", text)
         self.assertIn("Trabalhe na US-999.", text)
 

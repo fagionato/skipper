@@ -7,6 +7,8 @@ Uso:
 É a camada injetada pelos runners que não têm definição própria de agente (Codex e Muse).
 Reusa a constante do heading do relatório e o formatador de trailer de `sk_handoff`; chave
 obrigatória ausente/vazia é erro de montagem (falha fechado, saída 2 listando as chaves).
+O papel `fixer` é suportado pela API/`show`; os runners não expõem `--role fixer`: a
+correção roda como `implementer` + `--session` e recebe o preâmbulo de implementador.
 """
 
 from __future__ import annotations
@@ -178,9 +180,10 @@ def build(config: dict, role: str, harness: str, model: str | None = None) -> st
             "- Não faça perguntas: se faltar evidência ou algo indispensável, pare e reporte "
             "a lacuna.",
             "",
-            "A última mensagem é o relatório lido pelo orquestrador: comece pelo cabeçalho "
-            f"`{REPORT_HEADING}` e traga o veredito e os achados no formato pedido pelo "
-            "prompt, com `arquivo:linha` em cada achado.",
+            "A última mensagem segue exatamente o formato de saída pedido pelo prompt, "
+            "começando pelo primeiro heading dele (ex.: `## Veredito` no revisor), sem "
+            "cabeçalho adicional; traga o veredito e os achados com `arquivo:linha` em cada "
+            "achado.",
         ]
         return "\n".join(lines)
 
@@ -203,9 +206,10 @@ def build(config: dict, role: str, harness: str, model: str | None = None) -> st
         "- Não faça perguntas: se faltar evidência ou algo indispensável, pare e reporte a "
         "lacuna; na dúvida entre aceitar e rejeitar um blocker ou major, aceite.",
         "",
-        "A última mensagem é o relatório lido pelo orquestrador: comece pelo cabeçalho "
-        f"`{REPORT_HEADING}` e traga cada decisão no formato pedido pelo prompt, com "
-        "`arquivo:linha` ou a seção que a sustenta.",
+        "A última mensagem segue exatamente o formato de saída pedido pelo prompt, "
+        "começando pelo primeiro heading dele (ex.: `## Decisões` na triagem), sem "
+        "cabeçalho adicional; traga cada decisão com `arquivo:linha` ou a seção que a "
+        "sustenta.",
     ]
     return "\n".join(lines)
 

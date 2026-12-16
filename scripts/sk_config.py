@@ -87,7 +87,7 @@ DEFAULT_HARNESSES = {
     "dsh": {"reviewer_may_run_tests": False},
 }
 HARNESS_KEYS = {"reviewer_may_run_tests", "agent_prefix"}
-AGENT_PREFIX = re.compile(r"[a-z0-9][a-z0-9_-]*")
+AGENT_PREFIXES = ("skipper", "ac")
 
 _DEFAULT_SECTIONS = {
     "branches": dict(DEFAULT_BRANCHES),
@@ -398,17 +398,12 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             entry["reviewer_may_run_tests"] = flag
         if "agent_prefix" in table:
             prefix = table["agent_prefix"]
-            if not isinstance(prefix, str) or not prefix.strip():
+            if not isinstance(prefix, str) or prefix.strip() not in AGENT_PREFIXES:
                 raise ConfigError(
-                    f"harness.{name}.agent_prefix deve ser texto não vazio em {path}"
+                    f"harness.{name}.agent_prefix deve ser um de "
+                    f"{', '.join(AGENT_PREFIXES)} em {path}: {prefix!r}"
                 )
-            prefix = prefix.strip()
-            if not AGENT_PREFIX.fullmatch(prefix):
-                raise ConfigError(
-                    f"harness.{name}.agent_prefix deve ser um prefixo simples "
-                    f"(minúsculas, dígitos, _ ou -) em {path}: {prefix!r}"
-                )
-            entry["agent_prefix"] = prefix
+            entry["agent_prefix"] = prefix.strip()
 
     verify_raw = _table(raw, "verify", path)
     verify = dict(verify_raw)
