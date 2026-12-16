@@ -384,6 +384,32 @@ class OpenTests(Base):
         self.assertIsNone(self.state()["worktree"])
         self.assertFalse((self.root / "wts" / "run" / "US-001").exists())
 
+    def _config_branch_sem_id(self):
+        fixture = (self.can / ".skipper.toml").read_text(encoding="utf-8")
+        self.assertNotIn("[branches]", fixture)
+        self.write_config(fixture + '\n[branches]\nstory = "docs/{slug}"\n')
+        sh(self.can, "git", "commit", "-qam", "branches")
+        sh(self.can, "git", "push", "-q", "origin", "HEAD:main")
+
+    def _push_branch(self, name):
+        sh(self.can, "git", "switch", "-q", "-c", name)
+        self.commit(self.can, name.replace("/", "_") + ".txt")
+        sh(self.can, "git", "push", "-q", "origin", name)
+        sh(self.can, "git", "switch", "-q", "main")
+        sh(self.can, "git", "branch", "-q", "-D", name)
+
+    def test_padrao_sem_id_nao_acusa_branch_de_outra_unidade(self):
+        self._config_branch_sem_id()
+        self._push_branch("docs/outra-unidade")
+        out = self.ok("open")
+        self.assertEqual(out["branch"], "docs/titulo-legal")
+
+    def test_padrao_sem_id_ainda_acusa_a_branch_exata(self):
+        self._config_branch_sem_id()
+        self._push_branch("docs/titulo-legal")
+        out = self.fails("open", "preexisting")
+        self.assertEqual(out["preexisting"][0]["branch"], "docs/titulo-legal")
+
     def test_preexisting_open_pr(self):
         db = [{"number": 7, "url": "u", "headRefName": "feat/us-001-titulo-legal", "state": "OPEN",
                "mergedAt": None, "mergeable": "MERGEABLE"}]

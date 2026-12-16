@@ -516,8 +516,15 @@ def branch_pattern_regex(pattern: str, unit_id: str):
 
 def preexisting(ctx: Ctx, branch: str, target: Path, registered, patterns=None) -> list[dict]:
     pats = [re.compile(rf"^(feat|fix)/{re.escape(ctx.unit_l)}(-|$)", re.IGNORECASE)]
+    if branch:
+        pats.append(re.compile("^" + re.escape(branch) + "$", re.IGNORECASE))
     for pattern in patterns or ():
-        matcher = branch_pattern_regex(str(pattern or "").strip(), ctx.unit_id)
+        pat_text = str(pattern or "").strip()
+        # Padrão sem {id}/{num} não identifica a unidade: casaria branches de outras
+        # unidades. Nesse caso só a branch exata renderizada (acima) conta.
+        if "{id}" not in pat_text and "{num}" not in pat_text:
+            continue
+        matcher = branch_pattern_regex(pat_text, ctx.unit_id)
         if matcher is not None:
             pats.append(matcher)
 
