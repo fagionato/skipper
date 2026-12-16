@@ -39,6 +39,10 @@ S6D_REFERENCES = {
 }
 # Pendências da S6c zeradas depois da entrega da S6d.
 PENDING_S6D = set()
+# Referência de harness entregue na S7 (Muse como orquestrador).
+S7_REFERENCES = {
+    "harness-muse.md",
+}
 
 REFERENCE_RE = re.compile(r"references/([A-Za-z0-9_.-]+\.md)\b")
 SCRIPT_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(sk_[a-z0-9_]+\.py)\b")
@@ -401,12 +405,19 @@ class ReferenceTests(unittest.TestCase):
             str((REFERENCES / name).relative_to(REPO)): (REFERENCES / name).read_text(
                 encoding="utf-8"
             )
-            for name in S6D_REFERENCES
+            for name in S6D_REFERENCES | S7_REFERENCES
         }
         for label, text in texts.items():
             with self.subTest(label=label):
                 self.assertTrue(COMMAND_RE.search(text), f"{label} não cita comando/flag")
         self.assertEqual(validate_documents(texts), [])
+
+    def test_s7_reference_exists_and_is_cited_in_skill(self):
+        cited = set(REFERENCE_RE.findall(SKILL_MD.read_text(encoding="utf-8")))
+        for name in S7_REFERENCES:
+            with self.subTest(name=name):
+                self.assertTrue((REFERENCES / name).is_file())
+                self.assertIn(name, cited)
 
 
 class CliCitationTests(unittest.TestCase):

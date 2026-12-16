@@ -11,7 +11,7 @@ não troca modelos.
 | Codex | [`harness-codex.md`](harness-codex.md) |
 | OpenCode | [`harness-opencode.md`](harness-opencode.md) |
 | DSH | [`harness-dsh.md`](harness-dsh.md) |
-| Muse (orquestrador) | harness Muse: ver S7/probes (`docs/DESIGN.md` §6.3); hoje o Muse só existe como runner externo (`runner-muse.md`) |
+| Muse (orquestrador) | [`harness-muse.md`](harness-muse.md) |
 
 | Runner externo no perfil (`runner:`) | Leia também |
 |---|---|
@@ -80,10 +80,14 @@ perfil e o `Co-Authored-By:` de cada papel (sempre com o modelo real de quem com
   `sk_codex_profile.py roles --run "$RUN_DIR" --unit <ID>` (suporta `dsh`); para subagentes Paseo,
   confira modelo/esforço no `paseo inspect <agent-id> --json`.
 
-- **Muse (orquestrador):** harness Muse: ver S7/probes (`docs/DESIGN.md` §6.3). O motor ainda não
-  tem `arm`/retomada nem conferência de perfil efetivo para orquestrador Muse; não invente esse
-  mecanismo. Para o Muse como runner externo de papéis do Codex, leia
-  [`runner-muse.md`](runner-muse.md).
+- **Muse (orquestrador):** sessão em `$MUSE_SESSION_ID` (a TUI exibe modelo/esforço
+  efetivos); o harness vai em `state.orchestrator.harness` como `muse`. O perfil vem de
+  `sk_profiles.py resolve --harness muse` e o `init --harness muse` grava esse perfil.
+  Rode antes os probes de [`harness-muse.md`](harness-muse.md) (`sk_muse_probe.py`) e
+  passe modelo/esforço efetivos ao `check-orchestrator` (D2 nunca recusa). Retomada por
+  cron da sessão (`arm`/`claim`), espera por evento e cota estão em `harness-muse.md`;
+  `session-message` e hook só valem se o probe correspondente confirmar. Para o Muse
+  como runner externo de papéis do Codex, leia [`runner-muse.md`](runner-muse.md).
 
 ## Perfil em dois níveis
 
@@ -170,8 +174,8 @@ python3 "$SKIPPER_DIR/scripts/sk_profiles.py" check-orchestrator --harness "<har
   briefing devolvido antes de apresentar.
 - `init` com `--harness codex` exige `--profile-file` e `--model` igual a um dos orquestradores do
   perfil (`orchestrator` ou `orchestrator_risk`); nos demais harnesses o `--model` gravado é o
-  modelo efetivo da sessão. `--harness dsh` grava `dsh` real; `--harness muse` é aceito no estado,
-  mas retomada/efetivo do Muse orquestrador ficam em S7/probes.
+  modelo efetivo da sessão. `--harness dsh` grava `dsh` real; Muse orquestrador grava
+  `muse` e usa `harness-muse.md` (probes, retomada e cota).
 
 ### Orquestrador único do run
 
