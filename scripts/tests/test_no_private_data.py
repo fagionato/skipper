@@ -23,6 +23,7 @@ FORBIDDEN = (
 )
 TELEGRAM_TOKEN = re.compile(r"\d{8,10}:[A-Za-z0-9_-]{35}")
 FIXTURE_FORBIDDEN = ("ac" + "hei", "conciliacart", "diarioapp", "templateapp")
+PRIVATE_DECISION = re.compile(r"\bD-\d{2,}\b|§0 #\d+")
 
 
 def tracked_files():
@@ -60,6 +61,34 @@ class NoPrivateDataTests(unittest.TestCase):
                     if needle in lowered:
                         problems.append(f"{relative}: menção proibida em fixture ({needle})")
         self.assertEqual(problems, [], "dados privados em arquivos versionados: " + "; ".join(problems))
+
+    def test_skill_docs_have_no_private_data_or_app_specific_terms(self):
+        skill_dir = REPO / "skill"
+        self.assertTrue((skill_dir / "SKILL.md").is_file(), "skill/SKILL.md ausente")
+        files = sorted(path for path in skill_dir.rglob("*") if path.is_file())
+        self.assertTrue(files)
+        problems = []
+        for path in files:
+            relative = str(path.relative_to(REPO))
+            text = path.read_bytes().decode("utf-8", "replace")
+            lowered = text.lower()
+            for needle in FORBIDDEN:
+                if needle == SLASH_USERS:
+                    for match in re.finditer(re.escape(needle), text):
+                        if text.startswith(SYNTHETIC_HOME, match.start()):
+                            continue
+                        problems.append(f"{relative}: caminho de usuário")
+                        break
+                elif needle.lower() in lowered:
+                    problems.append(f"{relative}: {needle}")
+            for needle in FIXTURE_FORBIDDEN:
+                if needle in lowered:
+                    problems.append(f"{relative}: termo de app privado ({needle})")
+            if TELEGRAM_TOKEN.search(text):
+                problems.append(f"{relative}: padrão de token do Telegram")
+            if PRIVATE_DECISION.search(text):
+                problems.append(f"{relative}: ID de decisão de projeto privado")
+        self.assertEqual(problems, [], "dados privados em skill/: " + "; ".join(problems))
 
     def test_scripts_have_no_product_name_outside_compatibility_allowlist(self):
         files = [name for name in tracked_files() if name.startswith("scripts/")]
