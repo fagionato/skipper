@@ -30,10 +30,12 @@ O `install.sh` cria symlinks idempotentes:
   `${XDG_CONFIG_HOME:-~/.config}/opencode/agents/skipper-*.md` → `<repo>/agents/{claude,opencode}/`.
 
 Muse e DSH só são instalados quando o diretório de skills é confirmado por probe/convenção
-(`SKIPPER_MUSE_SKILLS_DIR` / `SKIPPER_DSH_SKILLS_DIR`); sem confirmação, o script imprime o que
-faltou e pula. Caminhos alheios nunca são sobrescritos (o script avisa e pula). `--uninstall` remove
-apenas symlinks que apontam para este repositório; `--dry-run` não escreve nada. O `SKILL.md` resolve
-o diretório real pelo `realpath`, então o symlink leva ao checkout clonado do Skipper. O
+(`SKIPPER_MUSE_SKILLS_DIR` / `SKIPPER_DSH_SKILLS_DIR`, absoluto ou `~/...`; relativo é pulado);
+sem confirmação, o script imprime o que faltou e pula. Caminhos alheios nunca são sobrescritos (o
+script avisa e pula). A posse de um symlink é o alvo resolvido igual ao alvo esperado daquele
+destino; `--uninstall` remove só esses; `--dry-run` não escreve nada. O exit é `0` com sucesso ou só
+caminhos pulados (aviso) e `1` se alguma escrita falhar (o resumo traz `falhas=`). O `SKILL.md`
+resolve o diretório real pelo `realpath`, então o symlink leva ao checkout clonado do Skipper. O
 detalhamento do doctor e do instalador está em
 [`skill/references/doctor.md`](skill/references/doctor.md).
 
@@ -56,7 +58,8 @@ python3 scripts/sk_doctor.py env --repo /caminho/absoluto/do/projeto
 ```
 
 `init` só imprime o TOML proposto; com `--write` grava `.skipper.toml` e recusa sobrescrever um
-arquivo existente. Campos sem certeza levam `# CONFIRMAR`. `check` não faz rede nem roda build/teste:
+arquivo existente. Campos sem certeza — e toda heurística de docs, `lang` e `stories` ausente no
+`cc_plan` — levam `# CONFIRMAR` com o motivo. `check` não faz rede nem roda build/teste:
 confere schema via `sk_config`, resolve a fila no `queue.ref` congelado, valida comandos no
 `PATH`/Makefile, avisa diretórios de código descobertos em `verify.map` e renderiza o golden do
 handoff. `env` usa `notify.sh --dry-run`, só consulta versão dos leitores de cota e apenas aponta os

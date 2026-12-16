@@ -24,24 +24,24 @@ INSTALL = REPO / "install.sh"
 FIXTURES = SCRIPTS / "tests" / "fixtures" / "queues"
 
 
-def clean_env(home=None, **extra):
+def clean_env(home, **extra):
     env = {
         key: value
         for key, value in os.environ.items()
         if key not in ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL")
         and not key.startswith(("SKIPPER_", "ACHEI_", "MUSE_", "DSH_"))
     }
-    if home is not None:
-        env["HOME"] = str(home)
+    env["HOME"] = str(home)
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env.update({key: str(value) for key, value in extra.items()})
     return env
 
 
-def run_doctor(args, *, home=None, **extra):
+def run_doctor(args, *, home, cwd=None, **extra):
     return subprocess.run(
         [sys.executable, "-B", str(DOCTOR), *args],
         env=clean_env(home, **extra),
+        cwd=str(cwd) if cwd is not None else None,
         capture_output=True,
         text=True,
     )
@@ -333,6 +333,74 @@ class InitTests(unittest.TestCase):
             self.assertEqual(item["status"], "fail")
             self.assertTrue(item["fix"].startswith("/") or str(missing) in item["fix"])
 
+    def test_init_marks_heuristic_docs_lang_and_missing_cc_plan_stories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "ambiguo"
+            repo.mkdir()
+            for name in (
+                "README.md", "SPECIAL.md", "archive-notes.md", "device.md",
+                "quality-of-life.md",
+            ):
+                (repo / name).write_text("# arquivo\n", encoding="utf-8")
+            (repo / "docs" / "execution" / "units").mkdir(parents=True)
+            result = run_doctor(["init", "--repo", str(repo), "--json"], home=root / "home")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            data = tomllib.loads(payload["toml"])
+            self.assertEqual(data["docs"]["agent_rules"], "README.md")
+            self.assertEqual(data["docs"]["spec"], "SPECIAL.md")
+            self.assertEqual(data["docs"]["architecture"], "archive-notes.md")
+            self.assertEqual(data["docs"]["development"], "device.md")
+            self.assertEqual(data["docs"]["quality"], "quality-of-life.md")
+            self.assertEqual(data["docs"]["stories"], "docs/execution/plan.md")
+            lines = payload["toml"].splitlines()
+            expected = {
+                "agent_rules =": "fallback README.md",
+                "spec =": "prefixo spec*",
+                "architecture =": "prefixo arch*/arq*",
+                "development =": "prefixo dev*",
+                "quality =": "prefixo qual*",
+                "stories =": "plan.md ausente",
+                "lang =": "idioma dos commits",
+            }
+            for prefix, reason in expected.items():
+                with self.subTest(prefix=prefix):
+                    line = next(line for line in lines if line.startswith(prefix))
+                    self.assertIn("# CONFIRMAR", line)
+                    self.assertIn(reason, line)
+
+    def test_init_exact_canonical_docs_do_not_require_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "canonico"
+            repo.mkdir()
+            for name in ("AGENTS.md", "SPEC.md", "ARCHITECTURE.md"):
+                (repo / name).write_text("# doc\n", encoding="utf-8")
+            result = run_doctor(["init", "--repo", str(repo), "--json"], home=root / "home")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = json.loads(result.stdout)["toml"].splitlines()
+            for prefix in ("agent_rules =", "spec =", "architecture ="):
+                line = next(line for line in lines if line.startswith(prefix))
+                self.assertNotIn("CONFIRMAR", line)
+
+    def test_init_write_refuses_existing_symlink_without_following_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            repo = root / "sym"
+            repo.mkdir()
+            (repo / "STORIES.md").write_text("## US-001 — Base\n", encoding="utf-8")
+            victim = root / "vitima.toml"
+            victim.write_text("nao toque\n", encoding="utf-8")
+            (repo / ".skipper.toml").symlink_to(victim)
+            result = run_doctor(["init", "--repo", str(repo), "--write", "--json"], home=home)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "nao toque\n")
+            self.assertTrue((repo / ".skipper.toml").is_symlink())
+            self.assertEqual(items_by_id(json.loads(result.stdout))["arquivo"]["status"], "fail")
+
 
 class CheckTests(unittest.TestCase):
     def test_check_good_adapters_for_all_queue_formats(self):
@@ -433,7 +501,49 @@ class CheckTests(unittest.TestCase):
             queue_item = items_by_id(payload)["queue"]
             self.assertEqual(queue_item["status"], "fail")
             self.assertIn("origin/nao-existe", queue_item["message"])
+            self.assertIn("queue.ref", queue_item["message"])
+            self.assertIn("for-each-ref", queue_item["fix"])
             self.assertIn(str(repo), queue_item["fix"])
+            self.assertIn(str(repo / ".skipper.toml"), queue_item["fix"])
+            self.assertNotIn("fetch origin", queue_item["fix"])
+
+    def test_check_queue_fix_does_not_suggest_fetch_for_non_git_or_malicious_ref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            non_git = root / "sem-git"
+            non_git.mkdir()
+            common_files(non_git, "stories_md")
+            (non_git / "STORIES.md").write_text(
+                "## US-001 — Base\n\n- [ ] x\n", encoding="utf-8"
+            )
+            (non_git / "BUG_REPORTS.md").write_text("# Bugs\n", encoding="utf-8")
+            (non_git / ".skipper.toml").write_text(
+                good_config("stories_md"), encoding="utf-8"
+            )
+            result = run_doctor(["check", "--repo", str(non_git), "--json"], home=home)
+            self.assertEqual(result.returncode, 1)
+            item = items_by_id(json.loads(result.stdout))["queue"]
+            self.assertEqual(item["status"], "fail")
+            self.assertNotIn("fetch origin", item["fix"])
+            self.assertIn(str(non_git), item["fix"])
+            self.assertTrue("init" in item["fix"] or "clone" in item["fix"])
+
+            repo = make_good_repo(root, "stories_md", home=home, name="malicioso")
+            marker = root / "nao-criar.txt"
+            text = good_config("stories_md").replace(
+                'parser = "stories_md"',
+                f'parser = "stories_md"\nref = "$(touch {marker})"',
+            )
+            (repo / ".skipper.toml").write_text(text, encoding="utf-8")
+            bad = run_doctor(["check", "--repo", str(repo), "--json"], home=home)
+            self.assertEqual(bad.returncode, 1)
+            item = items_by_id(json.loads(bad.stdout))["queue"]
+            self.assertEqual(item["status"], "fail")
+            self.assertIn("for-each-ref", item["fix"])
+            self.assertNotIn("fetch origin", item["fix"])
+            self.assertFalse(marker.exists())
 
     def test_check_warns_on_scaffold_confirmations(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -604,9 +714,39 @@ class EnvTests(unittest.TestCase):
             self.assertIn(str(INSTALL), by_id["skill_codex"]["fix"])
             self.assertEqual(by_id["agents_global_claude"]["status"], "fail")
             self.assertIn("skipper-revisor.md", by_id["agents_global_claude"]["message"])
+            self.assertTrue(by_id["agents_global_claude"]["fix"].startswith("ls -l /"))
+            self.assertNotIn(str(INSTALL), by_id["agents_global_claude"]["fix"])
             self.assertEqual(
                 (REPO / "agents" / "claude" / "skipper-revisor.md").read_bytes(), before
             )
+
+    def test_env_wrong_in_repo_targets_are_foreign_with_inspection_fix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root)
+            skill = home / ".claude" / "skills" / "skipper"
+            skill.unlink()
+            skill.symlink_to(REPO / "README.md")
+            agent = home / ".claude" / "agents" / "skipper-implementador.md"
+            agent.unlink()
+            agent.symlink_to(REPO / "README.md")
+            result = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                PATH=path,
+                XDG_CONFIG_HOME=home / ".config",
+            )
+            self.assertEqual(result.returncode, 1)
+            by_id = items_by_id(json.loads(result.stdout))
+            for ident, target in (
+                ("skill_claude", skill),
+                ("agents_global_claude", agent),
+            ):
+                with self.subTest(ident=ident):
+                    item = by_id[ident]
+                    self.assertEqual(item["status"], "fail")
+                    self.assertEqual(item["fix"], f"ls -l {target}")
+                    self.assertNotIn(str(INSTALL), item["fix"])
 
     def test_env_local_divergent_agent_is_warning_and_telegram_missing_warns(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -628,7 +768,18 @@ class EnvTests(unittest.TestCase):
             by_id = items_by_id(payload)
             self.assertEqual(by_id["agents_local"]["status"], "warn")
             self.assertIn("skipper-implementador.md", by_id["agents_local"]["message"])
-            self.assertIn(str(home / ".config" / "opencode" / "agents"), by_id["agents_local"]["fix"])
+            expected_global = home / ".config" / "opencode" / "agents" / "skipper-implementador.md"
+            expected_local = (
+                repo.resolve()
+                / ".opencode"
+                / "agents"
+                / "skipper-implementador.md"
+            )
+            self.assertEqual(
+                by_id["agents_local"]["fix"],
+                f"diff -u {expected_global} {expected_local}",
+            )
+            self.assertNotIn("cp ", by_id["agents_local"]["fix"])
             self.assertEqual(by_id["telegram"]["status"], "warn")
             self.assertIn("notify.sh", by_id["telegram"]["fix"])
 
@@ -663,6 +814,112 @@ class EnvTests(unittest.TestCase):
             self.assertIn("✓", result.stdout)
             self.assertIn("⚠ telegram:", result.stdout)
             self.assertIn("corrigir: bash /", result.stdout)
+
+    def test_env_xdg_relative_falls_back_to_home_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root)
+            rel = root / "cwd"
+            rel.mkdir()
+            result = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                cwd=rel,
+                PATH=path,
+                XDG_CONFIG_HOME="relcfg",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            by_id = items_by_id(json.loads(result.stdout))
+            self.assertEqual(by_id["skill_opencode"]["status"], "ok")
+            self.assertEqual(by_id["agents_global_opencode"]["status"], "ok")
+            self.assertFalse((rel / "relcfg").exists())
+
+    def test_env_optional_dir_expands_tilde_and_ignores_relative(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root)
+            muse_dir = home / "muse-skills"
+            muse_dir.mkdir()
+            (muse_dir / "skipper").symlink_to(REPO / "skill")
+            result = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                PATH=path,
+                XDG_CONFIG_HOME=home / ".config",
+                SKIPPER_MUSE_SKILLS_DIR="~/muse-skills",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            by_id = items_by_id(json.loads(result.stdout))
+            self.assertEqual(by_id["skill_muse"]["status"], "ok")
+
+            relative = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                PATH=path,
+                XDG_CONFIG_HOME=home / ".config",
+                SKIPPER_MUSE_SKILLS_DIR="muse-skills-relativo",
+            )
+            self.assertEqual(relative.returncode, 0, relative.stderr)
+            item = items_by_id(json.loads(relative.stdout))["skill_muse"]
+            self.assertEqual(item["status"], "warn")
+            self.assertIn("absoluto", item["message"])
+
+    def test_env_stop_hook_fix_is_idempotent_and_preserves_other_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root, hook=False)
+            hooks = repo / ".codex" / "hooks.json"
+            hooks.parent.mkdir(parents=True)
+            hooks.write_text(
+                json.dumps({
+                    "hooks": {
+                        "Stop": [{
+                            "hooks": [{
+                                "type": "command",
+                                "command": "echo outro-hook",
+                            }]
+                        }]
+                    }
+                }),
+                encoding="utf-8",
+            )
+            result = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                PATH=path,
+                XDG_CONFIG_HOME=home / ".config",
+            )
+            self.assertEqual(result.returncode, 1)
+            item = items_by_id(json.loads(result.stdout))["codex_hook_stop"]
+            self.assertEqual(item["status"], "fail")
+            self.assertIn("sk_codex_quota.py", item["fix"])
+            env = clean_env(home, PATH=path, XDG_CONFIG_HOME=home / ".config")
+            for _ in range(2):
+                run = subprocess.run(
+                    ["/bin/sh", "-c", item["fix"]],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(run.returncode, 0, run.stderr)
+            data = json.loads(hooks.read_text(encoding="utf-8"))
+            commands = [
+                hook["command"]
+                for entry in data["hooks"]["Stop"]
+                for hook in entry.get("hooks", [])
+            ]
+            self.assertEqual(sum("sk_codex_quota.py" in cmd for cmd in commands), 1)
+            self.assertEqual(sum("outro-hook" in cmd for cmd in commands), 1)
+            after = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                PATH=path,
+                XDG_CONFIG_HOME=home / ".config",
+            )
+            self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+            self.assertEqual(
+                items_by_id(json.loads(after.stdout))["codex_hook_stop"]["status"], "ok"
+            )
 
 
 if __name__ == "__main__":

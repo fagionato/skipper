@@ -26,6 +26,7 @@ Exit: 0 sem `✗` (ok ou só avisos), 1 com `✗`.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -109,9 +110,19 @@ def _home_dir():
 
 def _xdg_config_home():
     raw = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    if raw:
-        return Path(raw).expanduser()
+    # XDG_CONFIG_HOME relativo não é válido pela especificação XDG: cai para ~/.config.
+    if raw and raw.startswith("/"):
+        return Path(raw)
     return _home_dir() / ".config"
+
+
+def _expand_user_path(raw):
+    text = str(raw or "").strip()
+    if text == "~":
+        return _home_dir()
+    if text.startswith("~/"):
+        return _home_dir() / text[2:]
+    return Path(text)
 
 
 def _resolve_repo(raw):
@@ -295,44 +306,62 @@ def _detect_docs(repo):
             pass
     all_md = root_md + docs_md
 
-    def first(candidates):
+    def exact(candidates):
         for candidate in candidates:
-            if candidate in all_md:
+            if candidate in root_md:
                 return candidate
         for candidate in candidates:
-            for item in all_md:
-                if item.rsplit("/", 1)[-1].lower() == candidate.lower():
+            for item in docs_md:
+                if item.rsplit("/", 1)[-1] == candidate:
                     return item
         return ""
 
-    agent_rules = first(("AGENTS.md", "CLAUDE.md", "README.md"))
-    spec = first(("SPEC.md",))
+    def prefix(stems, prefixes):
+        for item in all_md:
+            stem = item.rsplit("/", 1)[-1].lower()
+            if stem in stems:
+                continue
+            if stem.startswith(tuple(prefixes)):
+                return item
+        return ""
+
+    reasons = {}
+    agent_rules = exact(("AGENTS.md", "CLAUDE.md"))
+    if not agent_rules:
+        fallback = ""
+        for item in all_md:
+            stem = item.rsplit("/", 1)[-1].lower()
+            if stem == "readme.md" or stem.startswith("readme"):
+                fallback = item
+                break
+        if fallback:
+            agent_rules = fallback
+            reasons["agent_rules"] = "fallback README.md (confirme se é o doc de regras)"
+
+    spec = exact(("SPEC.md",))
     if not spec:
-        for item in all_md:
-            if item.rsplit("/", 1)[-1].lower().startswith("spec"):
-                spec = item
-                break
-    architecture = first(("ARCHITECTURE.md", "ARQUITETURA.md"))
+        spec = prefix(("spec.md",), ("spec",))
+        if spec:
+            reasons["spec"] = "prefixo spec* (nome não canônico)"
+
+    architecture = exact(("ARCHITECTURE.md", "ARQUITETURA.md"))
     if not architecture:
-        for item in all_md:
-            stem = item.rsplit("/", 1)[-1].lower()
-            if stem.startswith(("arch", "arq")):
-                architecture = item
-                break
-    development = first(("DEVELOPMENT.md", "DESENVOLVIMENTO.md"))
+        architecture = prefix(("architecture.md", "arquitetura.md"), ("arch", "arq"))
+        if architecture:
+            reasons["architecture"] = "prefixo arch*/arq* (nome não canônico)"
+
+    development = exact(("DEVELOPMENT.md", "DESENVOLVIMENTO.md"))
     if not development:
-        for item in all_md:
-            stem = item.rsplit("/", 1)[-1].lower()
-            if stem.startswith(("dev", "desenvolv")):
-                development = item
-                break
-    quality = first(("QUALITY.md", "QUALIDADE.md"))
+        development = prefix(("development.md", "desenvolvimento.md"), ("dev", "desenvolv"))
+        if development:
+            reasons["development"] = "prefixo dev* (nome não canônico)"
+
+    quality = exact(("QUALITY.md", "QUALIDADE.md"))
     if not quality:
-        for item in all_md:
-            stem = item.rsplit("/", 1)[-1].lower()
-            if stem.startswith("qual"):
-                quality = item
-                break
+        quality = prefix(("quality.md", "qualidade.md"), ("qual",))
+        if quality:
+            reasons["quality"] = "prefixo qual* (nome não canônico)"
+
     canonical = []
     for item in (agent_rules, spec, architecture, development, quality):
         if item and item not in canonical:
@@ -349,6 +378,7 @@ def _detect_docs(repo):
         "development": development,
         "quality": quality,
         "canonical": canonical,
+        "reasons": reasons,
     }
 
 
@@ -538,9 +568,9 @@ def _propose_queue(repo, parser, parser_found, docs, main_branch, main_certain):
         "cc_plan": "post_merge_docs_branch",
     }.get(parser, "")
     if on_done:
-        lines.append(_line("on_done", on_done, confirm=True))
+        lines.append(_line("on_done", on_done, confirm=True, note="estratégia sugerida para o parser"))
     else:
-        lines.append(_line("on_done", "", confirm=True))
+        lines.append(_line("on_done", "", confirm=True, note="sem parser detectado"))
     if parser == "stories_md":
         lines.append("")
         lines.append("[queue.options]")
@@ -632,26 +662,28 @@ def build_init(repo):
         _line("main_branch", main_branch, confirm=not main_certain),
         "",
         "[branches]",
-        _line("story", "feat/us-{num}-{slug}", confirm=True),
-        _line("bug", "fix/bug-{num}-{slug}", confirm=True),
-        _line("task", "chore/task-{num}-{slug}", confirm=True),
-        _line("spike", "spike/{slug}", confirm=True),
-        _line("docs", "docs/{slug}", confirm=True),
+        _line("story", "feat/us-{num}-{slug}", confirm=True, note="padrão sugerido"),
+        _line("bug", "fix/bug-{num}-{slug}", confirm=True, note="padrão sugerido"),
+        _line("task", "chore/task-{num}-{slug}", confirm=True, note="padrão sugerido"),
+        _line("spike", "spike/{slug}", confirm=True, note="padrão sugerido"),
+        _line("docs", "docs/{slug}", confirm=True, note="padrão sugerido"),
         "",
         "[docs]",
     ]
-    if docs["agent_rules"]:
-        lines.append(_line("agent_rules", docs["agent_rules"]))
-    else:
-        lines.append(_line("agent_rules", "", confirm=True, note="não detectado"))
-    if docs["spec"]:
-        lines.append(_line("spec", docs["spec"]))
-    else:
-        lines.append(_line("spec", "", confirm=True, note="SPEC* não encontrada"))
+    for key in ("agent_rules", "spec"):
+        value = docs[key]
+        reason = docs["reasons"].get(key, "")
+        if value:
+            lines.append(_line(key, value, confirm=bool(reason), note=reason or None))
+        elif key == "agent_rules":
+            lines.append(_line(key, "", confirm=True, note="não detectado"))
+        else:
+            lines.append(_line(key, "", confirm=True, note="SPEC* não encontrada"))
     lines.append(_line(
         "spec_read_protocol",
         "Leia o índice e só as seções indicadas para a unidade",
         confirm=True,
+        note="protocolo sugerido",
     ))
     if docs["canonical"]:
         lines.append(_line_array(
@@ -663,6 +695,7 @@ def build_init(repo):
         "quality_reuse_rule",
         "seção de reuso do documento de qualidade",
         confirm=True,
+        note="seção sugerida",
     ))
     if parser in ("stories_md", "backlog_dir", "cc_plan"):
         if parser == "stories_md":
@@ -673,20 +706,34 @@ def build_init(repo):
                 lines.append(_line("bugs", "", confirm=True, note="BUG_REPORTS.md ausente"))
         elif parser == "backlog_dir":
             root = "docs/product/backlog"
-            lines.append(_line("stories", f"{root}/stories", confirm=not (repo / root / "stories").is_dir()))
-            lines.append(_line("bugs", f"{root}/bugs", confirm=not (repo / root / "bugs").is_dir()))
+            stories_ok = (repo / root / "stories").is_dir()
+            bugs_ok = (repo / root / "bugs").is_dir()
+            lines.append(_line(
+                "stories", f"{root}/stories", confirm=not stories_ok,
+                note=None if stories_ok else "diretório ausente",
+            ))
+            lines.append(_line(
+                "bugs", f"{root}/bugs", confirm=not bugs_ok,
+                note=None if bugs_ok else "diretório ausente",
+            ))
         else:
-            lines.append(_line("stories", "docs/execution/plan.md"))
+            plan_path = "docs/execution/plan.md"
+            plan_ok = (repo / plan_path).is_file()
+            lines.append(_line(
+                "stories", plan_path, confirm=not plan_ok,
+                note=None if plan_ok else "plan.md ausente",
+            ))
             lines.append(_line("bugs", "", confirm=True, note="cc_plan não tem arquivo de bugs"))
     else:
-        lines.append(_line("stories", "", confirm=True))
-        lines.append(_line("bugs", "", confirm=True))
+        lines.append(_line("stories", "", confirm=True, note="sem parser detectado"))
+        lines.append(_line("bugs", "", confirm=True, note="sem parser detectado"))
     for key in ("architecture", "development", "quality"):
         value = docs[key]
+        reason = docs["reasons"].get(key, "")
         if value:
-            lines.append(_line(key, value))
+            lines.append(_line(key, value, confirm=bool(reason), note=reason or None))
         else:
-            lines.append(_line(key, "", confirm=True))
+            lines.append(_line(key, "", confirm=True, note="não detectado"))
     lines.append(_line("run_context", ""))
     lines.extend([
         "",
@@ -695,7 +742,7 @@ def build_init(repo):
         _line_array("reviewer_checks", [], confirm=True, note="liste as checagens do revisor"),
         "",
         "[commit]",
-        _line("lang", "pt-BR"),
+        _line("lang", "pt-BR", confirm=True, note="confirme o idioma dos commits"),
         _line(
             "trailer_template",
             "Co-Authored-By: {model} <noreply@example.test>",
@@ -771,16 +818,44 @@ def cmd_init(args):
                 fix=f"mv {shlex.quote(str(target))} {shlex.quote(str(target) + '.bak')}",
             ))
         else:
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+            )
+            fd = None
             try:
-                target.write_text(toml_text, encoding="utf-8")
+                fd = os.open(target, flags, 0o644)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    fd = None
+                    handle.write(toml_text)
                 written = True
                 items.append(_ok("arquivo", f"adaptador escrito em {target}"))
-            except OSError as exc:
+            except FileExistsError:
                 items.append(_fail(
                     "arquivo",
-                    f"não foi possível escrever {target}: {exc}",
-                    fix=f"ls -ld {shlex.quote(str(repo))}",
+                    f"{target} já existe; --write recusa sobrescrever",
+                    fix=f"mv {shlex.quote(str(target))} {shlex.quote(str(target) + '.bak')}",
                 ))
+            except OSError as exc:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                if exc.errno in (errno.EEXIST, errno.ELOOP):
+                    items.append(_fail(
+                        "arquivo",
+                        f"{target} já existe; --write recusa sobrescrever",
+                        fix=f"mv {shlex.quote(str(target))} {shlex.quote(str(target) + '.bak')}",
+                    ))
+                else:
+                    items.append(_fail(
+                        "arquivo",
+                        f"não foi possível escrever {target}: {exc}",
+                        fix=f"ls -ld {shlex.quote(str(repo))}",
+                    ))
     elif repo_valid:
         items.append(_ok(
             "arquivo",
@@ -917,12 +992,46 @@ def _check_queue(repo, config, queue_mod):
         envelope = sk_queue.resolve_queue(repo, selector)
     except Exception as exc:  # falha de fila vira item, nunca traceback
         message = str(exc) or exc.__class__.__name__
-        fix = (
-            f"git -C {shlex.quote(str(repo))} fetch origin"
-            if ("rev-parse" in message or "origin/" in message or "not a git repository" in message.lower())
-            else f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} check --repo {shlex.quote(str(repo))}"
+        config_path = repo / ".skipper.toml"
+        git_probe = _git(repo, "rev-parse", "--is-inside-work-tree")
+        is_git = (
+            git_probe is not None
+            and git_probe.returncode == 0
+            and (git_probe.stdout or "").strip() == "true"
         )
-        return _fail("queue", f"parser {parser!r} não resolveu a fila em {ref or 'diretório'}: {message}", fix=fix)
+        if not is_git and ref:
+            fix = (
+                f"git -C {shlex.quote(str(repo))} rev-parse --is-inside-work-tree || "
+                f"echo {shlex.quote(f'clone o repositório em {repo} ou rode git -C {repo} init')}"
+            )
+        elif ref:
+            ref_probe = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
+            ref_missing = ref_probe is None or ref_probe.returncode != 0
+            if ref_missing:
+                fix = (
+                    f"git -C {shlex.quote(str(repo))} for-each-ref "
+                    f"--format='%(refname)' refs/remotes refs/heads && "
+                    f"grep -n 'ref' {shlex.quote(str(config_path))}"
+                )
+                message += (
+                    f" (confira queue.ref em {config_path} e as refs listadas "
+                    "por for-each-ref)"
+                )
+            else:
+                fix = (
+                    f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} check "
+                    f"--repo {shlex.quote(str(repo))}"
+                )
+        else:
+            fix = (
+                f"ls -la {shlex.quote(str(repo))} && "
+                f"grep -n 'queue' {shlex.quote(str(config_path))}"
+            )
+        return _fail(
+            "queue",
+            f"parser {parser!r} não resolveu a fila em {ref or 'diretório'}: {message}",
+            fix=fix,
+        )
     sha = envelope.get("source_sha") or ""
     sha_note = f" @ {sha[:12]}" if sha else ""
     return _ok(
@@ -1322,10 +1431,10 @@ def _check_skill_links():
         ident = f"skill_{harness}"
         if state == "ok":
             items.append(_ok(ident, message))
-        elif state == "foreign":
+        elif state in ("foreign", "wrong"):
             items.append(_fail(
                 ident,
-                message + " (install.sh não sobrescreve caminho alheio)",
+                message + " (install.sh não sobrescreve symlink alheio; inspecione antes)",
                 fix=f"ls -l {shlex.quote(str(path))}",
             ))
         else:
@@ -1335,19 +1444,36 @@ def _check_skill_links():
         ("dsh", ("SKIPPER_DSH_SKILLS_DIR", "DSH_SKILLS_DIR")),
     ):
         raw = ""
+        configured_name = env_names[0]
         for name in env_names:
             if os.environ.get(name, "").strip():
                 raw = os.environ[name].strip()
+                configured_name = name
                 break
         if not raw:
             continue
-        path = Path(raw).expanduser() / "skipper"
-        state, message = _skill_link_status(path, SKILL_SRC)
+        expanded = _expand_user_path(raw)
         ident = f"skill_{harness}"
+        if not expanded.is_absolute():
+            items.append(_warn(
+                ident,
+                f"{configured_name} deve ser absoluto após expandir ~: {raw}; ignorado",
+                fix=(
+                    "echo "
+                    + shlex.quote(f"defina {configured_name} com caminho absoluto")
+                ),
+            ))
+            continue
+        path = expanded / "skipper"
+        state, message = _skill_link_status(path, SKILL_SRC)
         if state == "ok":
             items.append(_ok(ident, message))
-        elif state == "foreign":
-            items.append(_fail(ident, message + " (caminho alheio)", fix=f"ls -l {shlex.quote(str(path))}"))
+        elif state in ("foreign", "wrong"):
+            items.append(_fail(
+                ident,
+                message + " (install.sh não sobrescreve symlink alheio; inspecione antes)",
+                fix=f"ls -l {shlex.quote(str(path))}",
+            ))
         else:
             items.append(_fail(ident, message, fix=fix))
     return items
@@ -1368,8 +1494,11 @@ def _check_global_agents():
         divergent = []
         for source in sources:
             dest = dest_dir / source.name
-            if not dest.is_file():
+            if not os.path.lexists(dest):
                 missing.append(source.name)
+                continue
+            if not dest.is_file():
+                divergent.append(source.name)
                 continue
             try:
                 if _sha256(dest) != _sha256(source):
@@ -1385,10 +1514,17 @@ def _check_global_agents():
                 parts.append("ausente(s): " + ", ".join(missing))
             if divergent:
                 parts.append("divergente(s): " + ", ".join(divergent))
+            if divergent:
+                first_divergent = dest_dir / divergent[0]
+                item_fix = f"ls -l {shlex.quote(str(first_divergent))}"
+                note = " (install.sh não sobrescreve conteúdo divergente; inspecione antes)"
+            else:
+                item_fix = fix
+                note = ""
             items.append(_fail(
                 ident,
-                f"agentes globais em {dest_dir}: " + "; ".join(parts),
-                fix=fix,
+                f"agentes globais em {dest_dir}: " + "; ".join(parts) + note,
+                fix=item_fix,
             ))
         else:
             items.append(_ok(
@@ -1425,14 +1561,24 @@ def _check_local_agents(repo):
     details = ", ".join(f"{path.name} ({reason})" for path, _, reason in divergent)
     first_local, first_global, _ = divergent[0]
     if first_global.is_file():
-        fix = f"cp {shlex.quote(str(first_global))} {shlex.quote(str(first_local))}"
+        fix = (
+            f"diff -u {shlex.quote(str(first_global))} "
+            f"{shlex.quote(str(first_local))}"
+        )
+        message = (
+            f"definição(ões) local(is) em {local_dir} divergem da global e "
+            f"sombreiam a instalada: {details} (compare com diff antes de qualquer cp)"
+        )
     else:
-        fix = f"bash {shlex.quote(str(INSTALL_SH))}"
-    return [_warn(
-        "agents_local",
-        f"definição(ões) local(is) em {local_dir} divergem da global e sombreiam a instalada: {details}",
-        fix=fix,
-    )]
+        fix = (
+            f"ls -l {shlex.quote(str(first_local))} "
+            f"{shlex.quote(str(first_global))}"
+        )
+        message = (
+            f"definição(ões) local(is) em {local_dir} sem global correspondente: "
+            f"{details} (compare/decida antes de qualquer cp)"
+        )
+    return [_warn("agents_local", message, fix=fix)]
 
 
 def _cli_status(cli, *, check_auth=False):
@@ -1484,16 +1630,36 @@ def _stop_hook_commands(data):
 def _stop_hook_fix(target):
     script = str(SCRIPTS_DIR / "sk_codex_quota.py")
     command = f'python3 -B "{script}" hook --wait-seconds 690000'
-    code = (
-        "import json,pathlib;"
-        f"p=pathlib.Path({str(target)!r});"
-        "p.parent.mkdir(parents=True,exist_ok=True);"
-        "d=json.loads(p.read_text()) if p.is_file() else {};"
-        "d.setdefault('hooks',{}).setdefault('Stop',[]).append("
-        f"{{'hooks':[{{'type':'command','command':{command!r},'timeout':691200,"
-        "'statusMessage':'Verificando pausa por cota do Skipper'}]}});"
-        "p.write_text(json.dumps(d,ensure_ascii=False,indent=2)+'\\n')"
-    )
+    code = "\n".join([
+        "import json",
+        "import pathlib",
+        f"p = pathlib.Path({str(target)!r})",
+        "p.parent.mkdir(parents=True, exist_ok=True)",
+        "d = json.loads(p.read_text()) if p.is_file() else {}",
+        "hooks = d.setdefault('hooks', {})",
+        "def is_skipper_hook(hook):",
+        "    return (",
+        "        isinstance(hook, dict)",
+        "        and 'sk_codex_quota.py' in str(hook.get('command', ''))",
+        "        and 'hook' in str(hook.get('command', ''))",
+        "    )",
+        "kept = []",
+        "for entry in hooks.setdefault('Stop', []):",
+        "    if isinstance(entry, dict) and isinstance(entry.get('hooks'), list):",
+        "        rest = [hook for hook in entry['hooks'] if not is_skipper_hook(hook)]",
+        "        if rest:",
+        "            kept.append({**entry, 'hooks': rest})",
+        "    else:",
+        "        kept.append(entry)",
+        "kept.append({'hooks': [{",
+        "    'type': 'command',",
+        f"    'command': {command!r},",
+        "    'timeout': 691200,",
+        "    'statusMessage': 'Verificando pausa por cota do Skipper',",
+        "}]})",
+        "hooks['Stop'] = kept",
+        "p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\\n')",
+    ])
     return f"python3 -c {shlex.quote(code)}"
 
 

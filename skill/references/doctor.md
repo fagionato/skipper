@@ -17,8 +17,12 @@ saída. Use `python3 "$SKIPPER_DIR/scripts/sk_doctor.py"` a partir do checkout d
    Maven; detecta a fila (`STORIES.md` → `stories_md`, `docs/product/backlog/` → `backlog_dir`,
    `docs/execution/` → `cc_plan`), docs canônicos, CI (`.github/workflows`) e `main_branch` por
    `origin/HEAD`. Sem `--write` imprime o TOML em stdout e o checklist em stderr; com `--write`
-   recusa sobrescrever um `.skipper.toml` existente. O scaffold nunca inventa valor sem marcar
-   `# CONFIRMAR`.
+   recusa sobrescrever um `.skipper.toml` existente (abertura `O_CREAT|O_EXCL|O_NOFOLLOW`). O
+   scaffold nunca inventa valor sem marcar `# CONFIRMAR`: só nomes canônicos exatos
+   (`AGENTS.md`/`CLAUDE.md`, `SPEC.md`, `ARCHITECTURE.md`/`ARQUITETURA.md`,
+   `DEVELOPMENT.md`/`DESENVOLVIMENTO.md`, `QUALITY.md`/`QUALIDADE.md`) dispensam a marca;
+   heurísticas por prefixo (inclusive `README.md` como `agent_rules`), `lang = "pt-BR"` e
+   `docs.stories` de `cc_plan` ausente ganham `# CONFIRMAR` com o motivo.
 
 2. Valide o adaptador antes do pré-voo:
 
@@ -89,11 +93,20 @@ Exit `0` sem `✗` e `1` com `✗`; um aviso nunca derruba o exit code.
 symlinks da skill em `~/.agents/skills/skipper`, `~/.claude/skills/skipper`,
 `~/.codex/skills/skipper` e `${XDG_CONFIG_HOME:-~/.config}/opencode/skills/skipper`, além dos
 agentes globais em `~/.claude/agents/skipper-*.md` e
-`${XDG_CONFIG_HOME:-~/.config}/opencode/agents/skipper-*.md`. Muse e DSH só ganham symlink quando o
-diretório é confirmado por `SKIPPER_MUSE_SKILLS_DIR`/`SKIPPER_DSH_SKILLS_DIR`; senão o script informa
-o que faltou. A operação é idempotente, respeita `HOME` e `XDG_CONFIG_HOME` alternativos e nunca
-sobrescreve arquivo ou symlink alheio (avisa e pula). `--uninstall` remove somente symlinks que
-apontam para este checkout do Skipper. Nenhum arquivo de skill antiga é tocado.
+`${XDG_CONFIG_HOME:-~/.config}/opencode/agents/skipper-*.md`. `XDG_CONFIG_HOME` relativo cai para
+`~/.config` em ambos (instalador e doctor). Muse e DSH só ganham symlink quando o diretório é
+confirmado por `SKIPPER_MUSE_SKILLS_DIR`/`SKIPPER_DSH_SKILLS_DIR` (absoluto ou `~/...` expandido;
+relativo é pulado com aviso); senão o script informa o que faltou. A operação é idempotente, respeita
+`HOME` e `XDG_CONFIG_HOME` alternativos e nunca sobrescreve arquivo ou symlink alheio (avisa e pula).
+Posse de um symlink é o alvo resolvido **igual ao alvo esperado daquele destino** (`<repo>/skill`
+para skills; o arquivo-fonte de mesmo nome para agentes, ou `<repo>/agents/<harness>/<nome>` para
+agente extinto); `--uninstall` remove somente esses. Nenhum arquivo de skill antiga é tocado.
+
+Cada escrita (criar, atualizar, remover) é confirmada por pós-checagem do link e conta falha em
+`falhas`; o exit é `0` quando tudo deu certo **ou** houve apenas caminhos alheios pulados (aviso) e
+`1` quando alguma escrita falhou. A revalidação e a ação ficam no mesmo processo Python, sem `-f`;
+um escritor concorrente no mesmo diretório ainda define a janela residual entre o `lstat` e o
+syscall, tratada como falha sem contar sucesso.
 
 O `SKILL.md` instalado por symlink resolve `SKIPPER_DIR` com `realpath` (o caminho do symlink leva ao
 checkout real), então `$SKILL_DIR` é `<repo>/skill` e `$SKIPPER_DIR` é a raiz do checkout.
