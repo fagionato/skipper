@@ -646,3 +646,28 @@ class BranchPatternRegexEscapeTests(unittest.TestCase):
         self.assertTrue(rx.match("feat/x("))
         self.assertIsNone(sk_unit.branch_pattern_regex("feat/{slug!r}", "US-001"))
         self.assertIsNone(sk_unit.branch_pattern_regex("feat/{ x", "US-001"))
+
+
+class BranchHarnessPlaceholderTests(unittest.TestCase):
+    def test_regex_de_preexistencia_aceita_qualquer_harness(self):
+        import sk_unit
+        rx = sk_unit.branch_pattern_regex("{harness}/feat/cc-us-{num}-{slug}", "CC-US-003")
+        self.assertTrue(rx.match("claude/feat/cc-us-003-identidade"))
+        self.assertTrue(rx.match("codex/feat/cc-us-003-identidade"))
+        self.assertFalse(rx.match("claude/feat/cc-us-004-identidade"))
+
+    def test_render_usa_harness_do_estado_e_falha_sem_ele(self):
+        import sk_unit
+        from types import SimpleNamespace
+        ctx = SimpleNamespace(unit_id="CC-US-003", state={"orchestrator": {"harness": "claude"}})
+        with mock.patch.object(sk_unit, "branch_pattern", return_value=("{harness}/feat/cc-us-{num}-{slug}", "teste")), \
+             mock.patch.object(sk_unit.sk_config, "is_main_branch", return_value=False), \
+             mock.patch.object(sk_unit, "git", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+            ctx.canonical, ctx.config = ".", {}
+            self.assertEqual(sk_unit.render_branch(ctx, "story", "identidade"), "claude/feat/cc-us-003-identidade")
+            ctx.state = {"orchestrator": {}}
+            with self.assertRaises(sk_unit.Fail):
+                sk_unit.render_branch(ctx, "story", "identidade")
+            ctx.state = {"orchestrator": {"harness": "x;rm"}}
+            with self.assertRaises(sk_unit.Fail):
+                sk_unit.render_branch(ctx, "story", "identidade")

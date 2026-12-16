@@ -1210,6 +1210,22 @@ def _check_verify_commands(repo, config):
     return _ok("verify_commands", f"{len(nonempty)} comando(s) de build/teste conferido(s)")
 
 
+def _check_branches(repo, config):
+    import sk_unit
+    bad = []
+    for kind, pattern in sorted((config.get("branches") or {}).items()):
+        text = str(pattern or "").strip()
+        if text and sk_unit.branch_pattern_regex(text, "X-001") is None:
+            bad.append(f"branches.{kind} = {text!r}")
+    if bad:
+        return _fail(
+            "branches",
+            "padrão de branch inválido (placeholders aceitos: {id}, {num}, {slug}, {harness}): " + "; ".join(bad),
+            f"corrija [branches] em {repo / '.skipper.toml'}",
+        )
+    return _ok("branches", "padrões de branch válidos")
+
+
 def _check_guardrails(repo, config):
     guardrails = config.get("guardrails") or {}
     source = str(guardrails.get("source") or "").strip()
@@ -1375,6 +1391,7 @@ def run_check(repo):
     items.append(_check_doc_paths(repo, config))
     items.append(_check_queue(repo, config, sk_queue))
     items.append(_check_verify_commands(repo, config))
+    items.append(_check_branches(repo, config))
     items.append(_check_guardrails(repo, config))
     items.append(_check_verify_map(repo, config))
     items.append(_check_handoff(repo, config))

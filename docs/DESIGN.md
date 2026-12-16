@@ -241,7 +241,7 @@ schema = 1
 [project]          # id, name (vai no Telegram), main_branch, lang ("pt-BR")
 [paths]            # state_backend, state_root, worktree_root ("{repo_parent}/{repo}-worktrees/{run_id}"),
                    # legacy_state_roots = [...]
-[branches]         # story/bug/task/spike/docs; placeholders {id}, {num}, {slug} (e {harness} em docs)
+[branches]         # story/bug/task/spike/docs; placeholders {id}, {num}, {slug}, {harness}
                    # ex.: = "feat/us-{num}-{slug}"…
 [queue]            # parser, ref = "origin/<main_branch>" (default origin/main), on_done, [queue.options] do parser
 [risk]             # complexo_when = ["marker:[Opus]", "android_foundation", "pre_voo"]

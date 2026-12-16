@@ -257,7 +257,7 @@ python3 "$S/sk_unit.py" open --run "$RUN_DIR" --unit <ID> [--slug "<texto>"] [--
 O comando faz o passo inteiro e a checagem de pré-existência: `fetch` da branch base
 (`project.main_branch`, padrão `main`); procura branch remota/local/worktree/PR/diretório
 existente da unidade; gera a branch pelo tipo da unidade com `[branches]`
-`story`/`bug`/`task`/`spike` (placeholders `{id}`, `{num}`, `{slug}`; padrão
+`story`/`bug`/`task`/`spike` (placeholders `{id}`, `{num}`, `{slug}`, `{harness}`; padrão
 `feat/us-{num}-{slug}` / `fix/bug-{num}-{slug}`), valida com `git check-ref-format
 --branch` e reutiliza `branch` gravada na retomada; cria branch + worktree a partir de
 `origin/<main_branch>` em `<worktrees_base>/<ID>`; grava `worktree`, `branch`, `base_main`,
