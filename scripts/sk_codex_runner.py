@@ -8,8 +8,10 @@ evidência e confere a transcrição real em `$CODEX_HOME/sessions`. `--role` es
   dele (sem sandbox nem aprovações próprias) DENTRO do `sandbox-exec` da skill, o mesmo cercado de
   arquivos do implementador OpenCode. Sem `sandbox-exec` não há execução. `--session` continua a
   sessão numa rodada de correção.
-- `reviewer`, `reviewer_risk` (default): somente leitura, com `--review-round 1|2|3`; a 3ª exige
-  `--author-approved`.
+- `reviewer`, `reviewer_risk` (default): somente leitura, com `--review-round`; exige
+  rodada reservada em `state["reviews"]` (`sk_state review-begin`) e aprovação derivada de
+  `delivery.review_budget`/`review_extra_with_author` (o `--final-review` Android segue no
+  `sk_delivery`).
 - `arbiter`: somente leitura, com `--call <rótulo>`; sem `--run`, `--model`/`--effort`/`--out-dir`
   explícitos atendem o pré-voo, antes do `init`.
 
@@ -492,10 +494,16 @@ def cmd_run(args):
         if args.call is not None:
             raise Usage("--call é só do árbitro")
         if review and args.review_round is None and not args.final_review:
-            raise Usage("a revisão exige --review-round 1|2; a rodada 3 exige --author-approved")
+            raise Usage("a revisão exige --review-round (orçamento do adaptador)")
         if implementer and args.review_round is not None:
             raise Usage("--review-round só é usado pelo revisor")
-    approval = oc.check_author_approval(args.correction_round if args.final_review else args.review_round, args.author_approved)
+    config = oc.adapter_config(args.worktree)
+    if args.final_review:
+        approval = oc.check_delivery_approval(args.correction_round, args.author_approved)
+    else:
+        approval = oc.check_author_approval(
+            args.review_round, args.author_approved, config
+        )
     if args.unit is None:
         # Pré-voo (template 4.3): árbitro sem run nem unidade, em checkout de leitura.
         if not (arbiter and not args.run):
@@ -539,6 +547,14 @@ def cmd_run(args):
                     "quota": quota}
     ctx = make_context(args)
     try:
+        if review and not args.final_review and args.run:
+            oc.require_review_reservation(
+                args.run,
+                args.unit,
+                args.review_round,
+                runner="codex",
+                mark=not args.dry_run,
+            )
         if args.dry_run:
             return {"dry_run": True,
                     "argv": ctx.exec_args(model, effort, "<last-message>", args.session),
@@ -629,12 +645,12 @@ def parser():
             p.add_argument("--out-dir")
         if name == "run":
             p.add_argument("--unit", help="US-NNN/BUG-NNN; o árbitro do pré-voo (sem --run) dispensa")
-            p.add_argument("--review-round", type=int, choices=oc.REVIEW_ROUNDS, help="revisor")
+            p.add_argument("--review-round", type=int, help="revisor")
             p.add_argument("--session", help="Implementador: continua esta sessão (correção)")
             p.add_argument("--final-review", action="store_true")
             p.add_argument("--correction-round", type=int, choices=(2, 3))
             p.add_argument("--author-approved",
-                           help="Texto literal da aprovação do autor; exclusivo da rodada 3")
+                           help="Texto literal da aprovação do autor; rodada extra (ou rodada 3 do final-review Android)")
             p.add_argument("--call", help="Rótulo da chamada do árbitro: [a-z0-9-]{1,32}")
             p.add_argument("--prompt-file", required=True)
             p.add_argument("--out-dir")

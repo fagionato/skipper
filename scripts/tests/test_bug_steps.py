@@ -32,6 +32,12 @@ class BugStepsTests(unittest.TestCase):
 
     def step(self, action, step="E1", **kwargs):
         argv = ["step", "--unit", "BUG-224", "--step", step, "--action", action]
+        if action == "review":
+            report = self.run / f"report-{step}-{len(list(self.run.glob('report-*.md')))}.md"
+            report.write_text("relatório de teste\n", encoding="utf-8")
+            kwargs.setdefault("reviewer-id", f"rev-{step}-{report.stem}")
+            kwargs.setdefault("report", str(report))
+            kwargs.setdefault("review-result", "changes")
         for k, v in kwargs.items():
             argv.extend(["--" + k, v])
         return self.call(*argv)
@@ -157,6 +163,30 @@ class BugStepsTests(unittest.TestCase):
         self.assertEqual(stage["author_approval"], approval)
         with self.assertRaises(SystemExit):
             self.step("fix", **{"author-approved": approval})  # não há 4ª rodada
+        state = self.load()
+        self.assertEqual(state["status"], "error")
+        self.assertEqual(state["error"]["step"], "review_limit")
+        answer = self.run / "answer.txt"
+        answer.write_text("continuar", encoding="utf-8")
+        diag = self.run / "diag.json"
+        diag.write_text(
+            json.dumps(
+                {
+                    "unit": "BUG-224#E1",
+                    "cause": "estouro do orçamento da etapa",
+                    "corrective_action": "seguir para verificação",
+                    "evidence": "três revisões registradas",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.call(
+            "resume",
+            "--answer-file",
+            str(answer),
+            "--diagnosis-file",
+            str(diag),
+        )
         self.step("verify")
         self.step("complete", commit="b" * 40, evidence="tests", handoff="handoff")
 

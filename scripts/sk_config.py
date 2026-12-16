@@ -29,9 +29,12 @@ Chaves desta fase:
   [gate]    pr_checks=[]
   [locks]   merge="skipper-merge.lock", merge_legacy=[], resources={}
   [sandbox] extra_ro=[], extra_rw=[], env=[]
-  [queue]   parser="", ref="origin/main", options={}
+  [queue]   parser="", ref="origin/main", options={}, on_done="",
+            on_done_sections={tipo = ["Seção", ...]}, on_done_edit={command = "..."}
   [delivery] by_platform={}, merge="gh"|"label", merge_label="verde",
-             ci="watch"|"reconcile", ci_timeout_min=60, auto_merge=true
+             ci="watch"|"reconcile", ci_timeout_min=60, auto_merge=true,
+             review_budget=2, review_extra_with_author=true,
+             post_merge={allowed_paths=[], gate="review_required"}
   [delivery.android] each_sha=[], candidate=[], candidate_timeout_s=10800,
                      integration=[], device="", device_lock_script="", build="",
                      brief_max_tokens=25000, gradlew_path="android/gradlew",
@@ -84,6 +87,16 @@ DEFAULT_DELIVERY_MERGE = "gh"
 DEFAULT_DELIVERY_MERGE_LABEL = "verde"
 DEFAULT_DELIVERY_CI = "watch"
 DEFAULT_DELIVERY_CI_TIMEOUT_MIN = 60
+DEFAULT_DELIVERY_REVIEW_BUDGET = 2
+DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR = True
+DEFAULT_DELIVERY_POST_MERGE = {"allowed_paths": [], "gate": "review_required"}
+ON_DONE_STRATEGIES = (
+    "markdown_before_pr",
+    "frontmatter_before_pr",
+    "post_merge_docs_branch",
+)
+ON_DONE_UNIT_KINDS = ("story", "task", "bug", "spike", "epic")
+ON_DONE_EDIT_KEYS = {"command"}
 DEFAULT_DOCS = {
     "agent_rules": "",
     "spec": "",
@@ -141,7 +154,14 @@ _DEFAULT_SECTIONS = {
         "resources": {},
     },
     "sandbox": {"extra_ro": [], "extra_rw": [], "env": []},
-    "queue": {"parser": "", "ref": "origin/main", "options": {}},
+    "queue": {
+        "parser": "",
+        "ref": "origin/main",
+        "options": {},
+        "on_done": "",
+        "on_done_sections": {},
+        "on_done_edit": {},
+    },
     "delivery": {
         "by_platform": {},
         "merge": DEFAULT_DELIVERY_MERGE,
@@ -149,6 +169,9 @@ _DEFAULT_SECTIONS = {
         "ci": DEFAULT_DELIVERY_CI,
         "ci_timeout_min": DEFAULT_DELIVERY_CI_TIMEOUT_MIN,
         "auto_merge": True,
+        "review_budget": DEFAULT_DELIVERY_REVIEW_BUDGET,
+        "review_extra_with_author": DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR,
+        "post_merge": copy.deepcopy(DEFAULT_DELIVERY_POST_MERGE),
         "android": {
             "each_sha": [],
             "candidate": [],
@@ -598,6 +621,68 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             raise ConfigError(f"sandbox.env tem nome inválido: {name!r} em {path}")
 
     delivery_raw = _table(raw, "delivery", path)
+    _reject_unknown(
+        delivery_raw,
+        {
+            "by_platform",
+            "merge",
+            "merge_label",
+            "ci",
+            "ci_timeout_min",
+            "auto_merge",
+            "review_budget",
+            "review_extra_with_author",
+            "post_merge",
+            "android",
+        },
+        "delivery",
+        path,
+    )
+    post_merge_raw = delivery_raw.get("post_merge", {})
+    if post_merge_raw is None:
+        post_merge_raw = {}
+    if not isinstance(post_merge_raw, dict):
+        raise ConfigError(f"[delivery.post_merge] deve ser uma tabela em {path}")
+    _reject_unknown(
+        post_merge_raw,
+        {"allowed_paths", "gate"},
+        "delivery.post_merge",
+        path,
+    )
+    allowed_paths = _string_list(
+        post_merge_raw.get("allowed_paths"),
+        "delivery.post_merge.allowed_paths",
+        path,
+    )
+    for item in allowed_paths:
+        rel = Path(item)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ConfigError(
+                f"delivery.post_merge.allowed_paths deve conter caminhos relativos sem .. "
+                f"em {path}: {item!r}"
+            )
+    post_merge = {
+        "allowed_paths": allowed_paths,
+        "gate": _delivery_choice(
+            post_merge_raw.get("gate"),
+            "delivery.post_merge.gate",
+            path,
+            ("light_ok", "review_required"),
+            DEFAULT_DELIVERY_POST_MERGE["gate"],
+        ),
+    }
+    review_budget = _positive_int(
+        delivery_raw.get("review_budget"),
+        "delivery.review_budget",
+        path,
+        DEFAULT_DELIVERY_REVIEW_BUDGET,
+    )
+    review_extra_with_author = _bool(
+        delivery_raw.get("review_extra_with_author"),
+        "delivery.review_extra_with_author",
+        path,
+        DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR,
+    )
     android_raw = delivery_raw.get("android", {})
     if android_raw is None:
         android_raw = {}
@@ -714,39 +799,108 @@ def _normalize_sections(raw: dict, path: Path) -> dict:
             path,
         ),
     )
-    delivery = dict(delivery_raw)
-    delivery.update(
-        by_platform=by_platform,
-        merge=merge,
-        merge_label=merge_label,
-        ci=ci,
-        ci_timeout_min=ci_timeout_min,
-        auto_merge=_bool(
+    delivery = {
+        "by_platform": by_platform,
+        "merge": merge,
+        "merge_label": merge_label,
+        "ci": ci,
+        "ci_timeout_min": ci_timeout_min,
+        "auto_merge": _bool(
             delivery_raw.get("auto_merge"),
             "delivery.auto_merge",
             path,
             True,
         ),
-        android=android,
-    )
+        "review_budget": review_budget,
+        "review_extra_with_author": review_extra_with_author,
+        "post_merge": post_merge,
+        "android": android,
+    }
 
     queue_raw = _table(raw, "queue", path)
-    queue = dict(queue_raw)
-    queue["parser"] = _optional_string(queue_raw.get("parser"), "queue.parser", path)
+    _reject_unknown(
+        queue_raw,
+        {"parser", "ref", "options", "on_done", "on_done_sections", "on_done_edit"},
+        "queue",
+        path,
+    )
+    on_done_raw = queue_raw.get("on_done", "")
+    if on_done_raw is None:
+        on_done_raw = ""
+    if not isinstance(on_done_raw, str):
+        raise ConfigError(f"queue.on_done deve ser texto em {path}")
+    on_done = on_done_raw.strip()
+    if on_done and on_done not in ON_DONE_STRATEGIES:
+        raise ConfigError(
+            f"queue.on_done deve ser um de {', '.join(ON_DONE_STRATEGIES)} em {path}: "
+            f"{on_done!r}"
+        )
+    sections_raw = queue_raw.get("on_done_sections", {})
+    if sections_raw is None:
+        sections_raw = {}
+    if not isinstance(sections_raw, dict):
+        raise ConfigError(f"[queue.on_done_sections] deve ser uma tabela em {path}")
+    on_done_sections = {}
+    for kind, names in sections_raw.items():
+        key = kind.strip().lower() if isinstance(kind, str) else ""
+        if key not in ON_DONE_UNIT_KINDS:
+            raise ConfigError(
+                f"queue.on_done_sections.{kind}: tipo de unidade desconhecido em {path} "
+                f"(esperado: {', '.join(ON_DONE_UNIT_KINDS)})"
+            )
+        if not isinstance(names, list) or not all(
+            isinstance(item, str) and item.strip() for item in names
+        ):
+            raise ConfigError(
+                f"queue.on_done_sections.{key} deve ser uma lista de seções não vazias "
+                f"em {path}"
+            )
+        on_done_sections[key] = [item.strip() for item in names]
+    edit_raw = queue_raw.get("on_done_edit")
+    if edit_raw is None:
+        on_done_edit = {}
+    else:
+        if not isinstance(edit_raw, dict):
+            raise ConfigError(f"[queue.on_done_edit] deve ser uma tabela em {path}")
+        _reject_unknown(edit_raw, ON_DONE_EDIT_KEYS, "queue.on_done_edit", path)
+        command = edit_raw.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise ConfigError(
+                f"queue.on_done_edit.command deve ser texto não vazio em {path}"
+            )
+        command = command.strip()
+        try:
+            command.format(
+                unit="US-001",
+                path="docs/unit.md",
+                abs_path="/tmp/unit.md",
+                worktree="/tmp/wt",
+                status="delivered",
+            )
+        except (KeyError, IndexError, ValueError) as exc:
+            raise ConfigError(
+                f"queue.on_done_edit.command tem placeholder inválido em {path}: {exc}"
+            ) from exc
+        on_done_edit = {"command": command}
+    parser_value = _optional_string(queue_raw.get("parser"), "queue.parser", path)
     ref_value = queue_raw.get("ref", "origin/main")
     if ref_value is None:
         ref_value = "origin/main"
     if not isinstance(ref_value, str):
         raise ConfigError(f"queue.ref deve ser texto em {path}")
-    queue["ref"] = ref_value.strip()
     options_raw = queue_raw.get("options", {})
     if options_raw is None:
         options_raw = {}
     if not isinstance(options_raw, dict):
         raise ConfigError(f"[queue.options] deve ser uma tabela em {path}")
-    queue["options"] = copy.deepcopy(options_raw)
-    if "on_done" in queue and queue["on_done"] is not None and not isinstance(queue["on_done"], str):
-        raise ConfigError(f"queue.on_done deve ser texto em {path}")
+    queue = {
+        "parser": parser_value,
+        "ref": ref_value.strip(),
+        "options": copy.deepcopy(options_raw),
+        "on_done": on_done,
+        "on_done_sections": on_done_sections,
+        "on_done_edit": on_done_edit,
+    }
 
     return {
         "branches": branches,

@@ -22,7 +22,14 @@ class QueueConfigTests(unittest.TestCase):
             loaded = sk_config.load_config(repo)
             self.assertEqual(
                 loaded["queue"],
-                {"parser": "", "ref": "origin/main", "options": {}},
+                {
+                    "parser": "",
+                    "ref": "origin/main",
+                    "options": {},
+                    "on_done": "",
+                    "on_done_sections": {},
+                    "on_done_edit": {},
+                },
             )
         for parser in ("stories_md", "backlog_dir", "cc_plan"):
             with self.subTest(parser=parser):

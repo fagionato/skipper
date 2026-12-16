@@ -304,7 +304,7 @@ class CodexTests(unittest.TestCase):
         with patch('sk_quota.check') as check:
             self.assertEqual(sk_state.claim(self.run, 'heartbeat-1', EPOCH, mode='heartbeat')['action'], 'stop')
             check.assert_not_called()
-        for status in ('waiting_user', 'completed', 'aborted'):
+        for status in ('waiting_user', 'error', 'completed', 'aborted'):
             self.write_state(status=status)
             with patch('sk_quota.check') as check:
                 self.assertEqual(sk_state.claim(self.run, 'heartbeat-1', EPOCH, mode='heartbeat')['action'], 'stop')
@@ -320,7 +320,9 @@ class CodexTests(unittest.TestCase):
                 self.assertEqual(sk_state.claim(self.run, 'heartbeat-1', EPOCH + i * 301, mode='heartbeat')['action'], 'continue')
             result = sk_state.claim(self.run, 'heartbeat-1', EPOCH + 3 * 301, mode='heartbeat')
         self.assertEqual(result['action'], 'stop')
-        self.assertEqual(sk_state.load_state(self.run)['status'], 'waiting_user')
+        state = sk_state.load_state(self.run)
+        self.assertEqual(state['status'], 'error')
+        self.assertEqual(state['error']['step'], 'watchdog_timeout')
 
 
 if __name__ == '__main__':

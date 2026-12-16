@@ -596,6 +596,80 @@ class HandoffRenderTests(unittest.TestCase):
         self.assertNotIn("1. Cada critério aberto", narrow)
         self.assertIn("Não reabra achados rejeitados nem faça nova auditoria geral.", narrow)
         self.assertIn("Audite:\nEsta é a rodada", narrow)
+        self.assertIn("Rodada 2/3 (escopo estreito)", TEMPLATE.read_text(encoding="utf-8"))
+
+    def test_orcamento_de_revisao_no_handoff_depende_de_review_extra_with_author(self):
+        config = load_fixture(STANDARD_CONFIG)
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        # Padrão (2 + extra) reproduz exatamente o texto original: sem linha nova no cabeçalho.
+        self.assertNotIn("Orçamento de revisão", reviewer)
+        narrow = sk_handoff.render_handoff(config, "reviewer_round")
+        self.assertIn("Esta é a rodada <n> (2 ou 3).", narrow)
+        self.assertNotIn("orçamento", narrow.lower())
+        pr_body = sk_handoff.render_handoff(config, "pr_body")
+        self.assertIn(
+            "- Rodada 3 (se houve, autorizada pelo autor, escopo estreito):",
+            pr_body,
+        )
+        template = TEMPLATE.read_text(encoding="utf-8")
+        for literal in (
+            "sk_state.py review-begin",
+            "sk_state.py review-bind",
+            "sk_state.py review-complete",
+            "review_extra_with_author",
+            "delivery.review_budget",
+        ):
+            self.assertIn(literal, template)
+
+        # Não padrão (3 sem extra): a linha de orçamento aparece e a Rodada 3 é do orçamento.
+        config["delivery"]["review_budget"] = 3
+        config["delivery"]["review_extra_with_author"] = False
+        reviewer = sk_handoff.render_handoff(config, "reviewer")
+        self.assertIn(
+            "Orçamento de revisão: até 3 rodada(s); sem rodada extra", reviewer
+        )
+        self.assertNotIn("só com aprovação explícita do autor", reviewer)
+        narrow = sk_handoff.render_handoff(config, "reviewer_round")
+        self.assertIn("Esta é a rodada <n> (2 ou 3).", narrow)
+        pr_body = sk_handoff.render_handoff(config, "pr_body")
+        self.assertIn(
+            "- Rodada 3 (se houve, dentro do orçamento, escopo estreito):",
+            pr_body,
+        )
+        self.assertNotIn("autorizada pelo autor", pr_body)
+        self.assertNotIn("Rodada extra não existe", pr_body)
+
+        # Orçamento maior usa a frase genérica de rodadas.
+        config["delivery"]["review_budget"] = 5
+        config["delivery"]["review_extra_with_author"] = True
+        narrow = sk_handoff.render_handoff(config, "reviewer_round")
+        self.assertIn("Esta é a rodada <n> (2 a 6).", narrow)
+        self.assertIn(
+            "Orçamento de revisão: até 5 rodada(s); a rodada extra (5+1) "
+            "só com aprovação explícita do autor",
+            sk_handoff.render_handoff(config, "reviewer"),
+        )
+
+    def test_golden_sintetico_3_sem_extra_exercita_caso_nao_padrao(self):
+        config = load_fixture(ANDROID_CONFIG)
+        config["delivery"]["review_budget"] = 3
+        config["delivery"]["review_extra_with_author"] = False
+        golden_dir = FIXTURES / "handoff_golden_3semextra"
+        for role in ("reviewer", "reviewer_round", "final_review", "pr_body"):
+            with self.subTest(role=role):
+                rendered = sk_handoff.render_handoff(config, role)
+                self.assertEqual(
+                    rendered + "\n",
+                    (golden_dir / f"{role}.txt").read_text(encoding="utf-8"),
+                )
+        self.assertIn(
+            "Orçamento de revisão: até 3 rodada(s); sem rodada extra",
+            sk_handoff.render_handoff(config, "reviewer"),
+        )
+        self.assertIn(
+            "- Rodada 3 (se houve, dentro do orçamento, escopo estreito):",
+            sk_handoff.render_handoff(config, "pr_body"),
+        )
 
 
 if __name__ == "__main__":

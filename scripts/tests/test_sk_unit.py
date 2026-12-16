@@ -2618,7 +2618,23 @@ class ReviewFollowupTests(Base):
         with self.assertRaises(SystemExit):
             self.state_set("status", "completed")
         self.state_set("status", "waiting_user")
-        self.state_set("status", "running")
+        # Sair de waiting_user/error só é permitido por resume com resposta real.
+        answer = self.root / "answer.txt"
+        answer.write_text("continuar após a checagem", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "sk_state.py",
+                    "resume",
+                    "--run",
+                    str(self.run_dir),
+                    "--answer-file",
+                    str(answer),
+                ],
+            ):
+                self.assertEqual(sk_state.main(), 0)
         corrected = self.corrective_pr()
         args = ["--integration-id", previous["id"], "--pr", "2", "--sha", corrected, "--reason", "paridade corrigida no PR 2"]
         self.fails("integration-supersede", "integration_correction", "US-001",

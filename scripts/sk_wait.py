@@ -11,7 +11,7 @@ Somente leitura: não grava estado, log nem faz beat (o orquestrador faz `beat` 
 Saída JSON no stdout e código:
   0  = ao menos um alvo terminou (`finished`), os demais seguem em `running`
   3  = teto da chamada (`--timeout`) sem término; chame de novo
-  20 = o run deixou de estar `running` (waiting_user, concluído, abandonado): pare de esperar
+  20 = o run deixou de estar `running` (waiting_user/error, concluído, abandonado): pare de esperar
   2  = erro de uso/ambiente (alvo ausente, `paseo` indisponível)
 """
 

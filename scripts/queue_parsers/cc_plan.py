@@ -963,6 +963,35 @@ def next_unit(state, repo, ref, assessment=None, options=None):
     )
 
 
+def mark_delivered(repo, unit_id, options=None, ref="") -> str:
+    """Marca `status: "delivered"` no frontmatter JSON da unidade (sync-docs)."""
+    opts = parser_options(options)
+    ident = normalize(str(unit_id or ""), opts)
+    source = catalog(repo, ref, opts)
+    unit = source["units"].get(ident)
+    if unit is None:
+        raise ValueError(f"{ident} não encontrado no plano de execução")
+    path = Path(repo) / unit["path"]
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        raise ValueError(f"frontmatter ausente em {unit['path']}")
+    head, body = text[4:].split("\n---\n", 1)
+    lines = head.splitlines()
+    replaced = False
+    output = []
+    for line in lines:
+        if line.startswith("status:"):
+            output.append('status: "delivered"')
+            replaced = True
+        else:
+            output.append(line)
+    if not replaced:
+        raise ValueError(f"frontmatter sem campo status em {unit['path']}")
+    updated = "---\n" + "\n".join(output) + "\n---\n" + body
+    path.write_text(updated, encoding="utf-8")
+    return unit["path"]
+
+
 def show(repo, ref="origin/main", options=None, unit_id="") -> str:
     opts = parser_options(options)
     ident = normalize(str(unit_id or ""), opts)

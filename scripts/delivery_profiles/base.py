@@ -8,6 +8,7 @@ resultado do gancho.
 
 from __future__ import annotations
 
+import sk_done
 import sk_unit
 import sk_unit_core
 
@@ -106,6 +107,20 @@ class DeliveryProfile:
     # ---- PR ----
     def pr_extra_checks(self, ctx, wt, head) -> dict:
         result, _ = capture_result(ctx, sk_unit.check_pr_checks, ctx, wt)
+        if sk_done.is_before_pr(ctx.config):
+            base_ref = (ctx.config.get("queue") or {}).get("ref") or "origin/main"
+            try:
+                outcome = sk_done.check_unit(
+                    ctx.unit_id,
+                    wt,
+                    config=ctx.config,
+                    ref="HEAD",
+                    base=base_ref,
+                )
+            except sk_done.DoneError as exc:
+                raise sk_unit_core.Fail(exc.check, exc.detail, **exc.extra)
+            result["done"].append("on_done")
+            result["data"]["on_done"] = outcome
         return result
 
     def pr_identity(self, ctx, wt, args) -> dict:

@@ -86,6 +86,123 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config["delivery"]["ci_timeout_min"], 60)
             self.assertTrue(config["delivery"]["auto_merge"])
             self.assertEqual(config["delivery"]["by_platform"], {})
+            self.assertEqual(config["delivery"]["review_budget"], 2)
+            self.assertTrue(config["delivery"]["review_extra_with_author"])
+            self.assertEqual(
+                config["delivery"]["post_merge"],
+                {"allowed_paths": [], "gate": "review_required"},
+            )
+            self.assertEqual(config["queue"]["on_done"], "")
+            self.assertEqual(config["queue"]["on_done_sections"], {})
+            self.assertEqual(config["queue"]["on_done_edit"], {})
+
+    def test_on_done_and_review_config_loads_declared_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = write_repo(
+                tmp,
+                '[project]\nid = "demo"\n\n'
+                "[queue]\n"
+                'parser = "backlog_dir"\n'
+                'on_done = "frontmatter_before_pr"\n\n'
+                "[queue.on_done_sections]\n"
+                'bug = ["Causa raiz", "Resolução", "Regressão"]\n'
+                'task = ["Evidência"]\n\n'
+                "[queue.on_done_edit]\n"
+                'command = "python3 tools/mark.py --file {path} --unit {unit}"\n\n'
+                "[branches]\n"
+                'docs = "docs/{slug}"\n\n'
+                "[delivery]\n"
+                "review_budget = 3\n"
+                "review_extra_with_author = false\n\n"
+                "[delivery.post_merge]\n"
+                'allowed_paths = ["docs/execution/", "BUG_REPORTS.md"]\n'
+                'gate = "light_ok"\n',
+            )
+            config = sk_config.load_config(repo)
+            self.assertEqual(config["queue"]["on_done"], "frontmatter_before_pr")
+            self.assertEqual(
+                config["queue"]["on_done_sections"]["bug"],
+                ["Causa raiz", "Resolução", "Regressão"],
+            )
+            self.assertEqual(config["queue"]["on_done_sections"]["task"], ["Evidência"])
+            self.assertIn("{path}", config["queue"]["on_done_edit"]["command"])
+            self.assertEqual(config["branches"]["docs"], "docs/{slug}")
+            self.assertEqual(config["delivery"]["review_budget"], 3)
+            self.assertFalse(config["delivery"]["review_extra_with_author"])
+            self.assertEqual(
+                config["delivery"]["post_merge"],
+                {
+                    "allowed_paths": ["docs/execution/", "BUG_REPORTS.md"],
+                    "gate": "light_ok",
+                },
+            )
+
+    def test_invalid_on_done_and_review_keys_fail_closed(self):
+        cases = (
+            ('[queue]\non_done = "outra"\n', "queue.on_done"),
+            ('[queue]\non_done = "markdown_before_pr"\ndesconhecida = 1\n', "queue.desconhecida"),
+            ("[queue]\non_done_sections = 1\n", "[queue.on_done_sections]"),
+            (
+                '[queue]\n[queue.on_done_sections]\nbug = "x"\n',
+                "queue.on_done_sections.bug",
+            ),
+            (
+                '[queue]\n[queue.on_done_sections]\noutro = ["x"]\n',
+                "queue.on_done_sections.outro",
+            ),
+            (
+                '[queue]\n[queue.on_done_sections]\nbug = [" "]\n',
+                "queue.on_done_sections.bug",
+            ),
+            ("[queue]\n[queue.on_done_edit]\ncommand = 1\n", "queue.on_done_edit.command"),
+            ("[queue]\n[queue.on_done_edit]\ncommand = \"\"\n", "queue.on_done_edit.command"),
+            (
+                '[queue]\n[queue.on_done_edit]\ncommand = "x {desconhecido}"\n',
+                "queue.on_done_edit.command",
+            ),
+            (
+                '[queue]\n[queue.on_done_edit]\ncommand = "x"\nextra = 1\n',
+                "queue.on_done_edit.extra",
+            ),
+            ("[delivery]\nreview_budget = 0\n", "delivery.review_budget"),
+            ("[delivery]\nreview_budget = true\n", "delivery.review_budget"),
+            (
+                '[delivery]\nreview_extra_with_author = "sim"\n',
+                "delivery.review_extra_with_author",
+            ),
+            (
+                '[delivery.post_merge]\ngate = "outro"\n',
+                "delivery.post_merge.gate",
+            ),
+            (
+                "[delivery.post_merge]\nallowed_paths = [\"/abs/x\"]\n",
+                "delivery.post_merge.allowed_paths",
+            ),
+            (
+                '[delivery.post_merge]\nallowed_paths = ["../x"]\n',
+                "delivery.post_merge.allowed_paths",
+            ),
+            (
+                "[delivery.post_merge]\nallowed_paths = 1\n",
+                "delivery.post_merge.allowed_paths",
+            ),
+            (
+                "[delivery.post_merge]\nfora = true\n",
+                "delivery.post_merge.fora",
+            ),
+            ("[delivery]\ndesconhecido = true\n", "delivery.desconhecido"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, (section, key) in enumerate(cases):
+                with self.subTest(key=key):
+                    repo = write_repo(
+                        tmp,
+                        '[project]\nid = "demo"\n' + section,
+                        name=f"bad-s5b-{index}",
+                    )
+                    with self.assertRaises(sk_config.ConfigError) as caught:
+                        sk_config.load_config(repo)
+                    self.assertIn(key, str(caught.exception))
 
     def test_ios_android_fixture_loads_every_declared_adapter_key(self):
         fixture = SCRIPTS / "tests" / "fixtures" / "ios-android.skipper.toml"
@@ -482,6 +599,7 @@ class ConfigTests(unittest.TestCase):
             ("[harness.claude]\noutra = true\n", "harness.claude.outra"),
             ("[harness]\nclaude = true\n", "[harness.claude]"),
             ("[branches]\nstory = 1\n", "branches.story"),
+            ("[branches]\ndocs = 1\n", "branches.docs"),
             ("[branches]\nrelease = \"release/{slug}\"\n", "branches.release"),
             ('branches = "x"\n[project]\nid = "demo"\n', "[branches]"),
         )

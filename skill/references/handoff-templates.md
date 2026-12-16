@@ -311,6 +311,13 @@ da unidade, nunca ao revisor.
 A higiene mecânica (branch, árvore limpa, commits com trailer, push) não é trabalho do revisor: o
 orquestrador roda `sk_unit.py hygiene` antes de abrir a rodada e só chama o revisor com ela verde.
 
+Antes de lançar o revisor, reserve a rodada com `sk_state.py review-begin --run <RUN_DIR> --unit <ID>`;
+depois de obter o id da sessão do revisor, vincule-o com `sk_state.py review-bind --run <RUN_DIR>
+--unit <ID> --round <n> --reviewer-id <id-da-sessão>` e, ao concluir, registre o relatório com
+`sk_state.py review-complete`. O orçamento vem de `[delivery] review_budget` e
+`review_extra_with_author`: com `review_extra_with_author = true`, existe uma rodada extra
+(`review_budget + 1`) somente com aprovação explícita do autor; com `false`, não existe rodada extra.
+
 <!-- role: reviewer -->
 ```text
 Você é o revisor adversarial da {{unit.id}} no app {{project.name}}. Não edite nada; audite e reporte.
@@ -318,6 +325,9 @@ Você é o revisor adversarial da {{unit.id}} no app {{project.name}}. Não edit
   Worktree: {{run.worktree}}   Branch: {{branches.story}}   Plataforma: {{unit.platform}}
   Diff:  `git -C {{run.wt}} log --oneline origin/{{project.main_branch}}..HEAD` e `git -C {{run.wt}} diff origin/{{project.main_branch}}...HEAD`
   US:    {{unit.id}} em {{docs.stories}} | Refs: <{{unit.refs}}> | Rodada: {{run.round}} | Risco: {{unit.risk}}
+{{#if review_budget_nondefault}}
+  Orçamento de revisão: {{review.budget_line}}
+{{/if}}
 
 Bloco da unidade:
 {{unit.block}}
@@ -338,7 +348,7 @@ revisão; nunca `{{verify.full}}`).{{else}}.{{/if}}
 {{#if android_candidate}}Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
 contra ele e {{run.android_brief_context}}, sem exigir leitura da {{docs.spec_stem}} inteira. {{/if}}Leia as seções da {{docs.spec_stem}} citadas e,
 do {{docs.agent_rules_name}}, {{guardrails.source}}{{docs.reviewer_docs_clause}}.{{#if harness.reviewer_may_run_tests}} Você pode rodar build e testes focados que não alterem arquivos versionados; não rode a suíte completa.{{/if}} Audite:
-{{#if reviewer_round}}Esta é a rodada {{run.round}} (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador: {{run.accepted_refs}}.
+{{#if reviewer_round}}Esta é a rodada {{run.round}} ({{review.rounds_phrase}}). A rodada anterior teve estes achados ACEITOS pelo orquestrador: {{run.accepted_refs}}.
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
 `git -C {{run.wt}} diff {{run.previous_sha}}..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
 Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada critério aberto tem implementação correta e evidência real (não tautológica) no diff/testes?
@@ -374,11 +384,14 @@ Fila de bugs: troque `US`/critérios por `Bug: <BUG-NNN> em {{docs.bugs}}` e aud
 corrigida (não só o sintoma), 2) o teste de regressão falha sem a correção, além dos itens 2–6.
 
 **Rodada 2/3 (escopo estreito).** A rodada 2 só existe quando a rodada 1 teve **blocker ou major
-aceito** (runbook §4); a 3ª só com a aprovação explícita do autor e usa este mesmo modo estreito.
-Troque a lista "Audite" por:
+aceito** (runbook §4). O orçamento do repo é `delivery.review_budget`; quando
+`delivery.review_extra_with_author = true`, existe a rodada extra (`review_budget + 1`) somente com
+aprovação explícita do autor; quando `false`, não há rodada extra. O orquestrador reserva com
+`review-begin`, vincula o id da sessão com `review-bind` e registra o relatório com
+`review-complete`. A rodada estreita usa este mesmo modo:
 
 ```text
-Esta é a rodada <n> (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador: <lista com ref>.
+Esta é a rodada <n> (orçamento do adaptador; extra só com aprovação explícita do autor quando habilitada). A rodada anterior teve estes achados ACEITOS pelo orquestrador: <lista com ref>.
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
 `git -C <WT> diff <sha da rodada anterior>..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
 Não reabra achados rejeitados nem faça nova auditoria geral.
@@ -547,11 +560,15 @@ Refs: <{{unit.refs}} da {{docs.spec_stem}}> · Fase {{unit.phase}} · Plataforma
 {{#if android_candidate}}- Android: revisão final em paralelo com a rodada 1 ({{run.review_final_id}}, mesmo SHA) — {{run.review_final_outcome}}; revisão final após a correção (rodada 2) — {{run.review_final_correction}}
 - Rodada 2 (iOS, se houve, escopo estreito): {{run.review_round2}} · ou "dispensada: só minor/nit aceitos,
   conferidos pelo orquestrador no diff {{run.review_round2_diff}}"
-- Rodada 3 (se houve, autorizada pelo autor, escopo estreito): {{run.review_round3}}
-{{else}}- Rodada 2 (se houve, escopo estreito): {{run.review_round2}} · ou "dispensada: só minor/nit aceitos,
+{{#if review_round3_extra}}- Rodada 3 (se houve, autorizada pelo autor, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_round3_in_budget}}- Rodada 3 (se houve, dentro do orçamento, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_no_round3}}- Rodada 3 não existe (orçamento {{delivery.review_budget}}, sem extra)
+{{/if}}{{else}}- Rodada 2 (se houve, escopo estreito): {{run.review_round2}} · ou "dispensada: só minor/nit aceitos,
   conferidos pelo orquestrador no diff {{run.review_round2_diff}}"
-- Rodada 3 (se houve, autorizada pelo autor, escopo estreito): {{run.review_round3}}
-{{/if}}- **Majors rejeitados (auditar):** {{run.rejected_majors}}
+{{#if review_round3_extra}}- Rodada 3 (se houve, autorizada pelo autor, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_round3_in_budget}}- Rodada 3 (se houve, dentro do orçamento, escopo estreito): {{run.review_round3}}
+{{/if}}{{#if review_no_round3}}- Rodada 3 não existe (orçamento {{delivery.review_budget}}, sem extra)
+{{/if}}{{/if}}- **Majors rejeitados (auditar):** {{run.rejected_majors}}
 
 ### Aprendizados e decisões
 - {{docs.learnings_example}}

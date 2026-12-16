@@ -380,7 +380,7 @@ Por harness, como hoje: cron na sessão a cada 30 min fora de `:00/:30`, só com
 (Claude Code); heartbeat da conversa + hook `Stop` síncrono (Codex); watchdog externo sem modelo
 (OpenCode, com o contrato de claim do `cc_recover`); heartbeat do Paseo (DSH); cron da sessão (Muse).
 O `claim` decide sob trava (`stop`/`skip`/`continue`, cooldown de 5 min, heartbeat recente < 2 min) e
-3 tentativas sem heartbeat viram `waiting_user`. A sentinela externa só observa e notifica.
+3 tentativas sem heartbeat viram `error` com `step = watchdog_timeout`. A sentinela externa só observa e notifica.
 
 ### 7.2 Fim de subagente acorda na hora
 

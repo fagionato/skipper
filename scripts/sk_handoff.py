@@ -208,6 +208,17 @@ def _load_unit_json(path, vars_map: dict[str, str]) -> dict | None:
     raise HandoffError("--unit-json precisa ser o envelope S2 (`schema: 1`, `units: [...]`)")
 
 
+def _review_budget_values(config: dict) -> tuple[int, bool]:
+    delivery = config.get("delivery") or {}
+    budget = delivery.get("review_budget", 2)
+    extra = delivery.get("review_extra_with_author", True)
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+        budget = 2
+    if type(extra) is not bool:
+        extra = True
+    return budget, extra
+
+
 def _condition_values(config: dict, role: str, harness: str | None, vars_map: dict) -> dict:
     harness_name = (harness or "").strip().casefold()
     harness_cfg = (config.get("harness") or {}).get(harness_name) or {}
@@ -215,9 +226,16 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
         reviewer_may = bool(harness_cfg["reviewer_may_run_tests"])
     else:
         reviewer_may = harness_name == "claude"
+    budget, extra = _review_budget_values(config)
+    max_rounds = budget + (1 if extra else 0)
     return {
         "android_candidate": _has_android_candidate(config),
         "reviewer_round": role == "reviewer_round",
+        "review_extra_with_author": extra,
+        "review_budget_nondefault": not (budget == 2 and extra is True),
+        "review_round3_extra": max_rounds >= 3 and budget < 3,
+        "review_round3_in_budget": budget >= 3,
+        "review_no_round3": max_rounds < 3,
         "run.diagnostic": _is_truthy(vars_map.get("run.diagnostic")),
         "run.final_review_correction": _is_truthy(
             vars_map.get("run.final_review_correction")
@@ -343,7 +361,8 @@ def _resolve(
     verify = config.get("verify") or {}
     commit = config.get("commit") or {}
     caps = ((config.get("prompt") or {}).get("caps")) or {}
-    android = ((config.get("delivery") or {}).get("android")) or {}
+    delivery = config.get("delivery") or {}
+    android = (delivery.get("android")) or {}
     branches = config.get("branches") or {}
 
     # --var tem precedência sobre o restante, inclusive unit.* e config.
@@ -632,6 +651,30 @@ def _resolve(
         )
         return f"`{build}`, `{focused_short}`"
 
+    if base == "delivery.review_budget":
+        value = delivery.get("review_budget")
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            missing.append("delivery.review_budget")
+            return ""
+        return str(value)
+    if base in ("review.rounds_phrase", "review.budget_line"):
+        budget, extra = _review_budget_values(config)
+        if base == "review.rounds_phrase":
+            max_rounds = budget + (1 if extra else 0)
+            if max_rounds <= 1:
+                return "1"
+            if max_rounds == 2:
+                return "2"
+            if max_rounds == 3:
+                return "2 ou 3"
+            return f"2 a {max_rounds}"
+        if extra:
+            return (
+                f"até {budget} rodada(s); a rodada extra ({budget}+1) só com "
+                "aprovação explícita do autor"
+            )
+        return f"até {budget} rodada(s); sem rodada extra"
+
     if base.startswith("delivery.android."):
         key = base.split(".", 2)[2]
         if key not in android:
@@ -887,6 +930,9 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "verify.long_cmd_timeout_s",
     "verify.long_cmd_timeout_ms",
     "verify.long_cmds",
+    "delivery.review_budget",
+    "review.rounds_phrase",
+    "review.budget_line",
     "delivery.android.each_sha",
     "delivery.android.candidate",
     "delivery.android.integration",
@@ -922,6 +968,11 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
 KNOWN_CONDITIONS = {
     "android_candidate",
     "reviewer_round",
+    "review_extra_with_author",
+    "review_budget_nondefault",
+    "review_round3_extra",
+    "review_round3_in_budget",
+    "review_no_round3",
     "run.diagnostic",
     "run.final_review_correction",
     "harness.reviewer_may_run_tests",

@@ -98,6 +98,31 @@ elif args[:1] == ["exec"]:
 """
 
 
+def reserved_reviews(unit="US-999", rounds=(1, 2, 3)):
+    return {
+        unit: {
+            "unit": unit,
+            "key": unit,
+            "cycles": [
+                {
+                    "cycle": 1,
+                    "legacy_rounds": 0,
+                    "rounds": [
+                        {
+                            "round": number,
+                            "cycle": 1,
+                            "status": "reserved",
+                            "reviewer_id": None,
+                        }
+                        for number in rounds
+                    ],
+                }
+            ],
+            "diagnoses": [],
+        }
+    }
+
+
 class CodexRunnerBase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ac-codex-runner-test-")
@@ -163,8 +188,14 @@ class CodexRunnerBase(unittest.TestCase):
                  for role in ("orchestrator", "implementer", "reviewer")}
         roles["reviewer_risk"] = reviewer_risk
         (self.run_dir / "state.json").write_text(
-            json.dumps({"profile": {"harness": "claude", "roles": roles, "source": "Teste"}}),
-            encoding="utf-8")
+            json.dumps(
+                {
+                    "profile": {"harness": "claude", "roles": roles, "source": "Teste"},
+                    "reviews": reserved_reviews(),
+                }
+            ),
+            encoding="utf-8",
+        )
 
     def calls(self):
         path = self.bin / "calls.jsonl"
@@ -257,6 +288,28 @@ class CodexRunner(CodexRunnerBase):
         self.spec(scenario="touch-tracked")
         code, result = self.review()
         self.assertEqual((code, result["errors"][-1]["type"]), (1, "worktree"))
+
+    def test_reviewer_exige_rodada_reservada_antes_de_lancar(self):
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state.pop("reviews", None)
+        state_path.write_text(json.dumps(state))
+        code, result = self.review()
+        self.assertEqual(code, 2, result)
+        self.assertIn("review-begin", result["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_budget_do_adaptador_3_sem_extra_aceita_terceira_sem_aprovacao(self):
+        adapter = self.base / ".skipper.toml"
+        adapter.write_text(
+            adapter.read_text(encoding="utf-8")
+            + "\n[delivery]\nreview_budget = 3\nreview_extra_with_author = false\n",
+            encoding="utf-8",
+        )
+        code, result = self.review(review_round=3)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["review_round"], 3)
+        self.assertNotIn("author_approval", result)
 
     def test_dirty_worktree_is_refused_before_launch(self):
         (self.repo / "README.md").write_text("sujo\n", encoding="utf-8")
@@ -360,7 +413,8 @@ class CodexRunner(CodexRunnerBase):
         if arbiter is not None:
             roles["arbiter"] = arbiter
         (self.run_dir / "state.json").write_text(
-            json.dumps({"profile": {"harness": harness, "roles": roles, "source": "Teste"}}),
+            json.dumps({"profile": {"harness": harness, "roles": roles, "source": "Teste"},
+                        "reviews": reserved_reviews()}),
             encoding="utf-8")
 
     def arbitrate(self, *extra, call="triagem-r1"):
@@ -495,7 +549,8 @@ class CodexImplementer(CodexRunnerBase):
                  for name in ("orchestrator", "implementer", "reviewer")}
         roles[role] = {"model": model, "effort": effort, "runner": "codex"}
         (self.run_dir / "state.json").write_text(
-            json.dumps({"profile": {"harness": "claude", "roles": roles, "source": "Teste"}}),
+            json.dumps({"profile": {"harness": "claude", "roles": roles, "source": "Teste"},
+                        "reviews": reserved_reviews()}),
             encoding="utf-8")
 
     def implement(self, *extra, role="implementer", probe=True):

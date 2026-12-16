@@ -9,6 +9,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+import sk_done
 import sk_state
 import sk_unit
 import sk_unit_core
@@ -430,6 +431,7 @@ class StandardProfile(DeliveryProfile):
             pending = bool(
                 (cleanup_result.get("data") or {}).get("pending", False)
             )
+            sk_unit.output_docs_sync(ctx, cleanup_result.get("data") or {})
             sk_unit.finish_merged(ctx, pr, pending)
             queued = next(
                 (
@@ -678,6 +680,27 @@ class StandardProfile(DeliveryProfile):
             ctx, sk_unit.cleanup, ctx, switch_canonical
         )
         result["data"]["pending"] = bool(pending)
+        if sk_done.is_post_merge(ctx.config):
+            try:
+                synced = sk_done.sync_docs(
+                    ctx.run_dir,
+                    ctx.unit_id,
+                    config=ctx.config,
+                    pr=pr,
+                    lock_delivery=False,
+                )
+            except sk_done.DoneError as exc:
+                raise sk_unit_core.Fail(exc.check, exc.detail, **exc.extra)
+            ctx.state = sk_state.load_state(ctx.run_dir)
+            result["data"]["docs_sync"] = synced
+            if synced.get("needs_review"):
+                result["data"]["needs_review"] = True
+                result["done"].append("docs_needs_review")
+            elif synced.get("status") in {"synced", "already_synced"}:
+                result["done"].append("docs_synced")
+            elif synced.get("status") == "pending":
+                result["data"]["needs_review"] = False
+                result["done"].append("docs_pending")
         return result
 
 
