@@ -22,10 +22,10 @@ seguintes, mesmo que o adaptador mude. A escolha acontece na primeira abertura d
 - unidade aberta antes desta fase (sem perfil gravado) usa o mapa apenas para operações
   novas; o perfil gravado vence.
 
-Os ganchos do perfil recebem a fachada `ctx` (estado/config, `run`/`git`/`gh`, mutação
-sob lock) e devolvem `{done, warnings, data}` ou levantam `Fail`/`Usage`; o núcleo aplica
-o resultado e grava o estado. Nenhum gancho abre trava própria. O profile decide
-comportamento; o `.skipper.toml` fornece os dados (comandos, caminhos, limites).
+Nota S6e: o núcleo e os perfis usam `main` literal em fetch/PR/merge; `project.main_branch`
+do adaptador é lido por `sk_done.py`/`sk_handoff.py`, e sua ligação ao núcleo vem na S6e.
+Os padrões `[branches]` de história/bug/spike/task ainda não movem o `open` (ligação na
+S6e); `[branches].docs` é usado pelo `sk_done.py`, na estratégia `post_merge_docs_branch`.
 
 ## Ganchos por comando
 
@@ -46,9 +46,11 @@ comportamento; o `.skipper.toml` fornece os dados (comandos, caminhos, limites).
 | `merge`, `reconcile` | `merge`, `reconcile`, `post_merge_cleanup`, `project_status` | merge/CI pendente, recibo, limpeza e docs pós-merge; projeção/`already` para notificação |
 
 Os ganchos recebem `ctx`, devolvem `{done, warnings, data}` ou levantam `Fail`/`Usage`, e o
-núcleo persiste pelo `ctx.mutate`. Perfis: `base` tem stubs neutros/recusas; `standard` e
-`android_candidate` sobrescrevem o necessário. O perfil é resolvido em `_refresh_context`
-a cada comando (por `delivery_profile` gravado no `open` ou `delivery.by_platform`).
+núcleo persiste pelo `ctx.mutate`; nenhum gancho abre trava própria. O perfil decide o
+comportamento e o `.skipper.toml` fornece os dados (comandos, caminhos, limites). Perfis:
+`base` tem stubs neutros/recusas; `standard` e `android_candidate` sobrescrevem o
+necessário. O perfil é resolvido em `_refresh_context` a cada comando (por
+`delivery_profile` gravado no `open` ou `delivery.by_platform`).
 
 ## Perfil `standard`
 
@@ -366,9 +368,9 @@ nunca substitui QA. O gate é requisito separado do QA e do `test-gate`.
   `delivery.merge` (`begin_merge`), executa `gh pr merge <n> --repo <host>/<repo> --merge
   --match-head-commit <head>`, e relê o recibo (merge commit com exatamente 2 pais, segundo
   pai = head aprovado, na main; base compatível). Falha do `gh` → `not_mergeable`. Base
-  concorrente → `integration_pending` (em falha do `merge`, o `sk_unit.py` emite
-  `failed.check: "integration_pending"` com `next_step: "integration-prepare"` e mantém
-  `queue.status: merged_pending_validation`). Merge normal: `finish_merged` marca
+  concorrente → `integration_pending` (em falha do `merge`, `failed.check:
+  "integration_pending"` é emitido por `sk_unit.py`, com `next_step:
+  "integration-prepare"`, mantendo `queue.status: merged_pending_validation`). Merge normal: `finish_merged` marca
   `merged`, notifica `unit_done` (regra de notificação) e, em `post_merge_cleanup`,
   executa limpeza Android: preserva worktree e branch local, remove caches Gradle isolados
   e builds das unidades já mescladas (exceto unidade com QA do autor ainda pendente),
@@ -415,7 +417,7 @@ nunca substitui QA. O gate é requisito separado do QA e do `test-gate`.
 
 ## Estratégias `queue.on_done` (`sk_done.py`)
 
-`sk_done.py` verifica/marca a entrega **pela definição do parser** do adaptador (não
+`sk_done.py` — verifica/marca a entrega **pela definição do parser** do adaptador (não
 inventa escrita): `sk_done.py check --unit <ID> --worktree <WT> [--ref HEAD] [--base
 <ref>] [--config <toml>]` e `sk_done.py sync-docs --run "$RUN_DIR" --unit <ID> [--config
 <toml>]`.

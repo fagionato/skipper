@@ -5,9 +5,9 @@ Variáveis dos comandos: `S="$SKIPPER_DIR/scripts"` (ver `../SKILL.md` §0).
 O run é **stateless no agente e stateful no disco**: `state.json` + `RUN_LOG.md` +
 `CONTEXTO.md` dentro do `RUN_DIR` precisam bastar para retomar mesmo se o harness
 inteiro cair. O orquestrador é o **único escritor normal** do estado; os helpers
-`sk_state.py`, `sk_unit.py` e `sk_done.py` concentram as transições e as proteções. O
+(`sk_state.py`, `sk_unit.py`, `sk_done.py`) concentram as transições e as proteções. O
 watchdog do OpenCode e o `claim` de cron/heartbeat só gravam a própria tentativa/desistência
-da retomada sob lock; o guard `sk_quota.py` mantém apenas a avaliação de cota sob o lock
+da retomada sob lock; o guard (`sk_quota.py`) mantém apenas a avaliação de cota sob o lock
 compartilhado. As chaves/estados de cada mecanismo por harness (cron, heartbeat, watchdog,
 sentinela) ficam na referência S6d.
 
@@ -43,7 +43,7 @@ sentinela) ficam na referência S6d.
 
 `<run-id>` é gerado pelo `init`: `AAAAMMDD-HHMMSS-<slug-do-escopo>` (sufixo `-2..-10` em
 colisão sem `--run-id`). Os nomes `brief-*`, `report-*`, `review-*` usam o ID da unidade
-em minúsculas (`us-nnn`/`bug-nnn`). `--proof`/artefatos dos runners vivem em
+em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
 `evidence/`/`external-agents/` (detalhes de nomes por runner na S6d).
 
 ## state.json — schema
@@ -59,7 +59,7 @@ em minúsculas (`us-nnn`/`bug-nnn`). `--proof`/artefatos dos runners vivem em
   "status": "running",                 // running|waiting_user|error|completed|aborted
   "waiting": null,                     // quando waiting_user:
                                        // {reason, questions:[...], checklist:[...], since}
-  "project": {"id": "...", "name": "...", "main_branch": "main"},
+  "project": {"id": "...", "name": "...", "main_branch": "main"}, // main_branch do adaptador; o núcleo usa main literal hoje (ligação na S6e)
   "scope": {
     "input": "<como o autor pediu>",
     "kind": "phase|range|single|bugs",
@@ -198,7 +198,7 @@ Campos adicionados durante o fluxo (não escreva à mão os protegidos):
 - `findings` — lista de triagem registrada pelo orquestrador com
   `sk_state.py push --run "$RUN_DIR" queue.<i>.findings '<json>'` (entrada recomendada:
   `{round, severity, ref, verdict: aceito|rejeitado, motivo, arbiter?}`). O `init` não
-  cria o campo; o primeiro `push` cria a lista. `sk_metrics.py` lê severidade/veredito.
+  cria o campo; o primeiro `push` cria a lista. `sk_metrics.py`: lê severidade/veredito.
 
 Campos **protegidos** (recusados por `set`/`push`): `status` saindo de
 `waiting_user`/`error` (só `resume`), gravar `status = error` (só `fail`/review-limit),
@@ -218,10 +218,10 @@ sessão/modelo e a primeira linha. Cada entrada é uma linha:
 - [HH:MM:SS] [tag] texto
 ```
 
-Grave com `sk_state.py log --run "$RUN_DIR" --tag <tag> "<texto>"` (o `sk_state.py` usa
-`[HH:MM:SS]` e tags como `init`, `scope`, `us-nnn`, `coder`, `review`, `fix`, `verify`,
+Grave com `sk_state.py log --run "$RUN_DIR" --tag <tag> "<texto>"` (o `sk_state.py`, que
+usa `[HH:MM:SS]` e tags como `init`, `scope`, `us-nnn`, `coder`, `review`, `fix`, `verify`,
 `docs`, `pr`, `merge`, `qa`, `wait`, `resume`, `done`, `error`, `quota`, `watchdog`,
-`sentinel`; `sk_unit.py` grava com tag = ID da unidade e prefixo do subcomando). Cada
+`sentinel`; `sk_unit.py` — grava com tag = ID da unidade e prefixo do subcomando). Cada
 entrada deve responder "em que ponto estamos e o que vem agora". Ao concluir o run, o
 log termina com a seção `## Relatório final` (template §6) e a mensagem explícita de que
 a skill está livre para um novo run.
@@ -258,7 +258,7 @@ na retomada, leia-o junto com o estado.
 
 `sk_state.py beat --run "$RUN_DIR"` grava `last_heartbeat`/`last_heartbeat_epoch` sob
 lock. Faça beat ao iniciar/encerrar todo passo e obrigatoriamente antes de operação longa
-(suíte, subagente, merge, push). `sk_unit.py` já faz beat ao final de seus comandos e
+(suíte, subagente, merge, push). `sk_unit.py` — já faz beat ao final de seus comandos e
 antes de comandos longos. `claim`/watchdog usam o heartbeat para distinguir progresso de
 estagnação (ver abaixo).
 
@@ -321,12 +321,12 @@ watchdog e `claim` param sem retomar enquanto o status não for `running`. Entra
 
 Origens de `error`:
 - `fail` pelo orquestrador (erro de gate/ambiente/ferramenta);
-- orçamento de revisão esgotado em `review-begin`/`step` (o `sk_state.py` grava
+- orçamento de revisão esgotado em `review-begin`/`step` (o `sk_state.py` — grava
   `error` com `step = "review_limit"` e a unidade/chave em `error.unit`);
 - `claim` após `max_attempts` (3) tentativas de retomada sem heartbeat novo grava
   `error` com `step = "watchdog_timeout"`.
 
-Retomada de `error` também é explícita com `resume --answer-file <arquivo nãovazio>`.
+Retomada de `error` também é explícita com `resume --answer-file <arquivo não vazio>`.
 Se `error.step == "review_limit"`, exige **também** `--diagnosis-file <JSON>`:
 
 ```json
@@ -397,7 +397,7 @@ toda troca de status persistida — inclusive `None → running` no `init` e tra
 unidade feitas por `sk_unit.py`/`sk_done.py`) com deduplicação por ledger:
 
 - Eventos canônicos: `needs_user` (run entrou em `waiting_user`), `error` (run entrou em
-  `error`), `unit_done` (unidade entrou em `merged`/`delivered`; com
+  `error`), `unit_done` (unidade entrou em `merged`; com
   `queue.on_done = post_merge_docs_branch` só quando `documentation_synced` vira verdadeiro),
   `user_story_done` (alias de `unit_done` para `kind: story`) e `run_done` (run entrou em
   `completed`). `[notify].events` no adaptador filtra quais eventos notificam; padrão

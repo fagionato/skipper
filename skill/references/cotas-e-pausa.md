@@ -5,7 +5,7 @@ Variáveis dos comandos: `S="$SKIPPER_DIR/scripts"` (ver `../SKILL.md` §0).
 Regra do autor: verificar **janela curta e semanal** de todos os provedores usados pelo
 run — orquestrador e papéis externos/revisores/árbitro. São cotas da conta/plano,
 compartilhadas com outras sessões; não são percentuais calculados pelos tokens deste
-chat. O helper `scripts/sk_quota.py` usa somente biblioteca padrão, CLIs já autenticados
+chat. O helper (`scripts/sk_quota.py`) usa somente biblioteca padrão, CLIs já autenticados
 e dados nativos; não lê/copia tokens de autenticação, não chama modelos e não compra
 créditos.
 
@@ -60,8 +60,9 @@ python3 "$S/sk_quota.py" sleep --run "$RUN_DIR" [--max-hours 26]
   `check`, para `claude`/`codex`/`opencode`/`muse`) lê a leitura nativa do stdin, grava a
   amostra e avalia na mesma chamada. `capture` sozinho só grava a amostra. `--timezone
   <IANA>` é aceito por `check`/`wait`/`capture`/`sleep` e alimenta o plano de pausa do DSH.
-- `wait`: consulta periodicamente até liberar ou o run deixar de estar `running`; usa os
-  mesmos códigos (`0`/`10`/`20`). Serve às fontes que o helper consulta sozinho
+- `wait`: consulta periodicamente até liberar ou o run deixar de estar `running`; retorna
+  `0` (liberou) ou `20` (run parou) — `10` é exclusivo do `check` de disparo único. Serve
+  às fontes que o helper consulta sozinho
   (Codex/OpenCode/Muse). Onde a leitura depende de uma ferramenta da sessão (ex.: Claude
   Code), use `sleep`/captura nativa pela referência do harness (S6d).
 - `sleep`: espera local até o reset ou backoff da pausa, sem rede, sem consultar cota e
@@ -141,7 +142,7 @@ Paseo. O que o estado guarda e o que os helpers oferecem:
   `HEARTBEAT_MAX_RETRY_MINUTES = 60`); depois que o reset pendente expira, o backoff
   continua a partir do plano anterior. O `rrule` é
   `DTSTART:<UTC>\nRRULE:FREQ=MINUTELY;INTERVAL=<retry_minutes>;BYSECOND=0` (o app/harness
-  usa a agenda do plano; o `sk_quota.py` nunca altera o app).
+  usa a agenda do plano; o `sk_quota.py`, que nunca altera o app).
 - `sk_codex_quota.py arm --run "$RUN_DIR"` exige run Codex desta sessão (`CODEX_THREAD_ID`
   igual ao orquestrador), já armado em heartbeat e pausado por cota; grava um ticket
   `recovery.quota_hook` e imprime a frase exata de pausa:

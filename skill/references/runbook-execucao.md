@@ -154,7 +154,9 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      `$HOME/Library/Developer/skipper/runs/<project.id>`).
    - `--worktrees-base <raiz>`: o `init` acrescenta `/<run-id>`; sem ele a base é
      `<pai-do-canonical>/<repo>-worktrees/<run-id>` e fica registrada no `RUN_LOG.md`.
-     Runs antigos com `worktrees_base` nulo usam a mesma base padrão ao serem lidos.
+     Runs antigos com `worktrees_base` nulo usam a mesma base padrão ao serem lidos. O
+     motor hoje usa a fórmula/`--worktrees-base`; `paths.worktree_root` do adaptador é
+     aceito/validado pelo `sk_config`, mas sua ligação ao `init` vem na S6e.
    - `init` imprime **somente** o caminho do `RUN_DIR`; cria `RUN_LOG.md` e `CONTEXTO.md`
      (seções fixas) e emite `None → running`. Se `--harness codex`, exige `--profile-file`
      e `--model` igual ao orquestrador do perfil. `--harness dsh` grava `dsh` real (não é
@@ -261,8 +263,9 @@ nada e é idempotente em reexecução de queda. Leia a saída JSON (`ok`, `done`
 pendente de CI/merge). `failed.check: "preexisting"` → `waiting_user`
 (`preexisting_branch`) com o detalhe. Branch gerada atualmente pelo motor:
 `feat/us-NNN-<slug>` para US ou `fix/bug-NNN-<slug>` para bug; os padrões de
-`[branches]` do adaptador entram nos templates de handoff (`{{branches.*}}`), e
-`[branches].docs` é usado pela estratégia `post_merge_docs_branch` (`entrega.md`).
+`[branches]` do adaptador entram nos templates de handoff (`{{branches.*}}`) e
+`[branches].docs` é usado pela estratégia `post_merge_docs_branch` (`entrega.md`) — a
+ligação dos padrões `[branches]` ao `open` vem na S6e.
 
 ### 2.1 Brief da unidade (`platform: android`)
 
@@ -330,9 +333,11 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   `session`, `model`, `effort`, `started_at`, `ended_at`, `mission` (≤50 caracteres),
   `result_file` e `call` quando houver, para métricas e retomada.
 - **Retorno e falhas:** leia o `## Relatório final` (arquivo/cópia em
-  `sk_unit.py artifacts --report`), confira o diff e o relatório antes de revisar. Se
-  `status: incomplete` (árvore suja ou relatório final ausente), retome a mesma sessão
-  (`--session`) pedindo commit + relatório, sem abrir review; no runner Muse (sem
+  `sk_unit.py artifacts --report`) **antes do review**: o item "onde o briefing estava errado
+  ou incompleto" corrige o `briefing.md` (o revisor recebe a versão corrigida) e o resíduo
+  útil vai ao `CONTEXTO.md` para as próximas unidades. Confira o diff e o relatório antes de
+  revisar. Se `status: incomplete` (árvore suja ou relatório final ausente), retome a mesma
+  sessão (`--session`) pedindo commit + relatório, sem abrir review; no runner Muse (sem
   `--session`) abra sessão nova do mesmo papel com o estado real da worktree; 2 falhas →
   `waiting_user`. Erro de capacidade (crédito/quota/provider): fallback pré-autorizado se
   o perfil o tiver e a unidade não for de risco, senão `waiting_user`; `verification.match:
@@ -411,9 +416,12 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     acima; achado sem `arquivo:linha` volta como impreciso;
   - **major rejeitado** vai em destaque no corpo do PR ("Majors rejeitados") e no
     relatório final, para o autor auditar; tipo de achado rejeitado que pode voltar vai ao
-    `CONTEXTO.md` § Achados rejeitados.
+    `CONTEXTO.md` § Achados rejeitados;
+  - motivos de rejeição: fora do escopo, inalcançável, tautológico, contradiz decisão ou
+    documento do autor, custo maior que o ganho — registre o motivo concreto.
   Triagem barata: leia só o `arquivo:linha` citado e o entorno, nunca o diff inteiro de
-  novo. Registre tipo/severidade para as métricas.
+  novo. Do runner, leia só `final_text`, `status`, `verification` e o resumo de git, não os
+  eventos em `evidence/`. Registre tipo/severidade para as métricas.
 - **Correção:** nenhum aceito → passo 5 (ou fechamento). Há aceitos → leve **só os
   aceitos** ao mesmo implementador (continue a sessão dele; template §3 `fixer`, ou
   `reviewer_round` se o resultado for `changes` e houver nova rodada). Depois da correção:
@@ -430,8 +438,10 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     trivial → `waiting_user`/`error review_limit` conforme o caso (ver `contrato-saida.md`).
   Registre cada rodada no log (achados, desfechos); após correções, refaça `hygiene`,
   `publish` e os testes focados antes da próxima rodada.
-- **Android — rodada 1 em paralelo com a revisão final e `test-gate`** (`§4.1`):
-  `sk_unit.py pr` abre o PR com corpo provisório e marca `test_gate_required`; no mesmo SHA
+
+### Android — rodada 1 em paralelo com a revisão final e `test-gate`
+
+`sk_unit.py pr` abre o PR com corpo provisório e marca `test_gate_required`; no mesmo SHA
   rode a rodada 1 regular (`review-begin/bind/complete` — em unidade Android regular o
   orçamento vive em `state.reviews`, não em `queue.*.rounds.review`), a **revisão final
   identificada** (`sk_unit.py review-final --start` → revisor somente leitura → `--finish
@@ -449,6 +459,10 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   - tudo rejeitado nos dois → sem commit; se a revisão final aprovou, siga; se pediu
     mudanças e tudo foi rejeitado, outra tentativa final no mesmo SHA pode concluir (a
     revisão negativa nunca é convertida em APROVAR);
+  - feche cada revisão final (`--finish`/resultado importado) assim que o revisor devolver o
+    veredito, **antes** de qualquer commit de correção; com `MUDANÇAS NECESSÁRIAS` a ordem é
+    `--finish` → triagem → commit → nova revisão. Só grave a triagem conjunta depois que o
+    `test-gate` daquele SHA terminar (uma triagem por SHA);
   - com aceitos: **uma correção só** com a lista unificada, refaça o que ela tocou,
     `sync-main` + `publish`, e abra nova revisão final no novo SHA com
     `--correction-round 2` (ou 3 com `--author-approved <literal>`; sem a flag é recusado;
@@ -487,9 +501,11 @@ o tem; senão `arbiter`.
 | Antes de marcar critérios de unidade de risco alto | §4.2 `arbiter_criteria` | `COMPROVADO` em todos → siga; `NÃO COMPROVADO` → corrija/devolva e chame de novo só para o que mudou; discordância sua ↔ árbitro → `waiting_user` (`question`) |
 | Pré-voo com orquestrador mais fraco que o árbitro | §4.3 `arbiter_briefing` | Confira o briefing devolvido, apresente as decisões e grave `briefing.md` |
 
-Não chame o árbitro para o que a regra já decide nem para desempatar com o autor. Registre
-cada chamada em `queue[i].agents` (`role: arbiter`, `runner`, motivo) e a decisão no
-achado (`queue[i].findings[].arbiter`: `confirmou`/`reverteu` + evidência) via
+Uma chamada reúne todos os achados em disputa da rodada. Discordância sua com o árbitro é
+`waiting_user` (`question`): não decida por conta própria. Não chame o árbitro para o que a
+regra já decide nem para desempatar com o autor. Registre cada chamada em
+`queue[i].agents` (`role: arbiter`, `runner`, motivo) e a decisão no achado
+(`queue[i].findings[].arbiter`: `confirmou`/`reverteu` + evidência) via
 `sk_state.py set/push`. Lançamento/perfil do árbitro por harness: S6d.
 
 ## 5. Verificação de critérios e testes do orquestrador
@@ -560,7 +576,7 @@ achado (`queue[i].findings[].arbiter`: `confirmou`/`reverteu` + evidência) via
    `waiting_user` (`question`), não marque por conta própria.
 6. Divergência de critério: trivial → o orquestrador corrige na worktree, commita e
    re-verifica; não trivial → handoff de correção (§4). Registre a evidência por critério
-   no `RUN_LOG.md` e um resumo em `current_us.notes`; `sk_state.py beat` antes/depois.
+   no `RUN_LOG.md` e um resumo em `queue[i].notes`; `sk_state.py beat` antes/depois.
 7. **Android — ordem antes da revisão final:** o fechamento documental/critérios que o
    perfil exigir entra antes da rodada 1/revisão final; todo commit novo muda o SHA e
    invalida revisão/prova final (refaça `sync-main`, `publish`, nova revisão final,
@@ -810,7 +826,7 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   sessão nova com `/skipper continuar` (`waiting_user`, `reason: other`, "troca de sessão
   do orquestrador"); a sessão nova reconcilia e lê o `CONTEXTO.md`, sem nova confirmação
   de perfil.
-- **Fim do run:** só encerre com todas as unidades entregues (`merged`/`delivered`; Android:
+- **Fim do run:** só encerre com todas as unidades entregues (`status: merged`; `delivered` é status da fonte/envelope, mapeado para `merged`; Android:
   `delivery.phase == "merged"` e recibo confirmado, nunca `merged_pending_validation`) ou
   puladas por já entregues. Gere o **relatório final** (`handoff-templates.md` §6) no chat
   e no `RUN_LOG.md` (seção `## Relatório final`), com:
@@ -840,7 +856,7 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
 - Subagentes nunca marcam critérios, abrem PR, fazem merge ou editam documentos canônicos;
   restrições do run vão literais em todo prompt e mudança que as toque → `waiting_user`.
 - Trailer `Co-Authored-By:` sempre pelo harness/modelo que realmente commitou.
-- Leia `contrato-saida.md` antes de interpretar JSON/código de saída de `sk_unit.py` e
+- Leia `contrato-saida.md` antes de interpretar JSON/código de saída de `sk_unit.py`,
   `sk_done.py`; um `failed.check` é diagnóstico para decisão, não convite a repetir o
   comando às cegas.
 
@@ -869,7 +885,7 @@ bash "$S/notify.sh" --run "$RUN_DIR" --tag "<evento>" --message "<texto>" \
   `--dry-run` mostra projeto/prefixo/tópico resolvidos). `[notify].telegram_thread_id` ou
   `telegram.projects.<id>.message_thread_id` encaminha para o tópico do Telegram.
 - Eventos canônicos da transição: `needs_user` (run entrou em `waiting_user`),
-  `error` (entrou em `error`), `unit_done` (unidade passou a `merged`/`delivered`; em
+  `error` (entrou em `error`), `unit_done` (unidade passou a `merged`; em
   `post_merge_docs_branch` só quando `documentation_synced = true`), `user_story_done`
   (alias para unidade do tipo `story`) e `run_done` (run `completed`). `[notify].events`
   filtra subconjunto; tags em `sk_notify_events.py` (`aguardando você`, `erro`,

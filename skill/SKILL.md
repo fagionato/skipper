@@ -153,44 +153,15 @@ harness disponível, não invente o mecanismo de retomada de um harness.
    `fetch` de novo e, se `origin/main` avançou, resolva a fila outra vez; se a fila mudou,
    reapresente antes do `init`. Grave o perfil confirmado em `$TMPD/profile.json`, as
    decisões literais e as restrições do run.
-6. **Crie o run:**
-
-   ```bash
-   ORIGIN_MAIN="$(git -C "$CANONICAL" rev-parse origin/main)"
-   RUN_DIR="$(python3 "$SKIPPER_DIR/scripts/sk_state.py" init \
-     --scope "<input literal>" --kind phase|range|single|bugs \
-     --queue-file "$TMPD/queue.json" \
-     --canonical "$CANONICAL" \
-     --worktrees-base "<raiz de worktrees>" \
-     --harness "<claude|codex|opencode|dsh|muse>" \
-     --orchestrator-session "<sessão real>" --model "<modelo real>" \
-     --profile-file "$TMPD/profile.json" --origin-main "$ORIGIN_MAIN")"
-   cp "$TMPD/queue.json" "$RUN_DIR/queue-origin-main.json"
-   cp "$TMPD/briefing.md" "$RUN_DIR/briefing.md"
-   python3 "$SKIPPER_DIR/scripts/sk_state.py" set --run "$RUN_DIR" constraints '<json: lista literal>'
-   python3 "$SKIPPER_DIR/scripts/sk_state.py" set --run "$RUN_DIR" decisions '<json: [{unit,question,answer,canonical}]>'
-   ```
-
-   `--root "<raiz>"` é opcional (padrão `paths.state_root` do adaptador). `--worktrees-base`
-   é a **raiz** (o `init` acrescenta `/<run-id>`); sem ela a base é
-   `<pai-do-canonical>/<repo>-worktrees/<run-id>` (registrada no `RUN_LOG.md`). No Codex,
-   `init` exige perfil e `--model` igual ao orquestrador do perfil. `init` imprime apenas o
-   caminho do `RUN_DIR` em stdout, cria `RUN_LOG.md` e `CONTEXTO.md` e emite a transição
-   inicial. Registre com `sk_state.py log` a autorização permanente deste run, o escopo, o
-   perfil aceito (com origem), as decisões e as restrições.
-7. **Arme a retomada e a proteção de cota:** rode `sk_quota.py check --run "$RUN_DIR"`
-   (`references/cotas-e-pausa.md`) e arme a retomada do harness conforme a referência S6d
-   (`sk_state.py arm --run "$RUN_DIR" --cron-id <id> --session <sessão>` no Claude Code;
-   `--automation-id <id> --session <UUID>` no Codex/DSH, com `--heartbeat-cron`/
-   `--timezone` opcionais; watchdog em `scripts/watchdog.sh` no OpenCode; sentinela
-   `sk_sentinel.py --run "$RUN_DIR"` onde couber). Retomada não armada não é run
-   protegido: registre e avise.
-8. **Notificações:** transições de estado disparam notificações automáticas pelo ledger
-   (`sk_notify_events.py`; `references/state-e-retomada.md` § ledger). Config opcional em
-   `$HOME/.config/secretaria/skipper-notify.json`; prepare com `notify.sh setup-telegram`,
-   `notify.sh discover-chat` e confirme com `notify.sh test` (detalhes no
-   `references/runbook-execucao.md` § Notificações). Se não houver canal, avise o autor uma
-   vez e siga: Telegram/Mac são best-effort.
+6. **Crie o run:** siga `references/runbook-execucao.md` §0 (comandos reais de
+   `sk_state.py init`, `set` de `constraints`/`decisions` e cópia dos artefatos do run;
+   registre a autorização no log).
+7. **Arme a retomada e proteja a cota:** rode a guarda de cota e o `arm`/watchdog/
+   sentinela conforme `references/cotas-e-pausa.md` e `references/runbook-execucao.md` §0
+   (mecanismo por harness na S6d). Retomada não armada não é run protegido: registre e avise.
+8. **Notificações:** transições disparam o ledger automático
+   (`references/state-e-retomada.md`); setup e opções em
+   `references/runbook-execucao.md` § Notificações.
 9. **Anuncie o início:** fila, quantidade, onde está o log (`$RUN_DIR/RUN_LOG.md`) e que ele
    será chamado só quando precisar decidir.
 
@@ -222,8 +193,9 @@ harness disponível, não invente o mecanismo de retomada de um harness.
    --round <N> --reviewer-id <id>` e registre `sk_state.py review-complete --round <N>
    --report <arquivo> --result approved|changes`. Faça a **triagem por regra** (blocker/
    major aceitos por padrão; nit rejeitado; árbitro nos casos do runbook § Árbitro;
-   rejeitar blocker exige o autor). Correção continua a sessão do implementador (ou
-   `fixer`, sinalizado por `{{#if run.diagnostic}}` quando bug incerto). Rodada 2 estreita
+   rejeitar blocker exige o autor). Correção continua a sessão do implementador; em bug de
+   causa incerta, o handoff `implementer_bug` com `--var run.diagnostic=1` ativa o bloco de
+   diagnóstico do template §1 (o template `fixer` não tem esse condicional). Rodada 2 estreita
    só se houve blocker/major aceito; a rodada extra/3ª só com aprovação literal do autor
    registrada; esgotar o orçamento vira `error` (`step: review_limit`), não pergunta.
 7. Verifique critérios com evidência real (`sk_tests.py select`/`run`/`proven`,
@@ -239,9 +211,10 @@ harness disponível, não invente o mecanismo de retomada de um harness.
    `design-review`, `qa-prepare`, `qa-green`), `merge`/`reconcile` e higiene. QA do autor
    **não trava a fila**: `qa_queued` segue para a próxima unidade independente. Tudo em
    `references/runbook-execucao.md` §7 e `references/entrega.md`.
-9. Só encerre o run quando todas as unidades estiverem entregues (`merged`/`delivered`;
-   Android exige `delivery.phase == "merged"` com recibo confirmado, nunca
-   `merged_pending_validation`) ou puladas por já entregues. Então gere o relatório final
+9. Só encerre o run quando todas as unidades estiverem entregues (`status: merged`;
+   `delivered` é status da fonte/envelope, mapeado para `merged`; Android exige
+   `delivery.phase == "merged"` com recibo confirmado, nunca `merged_pending_validation`)
+   ou puladas por já entregues. Então gere o relatório final
    (`handoff-templates.md` §6) no chat e no `RUN_LOG.md`, com `sk_metrics.py report --run
    "$RUN_DIR"` e os **candidatos a bug** tirados do `CONTEXTO.md`; ofereça registrá-los na
    fila do adaptador, sem registrar sem ordem do autor; grave `status: completed` e
@@ -267,8 +240,9 @@ harness disponível, não invente o mecanismo de retomada de um harness.
 
 ## 6. Regras invioláveis (genéricas)
 
-- **Nunca trabalhe na branch principal** (`main` do adaptador/default); nunca faça merge
-  local de branch de unidade na principal — só pelo fluxo de PR/merge do Skipper.
+- **Nunca trabalhe na branch principal** (`main` literal do motor hoje; `project.main_branch`
+  do adaptador não move o núcleo — a ligação vem na S6e); nunca faça merge local de branch
+  de unidade na principal — só pelo fluxo de PR/merge do Skipper.
 - **Uma worktree por unidade**, sempre no caminho absoluto registrado; nunca toque em
   branch/worktree/processo de outro escopo ou sessão; nunca use `--force` para limpar o que
   não é seu.

@@ -138,8 +138,8 @@ ordem:
    `CONTEXTO.md`/`RUN_LOG.md` ou arquivos duráveis do run. Depois, consulte `current`,
    **publique os commits com o portão normal** (`sk_unit.py publish`) e inicie a próxima
    etapa, sem encerrar a unidade. Não há PR, QA, fechamento do bug nem merge entre etapas
-   (`sk_unit.py pr` falha `steps_pending`; `sk_state.py` recusa status terminal/PR/merge
-   com etapas pendentes via `validate_step_closure`).
+   (`sk_unit.py pr` falha `steps_pending`; o `sk_state.py`, via `validate_step_closure`,
+   recusa status terminal/PR/merge com etapas pendentes).
 7. A **última etapa é a integração final**: valide integralmente o bug e seus critérios
    **antes** do `complete` dela; implementador e revisor próprios, contexto frio; corrija
    somente achados concretos. Não declare o bug resolvido porque os focos intermediários
