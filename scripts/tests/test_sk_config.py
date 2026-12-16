@@ -70,7 +70,22 @@ class ConfigTests(unittest.TestCase):
                 "each_sha": [], "candidate": [], "candidate_timeout_s": 10800,
                 "integration": [], "device": "", "device_lock_script": "",
                 "build": "", "brief_max_tokens": 25000,
+                "gradlew_path": "android/gradlew",
+                "gradle_stop_timeout_s": 120,
+                "integration_branch_prefix": "codex/integration",
+                "integration_worktree_pattern": "{unit}-integration-{sha12}",
+                "qa_checklist": [
+                    {"item": "PR/worktree da branch Android",
+                     "how": "conferir o PR e testar o build/APK gerado da worktree, sem simulador"},
+                    {"item": "Gate Android na worktree", "how": "{gate}"},
+                    {"item": "Device/emulador somente se a US exigir", "how": "{device}"},
+                ],
             })
+            self.assertEqual(config["delivery"]["merge"], "gh")
+            self.assertEqual(config["delivery"]["ci"], "watch")
+            self.assertEqual(config["delivery"]["ci_timeout_min"], 60)
+            self.assertTrue(config["delivery"]["auto_merge"])
+            self.assertEqual(config["delivery"]["by_platform"], {})
 
     def test_ios_android_fixture_loads_every_declared_adapter_key(self):
         fixture = SCRIPTS / "tests" / "fixtures" / "ios-android.skipper.toml"
@@ -127,6 +142,17 @@ class ConfigTests(unittest.TestCase):
                 ("[project]\nid = \"demo\"\n[delivery.android]\ncandidate = [\"\"]\n", "delivery.android.candidate"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\nbuild = 1\n", "delivery.android.build"),
                 ("[project]\nid = \"demo\"\n[delivery.android]\nbrief_max_tokens = true\n", "delivery.android.brief_max_tokens"),
+                ("[project]\nid = \"demo\"\n[delivery]\nmerge = \"squash\"\n", "delivery.merge"),
+                ("[project]\nid = \"demo\"\n[delivery]\nci = \"poll\"\n", "delivery.ci"),
+                ("[project]\nid = \"demo\"\n[delivery]\nci_timeout_min = 0\n", "delivery.ci_timeout_min"),
+                ("[project]\nid = \"demo\"\n[delivery]\nauto_merge = \"sim\"\n", "delivery.auto_merge"),
+                ("[project]\nid = \"demo\"\n[delivery]\nmerge = \"label\"\nmerge_label = \"\"\n", "delivery.merge_label"),
+                ("[project]\nid = \"demo\"\n[delivery]\nby_platform = { ios = \"desconhecido\" }\n", "delivery.by_platform.ios"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\ngradlew_path = \"/abs/gradlew\"\n", "delivery.android.gradlew_path"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\ngradle_stop_timeout_s = 0\n", "delivery.android.gradle_stop_timeout_s"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\nintegration_branch_prefix = \"\"\n", "delivery.android.integration_branch_prefix"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\nintegration_worktree_pattern = \"x-{unit}\"\n", "delivery.android.integration_worktree_pattern"),
+                ("[project]\nid = \"demo\"\n[delivery.android]\nqa_checklist = [{ item = \"\" }]\n", "delivery.android.qa_checklist"),
             )
             for index, (toml, key) in enumerate(cases):
                 with self.subTest(key=key):
