@@ -497,14 +497,19 @@ def _render_branch_placeholders(pattern: str, fields: dict, *, regex=False):
 
 def branch_pattern_regex(pattern: str, unit_id: str):
     num = unit_id.rsplit("-", 1)[-1] if "-" in unit_id else unit_id
-    rendered = _render_branch_placeholders(
-        pattern,
-        {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+"},
-        regex=True,
-    )
-    if rendered is None:
+    fields = {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+"}
+    parts, pos = [], 0
+    for match in BRANCH_PLACEHOLDER_RE.finditer(pattern):
+        key, literal = match.group(1), pattern[pos:match.start()]
+        if key not in fields or "{" in literal or "}" in literal:
+            return None
+        parts += [re.escape(literal), fields[key]]
+        pos = match.end()
+    literal = pattern[pos:]
+    if "{" in literal or "}" in literal:
         return None
-    return re.compile(rf"^{rendered}$", re.IGNORECASE)
+    parts.append(re.escape(literal))
+    return re.compile("^" + "".join(parts) + "$", re.IGNORECASE)
 
 
 def preexisting(ctx: Ctx, branch: str, target: Path, registered, patterns=None) -> list[dict]:
@@ -714,8 +719,16 @@ def cmd_open(ctx: Ctx, args):
             raise Fail("worktree_add", f"git worktree add falhou: {tail(add, 5)}")
         ctx.done.append("worktree_add")
 
+    # Unidade aberta antes da proveniência: adota só a worktree no caminho derivado
+    # do próprio run e na branch registrada (já conferida acima).
+    adopt_legacy = (
+        reuse
+        and ctx.unit.get("worktree_provenance") is None
+        and Path(wt).resolve() == Path(target).resolve()
+    )
+
     def record(state, unit):
-        if not reuse:
+        if not reuse or adopt_legacy:
             unit["worktree_provenance"] = {
                 "created_by": "open",
                 "worktree": str(Path(wt).resolve()),

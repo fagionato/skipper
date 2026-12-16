@@ -633,3 +633,16 @@ class AgentTranscriptMetricsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BranchPatternRegexEscapeTests(unittest.TestCase):
+    def test_literais_do_padrao_sao_escapados(self):
+        import sk_unit
+        rx = sk_unit.branch_pattern_regex("feat/a+b.{slug}", "US-001")
+        self.assertTrue(rx.match("feat/a+b.titulo"))
+        self.assertFalse(rx.match("feat/aab-titulo"))
+        self.assertFalse(rx.match("feat/aXbXtitulo"))
+        rx = sk_unit.branch_pattern_regex("feat/{slug}(", "US-001")
+        self.assertTrue(rx.match("feat/x("))
+        self.assertIsNone(sk_unit.branch_pattern_regex("feat/{slug!r}", "US-001"))
+        self.assertIsNone(sk_unit.branch_pattern_regex("feat/{ x", "US-001"))
