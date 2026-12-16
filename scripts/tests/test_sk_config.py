@@ -57,6 +57,12 @@ class ConfigTests(unittest.TestCase):
             config = sk_config.load_config(repo)
             self.assertEqual(config["verify"], {
                 "bootstrap": [], "build": "", "focused": "", "full": "",
+                "map": {}, "focused_join": " ", "unmapped": "full",
+                "full_when": [],
+                "docs_globs": ["docs/**", "*.md"],
+                "code_extensions": sk_config.DEFAULT_VERIFY_CODE_EXTENSIONS,
+                "code_basenames": sk_config.DEFAULT_VERIFY_CODE_BASENAMES,
+                "docs_checks": [],
                 "long_cmd_timeout_s": 600,
                 "bootstrap_timeout_s": 900, "qa_build_timeout_s": 3600,
             })
@@ -231,6 +237,58 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(android["build"], "make android-build")
             self.assertEqual(android["brief_max_tokens"], 25000)
 
+    def test_verify_select_keys_load_and_empty_map_warns_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = write_repo(
+                tmp,
+                '[project]\nid = "demo"\n\n'
+                "[verify]\n"
+                'focused = "make test TESTS={tests}"\n'
+                'focused_join = ","\n'
+                'unmapped = "none_warn"\n'
+                'full_when = ["shared/**"]\n'
+                'docs_globs = ["docs/**", "*.md"]\n'
+                'code_extensions = [".py", ".SWIFT"]\n'
+                'code_basenames = ["Makefile", "Buildfile"]\n'
+                'docs_checks = ["check-docs"]\n\n'
+                "[verify.map]\n"
+                '"core/**" = ["CoreTests", "SmokeTests"]\n'
+                '"web/**" = ["WebTests"]\n',
+                name="verify-ok",
+            )
+            import io
+            from contextlib import redirect_stderr
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                config = sk_config.load_config(repo)
+            self.assertEqual(err.getvalue(), "")
+            verify = config["verify"]
+            self.assertEqual(verify["focused_join"], ",")
+            self.assertEqual(verify["unmapped"], "none_warn")
+            self.assertEqual(verify["full_when"], ["shared/**"])
+            self.assertEqual(verify["docs_globs"], ["docs/**", "*.md"])
+            self.assertEqual(verify["code_extensions"], [".py", ".swift"])
+            self.assertEqual(verify["code_basenames"], ["Makefile", "Buildfile"])
+            self.assertEqual(verify["docs_checks"], ["check-docs"])
+            self.assertEqual(
+                list(verify["map"].items()),
+                [("core/**", ["CoreTests", "SmokeTests"]), ("web/**", ["WebTests"])],
+            )
+
+            no_map = write_repo(
+                tmp,
+                '[project]\nid = "demo"\n\n'
+                '[verify]\nfocused = "make test TESTS={tests}"\n',
+                name="verify-warn",
+            )
+            err = io.StringIO()
+            with redirect_stderr(err):
+                loaded = sk_config.load_config(no_map)
+            self.assertEqual(loaded["verify"]["map"], {})
+            self.assertIn("aviso", err.getvalue())
+            self.assertIn("verify.map", err.getvalue())
+
     def test_android_build_is_optional_at_load(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = write_repo(
@@ -247,6 +305,22 @@ class ConfigTests(unittest.TestCase):
             cases = (
                 ("[project]\nid = \"demo\"\n[verify]\nbootstrap = \"make gen\"\n", "verify.bootstrap"),
                 ("[project]\nid = \"demo\"\n[verify]\nlong_cmd_timeout_s = 0\n", "verify.long_cmd_timeout_s"),
+                ("[project]\nid = \"demo\"\n[verify]\ndocs_globs = \"docs/**\"\n", "verify.docs_globs"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_extensions = [\"py\"]\n", "verify.code_extensions"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_extensions = []\n", "verify.code_extensions"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = \"Makefile\"\n", "verify.code_basenames"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = []\n", "verify.code_basenames"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = [\"dir/Makefile\"]\n", "verify.code_basenames"),
+                ("[project]\nid = \"demo\"\n[verify]\ncode_basenames = [\"..\"]\n", "verify.code_basenames"),
+                ("[project]\nid = \"demo\"\n[verify]\nmap = [\"x\"]\n", "verify.map"),
+                ("[project]\nid = \"demo\"\n[verify.map]\n\"src/**\" = \"test\"\n", "verify.map.src/**"),
+                ("[project]\nid = \"demo\"\n[verify.map]\n\"src/**\" = []\n", "verify.map.src/**"),
+                ("[project]\nid = \"demo\"\n[verify]\nfocused_join = 1\n", "verify.focused_join"),
+                ("[project]\nid = \"demo\"\n[verify]\nfocused_join = \"\"\n", "verify.focused_join"),
+                ("[project]\nid = \"demo\"\n[verify]\nunmapped = \"nada\"\n", "verify.unmapped"),
+                ("[project]\nid = \"demo\"\n[verify]\nfull_when = \"src/**\"\n", "verify.full_when"),
+                ("[project]\nid = \"demo\"\n[verify]\ndocs_checks = [\"\"]\n", "verify.docs_checks"),
+                ("[project]\nid = \"demo\"\n[verify]\ndesconhecida = true\n", "verify.desconhecida"),
                 ("[project]\nid = \"demo\"\n[locks]\nmerge = \"\"\n", "locks.merge"),
                 ("[project]\nid = \"demo\"\n[locks]\nmerge = \"../x.lock\"\n", "locks.merge"),
                 ("[project]\nid = \"demo\"\n[locks]\nmerge = \"/tmp/x.lock\"\n", "locks.merge"),

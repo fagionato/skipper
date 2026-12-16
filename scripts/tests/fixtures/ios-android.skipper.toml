@@ -15,6 +15,9 @@ long_cmd_timeout_s = 600
 bootstrap_timeout_s = 900
 qa_build_timeout_s = 3600
 
+[verify.map]
+"App/**" = ["AppTests"]
+
 [hygiene]
 ignore_generated = ["*.xcodeproj", "*.xcodeproj/*"]
 

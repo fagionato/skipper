@@ -177,6 +177,9 @@ Obrigatório:
 2. Testes focados do que mudou:
    - `{{verify.focused}}`, incluindo os testes existentes dos subsistemas que tocou. Não rode a suíte
      completa: o orquestrador roda depois.{{/if}}
+{{#if verify.selected}}
+   - Alvos selecionados pelo `sk_tests.py select` para este diff: {{verify.selected}}.
+{{/if}}
 3. Commits pequenos em {{commit.lang}}, terminando com:
    {{commit.trailer}}
 4. `git push -u origin HEAD:refs/heads/{{run.branch}}` ao terminar (dry-run antes, conforme {{docs.agent_rules_name}}).
@@ -268,6 +271,9 @@ explicitamente que o bug não está resolvido.
 2. Testes focados do que mudou:
    - `{{verify.focused}}`, incluindo os testes existentes dos subsistemas que tocou. Não rode a suíte
      completa: o orquestrador roda depois.{{/if}}
+{{#if verify.selected}}
+   - Alvos selecionados pelo `sk_tests.py select` para este diff: {{verify.selected}}.
+{{/if}}
 3. Commits pequenos em {{commit.lang}}, terminando com:
    {{commit.trailer}}
 4. `git push -u origin HEAD:refs/heads/{{run.branch}}` ao terminar (dry-run antes, conforme {{docs.agent_rules_name}}).

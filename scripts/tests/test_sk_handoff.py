@@ -551,6 +551,42 @@ class HandoffRenderTests(unittest.TestCase):
             sentence, sk_handoff.render_handoff(config, "reviewer", harness="claude")
         )
 
+    def test_verify_selected_optional_placeholder_comes_from_var(self):
+        config = load_fixture(STANDARD_CONFIG)
+        without = sk_handoff.render_handoff(config, "implementer")
+        self.assertNotIn("Alvos selecionados", without)
+        with_var = sk_handoff.render_handoff(
+            config,
+            "implementer",
+            vars={"verify.selected": "AppTests/Foo AppTests/Bar"},
+        )
+        self.assertIn(
+            "Alvos selecionados pelo `sk_tests.py select` para este diff: "
+            "AppTests/Foo AppTests/Bar.",
+            with_var,
+        )
+        bug = sk_handoff.render_handoff(
+            config,
+            "implementer_bug",
+            vars={"verify.selected": "AppTests/Regression"},
+        )
+        self.assertIn("AppTests/Regression", bug)
+        blank = sk_handoff.render_handoff(
+            config, "implementer", vars={"verify.selected": "   "}
+        )
+        self.assertNotIn("Alvos selecionados", blank)
+        proc = run_cli([
+            "render",
+            "--config",
+            str(STANDARD_CONFIG),
+            "--role",
+            "implementer",
+            "--var",
+            "verify.selected=AppTests/Foo",
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("AppTests/Foo", proc.stdout)
+
     def test_commit_trailer_comes_from_template_without_literal_model(self):
         config = load_fixture(STANDARD_CONFIG)
         without_model = sk_handoff.render_handoff(config, "implementer")

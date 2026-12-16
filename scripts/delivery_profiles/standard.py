@@ -11,6 +11,7 @@ from pathlib import Path
 
 import sk_done
 import sk_state
+import sk_tests
 import sk_unit
 import sk_unit_core
 from .base import DeliveryProfile, capture_result, make_result, validate_brief_budget
@@ -229,6 +230,116 @@ class StandardProfile(DeliveryProfile):
             out["flakes"] = str(dest)
             done.append("flakes")
         return make_result(done=done, data={"evidence": out})
+
+    # ---- gate do candidato ----
+    def _candidate_gate_impl(self, ctx, args):
+        ctx.need_worktree()
+        if sk_unit.branch_of(ctx.wt) != ctx.branch:
+            raise sk_unit_core.Fail(
+                "branch",
+                f"branch da worktree {sk_unit.branch_of(ctx.wt)!r} difere da registrada {ctx.branch!r}",
+            )
+        dirty = sk_unit.dirty_files(ctx.wt)
+        if dirty:
+            raise sk_unit_core.Fail("dirty", "worktree suja", files=dirty)
+        head = sk_unit.rev(ctx.wt, "HEAD")
+        if not head:
+            raise sk_unit_core.Fail("head", "não foi possível ler HEAD da worktree")
+        queue_ref = str(
+            (ctx.config.get("queue") or {}).get("ref") or "origin/main"
+        ).strip() or "origin/main"
+        merge_base = sk_unit.git(ctx.wt, "merge-base", queue_ref, head)
+        if merge_base.returncode != 0:
+            raise sk_unit_core.Usage(
+                f"não foi possível calcular merge-base com queue.ref ({queue_ref}) "
+                f"em {ctx.wt}"
+            )
+        base = sk_unit.text(merge_base)
+        selection = sk_tests.select(ctx.wt, base, head, config=ctx.config)
+        ctx.out(selection=selection)
+        verify = ctx.config["verify"]
+        if selection["class"] == "docs":
+            kind = "docs"
+            key = "verify.docs_checks"
+            specs = list(selection.get("docs_checks") or [])
+            if not specs:
+                raise sk_unit_core.Usage(
+                    "verify.docs_checks vazio/ausente no .skipper.toml: "
+                    "diff de documentação exige os checks documentais"
+                )
+        elif selection["needs_full"]:
+            kind = "full"
+            key = "verify.full"
+            spec = str(verify.get("full") or "").strip()
+            if not spec:
+                raise sk_unit_core.Usage(
+                    "verify.full vazio/ausente no .skipper.toml: "
+                    "diff de código exige a suíte completa"
+                )
+            specs = [spec]
+        else:
+            kind = "focused"
+            key = "verify.focused"
+            spec = selection.get("focused_cmd")
+            if not spec:
+                raise sk_unit_core.Usage(
+                    "verify.focused vazio/ausente no .skipper.toml (ou verify.map "
+                    "sem alvo para o diff): diff de código exige o teste focado"
+                )
+            specs = [spec]
+        ok, proof, _reason = sk_tests.check_proven(ctx.run_dir, head, kind)
+        if ok:
+            record = {**(proof or {}), "head_sha": head, "reused": True}
+            ctx.done.append("prova_reutilizada")
+            ctx.out(test_gate=record)
+            return
+        argvs = [sk_unit.command_argv(spec, key) for spec in specs]
+        ctx.heartbeat()
+        chunks = []
+        exit_code = 0
+        for spec, argv in zip(specs, argvs):
+            proc = sk_unit.run(
+                argv, ctx.wt, timeout=verify["long_cmd_timeout_s"]
+            )
+            chunks.append(
+                f"$ {spec}\n{(proc.stdout or '') + (proc.stderr or '')}"
+            )
+            if proc.returncode:
+                exit_code = proc.returncode
+                break
+        evidence_dir = sk_tests.evidence_tests_dir(ctx.run_dir)
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        log_path = evidence_dir / f"{sk_tests.normalize_sha(head)}-{kind}.log"
+        log_path.write_text("".join(chunks), encoding="utf-8")
+        current_branch = sk_unit.branch_of(ctx.wt)
+        current_head = sk_unit.rev(ctx.wt, "HEAD")
+        dirty_after = sk_unit.dirty_files(ctx.wt)
+        if current_branch != ctx.branch or current_head != head or dirty_after:
+            raise sk_unit_core.Fail(
+                "candidate_stale",
+                f"candidato mudou durante {key}; rode test-gate de novo no novo SHA",
+                log=str(log_path),
+            )
+        stored = sk_tests.record_proof(
+            ctx.run_dir, head, kind, log_path, exit_code
+        )
+        record = {**stored, "head_sha": head, "reused": False}
+        ctx.log(
+            f"test-gate standard {head[:12]} ({kind}): "
+            f"{'verde' if stored['passed'] else 'vermelho'} ({log_path})"
+        )
+        ctx.out(test_gate=record)
+        if exit_code != 0:
+            raise sk_unit_core.Fail(
+                "test_gate_failed",
+                f"{key} falhou no SHA {head[:12]} ({kind})",
+                log=str(log_path),
+            )
+        ctx.done.append("test_gate")
+
+    def candidate_gate(self, ctx, args) -> dict:
+        result, _ = capture_result(ctx, self._candidate_gate_impl, ctx, args)
+        return result
 
     # ---- QA ----
     def _qa_prepare_impl(self, ctx, args):

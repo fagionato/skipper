@@ -166,7 +166,8 @@ class DeliveryProfile:
 
     def candidate_gate(self, ctx, args) -> dict:
         raise sk_unit_core.Fail(
-            "not_android", "test-gate é o portão do candidato Android; iOS conserva o gate atual"
+            "not_supported",
+            "o perfil de entrega atual não implementa gate de candidato",
         )
 
     def candidate_gate_required(self, unit) -> bool:
