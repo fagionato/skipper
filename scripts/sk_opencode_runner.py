@@ -541,6 +541,27 @@ def resource_lock_paths(config, home):
     ]
 
 
+def opencode_symlink_targets(home):
+    """Destino real das definições instaladas por symlink (agentes e skills globais do OpenCode).
+
+    O `install.sh` liga `~/.config/opencode/{agents,skills}/<nome>` ao clone do Skipper; sem o
+    destino na regra de leitura, o OpenCode confinado não carrega o agente ("Agent not found").
+    """
+    targets = []
+    for sub in ("agents", "skills"):
+        base = Path(home) / ".config/opencode" / sub
+        try:
+            entries = sorted(base.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_symlink():
+                target = Path(os.path.realpath(entry))
+                if target.exists() and target not in targets:
+                    targets.append(target)
+    return targets
+
+
 def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=None, read_only=False,
                     agent_dirs=None, config=None):
     """Perfil SBPL: nega leitura de conteúdo e escrita em $HOME, exceto o que o run precisa."""
@@ -579,6 +600,7 @@ def sandbox_profile(worktree, common_dir, rw=(), ro=(), home=None, state_root=No
     if not read_only:
         read_write += [worktree, common, *configured_rw]
     read_paths = [
+        *opencode_symlink_targets(home),
         home / ".gitconfig",
         home / ".config/git",
         *([home / ".nvm"] if (home / ".nvm").exists() else []),
