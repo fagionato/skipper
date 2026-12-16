@@ -69,8 +69,8 @@ def selected_roles(run, unit):
                 "orchestrator_role": orchestration,
                 "orchestrator": role_spec(orchestration, state),
                 "implementation": role_spec(implementation, state), "review": role_spec(review, state)}
-    if "arbiter" in roles:
-        arbiter = "arbiter_risk" if per_risk and high_risk else "arbiter"
+    if "arbiter" in roles or (high_risk and "arbiter_risk" in roles):
+        arbiter = "arbiter_risk" if high_risk and "arbiter_risk" in roles else "arbiter"
         selected.update(arbiter_role=arbiter, arbiter=role_spec(arbiter, state))
     return selected
 
@@ -86,9 +86,15 @@ def role_spec(role, state):
     orchestrator_harness = (state.get("orchestrator") or {}).get("harness")
     if profile_harness not in ("codex", "dsh") or orchestrator_harness != profile_harness:
         raise LookupError("estado e perfil do run devem ser do Codex/DSH")
-    spec = (profile.get("roles") or {}).get(role)
+    roles = profile.get("roles") or {}
+    requested = role
+    if role in ("orchestrator_risk", "arbiter_risk") and role not in roles:
+        fallback = role[: -len("_risk")]
+        if fallback in roles:
+            role = fallback
+    spec = roles.get(role)
     if not isinstance(spec, dict) or not all(spec.get(k) for k in ("model", "effort")):
-        raise LookupError(f"perfil confirmado sem modelo/esforço do papel {role}")
+        raise LookupError(f"perfil confirmado sem modelo/esforço do papel {requested}")
     return spec
 
 

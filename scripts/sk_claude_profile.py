@@ -117,9 +117,13 @@ def expected_for(role, run):
         return NATIVE_IMPLEMENTER if role == "implementer" else PROFILE[role]
     if profile.get("harness") != "claude":
         raise LookupError("perfil do run não é do Claude Code")
-    if role not in profile["roles"]:
+    roles = profile["roles"]
+    if role in ("orchestrator_risk", "arbiter_risk") and role not in roles and base in roles:
+        confirmed = roles[base]
+    elif role in roles:
+        confirmed = roles[role]
+    else:
         raise LookupError(f"perfil do run sem o papel {role}")
-    confirmed = profile["roles"][role]
     expected = {"model": confirmed["model"], "effort": confirmed["effort"]}
     profile_base = PROFILE.get(base)
     if profile_base and "agent_type" in profile_base:

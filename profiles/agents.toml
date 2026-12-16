@@ -5,8 +5,10 @@ table_version = 1
 
 # Ordem explícita de força usada por `sk_profiles.py check-orchestrator` (D2):
 # maior = mais forte. O orquestrador efetivo é "mais fraco que o árbitro do perfil"
-# (arbiter_writes_briefings = true) quando rank(efetivo) < rank(árbitro do nível).
-# Modelo fora desta ordem é tratado como mais fraco que qualquer árbitro ranqueado.
+# (arbiter_writes_briefings = true) quando rank(efetivo) < rank(árbitro do nível);
+# no mesmo rank de modelo, o esforço desempata (low < medium < high < xhigh < max).
+# Modelo fora desta ordem é tratado como mais fraco que qualquer árbitro ranqueado;
+# árbitro fora da ordem é tratado como teto (o efetivo é mais fraco).
 [rank]
 "claude-opus-5-5" = 100
 "gpt-6.2-sol" = 95
@@ -151,6 +153,8 @@ effort = "high"
 runner = "claude"
 
 # ---------------------------------------------------------------- DSH
+# Metadados de lançamento do DSH (provider/runtime/access/launch/sandbox) pertencem à
+# camada de harness (S6), não a esta tabela.
 [agents.dsh.normal.orchestrator]
 model = "opencode-go/deepseek-v4.1-flash"
 effort = "max"

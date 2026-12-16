@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import sk_claude_profile
 import sk_codex_profile
 import sk_config
 import sk_profiles
@@ -229,6 +230,52 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual(profile["roles"]["arbiter_risk"]["model"], "claude-opus-5-5")
         sk_state.validate_profile(profile)
 
+    def test_load_table_rejects_same_family_pair_outside_pinned_exception(self):
+        text = sk_profiles.TABLE_PATH.read_text(encoding="utf-8")
+        old = (
+            '[agents.codex.normal.arbiter]\n'
+            'model = "gpt-6.2-sol"\n'
+            'effort = "medium"'
+        )
+        new = (
+            '[agents.codex.normal.arbiter]\n'
+            'model = "opencode-go/deepseek-v4.1-flash"\n'
+            'effort = "medium"'
+        )
+        self.assertIn(old, text)
+        with tempfile.TemporaryDirectory() as tmp:
+            invented = Path(tmp) / "agents.toml"
+            invented.write_text(text.replace(old, new, 1), encoding="utf-8")
+            with self.assertRaises(sk_profiles.ProfileError) as caught:
+                sk_profiles.load_table(invented)
+            message = str(caught.exception)
+            self.assertIn("agents.codex.normal.arbiter", message)
+            self.assertIn("agents.codex.normal.implementer", message)
+            # Trocar o modelo do árbitro do Claude complexo também sai da tupla pinada.
+            old_claude = (
+                '[agents.claude.complexo.arbiter]\n'
+                'model = "claude-opus-5-5"\n'
+                'effort = "high"'
+            )
+            new_claude = (
+                '[agents.claude.complexo.arbiter]\n'
+                'model = "claude-sonnet-5-5"\n'
+                'effort = "high"'
+            )
+            self.assertIn(old_claude, text)
+            invented.write_text(text.replace(old_claude, new_claude, 1), encoding="utf-8")
+            with self.assertRaises(sk_profiles.ProfileError) as caught:
+                sk_profiles.load_table(invented)
+            self.assertIn("agents.claude.complexo.arbiter", str(caught.exception))
+
+    def test_implementer_unknown_family_cites_the_implementer_key(self):
+        config = {"agents": {"claude": {"normal": {"implementer": {
+            "model": "foo-1.0", "effort": "high", "runner": "",
+        }}}}}
+        with self.assertRaises(sk_profiles.ProfileError) as caught:
+            sk_profiles.resolve("claude", config)
+        self.assertIn("agents.claude.normal.implementer", str(caught.exception))
+
     def test_cli_resolve_fails_with_exit_2_citing_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "bad.toml"
@@ -296,6 +343,27 @@ class ConfigAgentsTests(unittest.TestCase):
             (repo / ".skipper.toml").write_text('[project]\nid = "demo"\n', encoding="utf-8")
             self.assertEqual(sk_config.load_config(repo)["agents"], {})
 
+    def test_validate_profile_checks_family_for_new_profiles_only(self):
+        new_profile = {
+            "harness": "claude",
+            "table_version": 1,
+            "roles": {
+                "orchestrator": {"model": "claude-opus-5-5", "effort": "medium"},
+                "implementer": {
+                    "model": "opencode-go/deepseek-v4.1-flash", "effort": "max",
+                    "runner": "opencode",
+                },
+                "reviewer": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
+                "arbiter": {"model": "claude-opus-5-5", "effort": "high"},
+            },
+        }
+        with self.assertRaises(ValueError) as caught:
+            sk_state.validate_profile(new_profile)
+        self.assertIn("agents.claude.normal.reviewer", str(caught.exception))
+        # Perfil antigo, sem table_version, não é revalidado (compatibilidade).
+        old_profile = {key: value for key, value in new_profile.items() if key != "table_version"}
+        sk_state.validate_profile(old_profile)
+
 
 class D1Tests(unittest.TestCase):
     def run_with(self, profile, queue):
@@ -341,6 +409,73 @@ class D1Tests(unittest.TestCase):
             ("implementer_risk", "reviewer_risk"),
         )
 
+    def test_legacy_arbiter_risk_without_orchestrator_risk_selects_arbiter_risk(self):
+        roles = sk_profiles.resolve("codex", {})["roles"]
+        roles.pop("orchestrator_risk")
+        profile = {"harness": "codex", "roles": roles}
+        run = self.run_with(profile, [
+            {"id": "US-1", "platform": "ios", "risk": "alto"},
+            {"id": "US-2", "platform": "ios", "risk": "normal"},
+        ])
+        high = sk_codex_profile.selected_roles(run, "US-1")
+        self.assertEqual(high["arbiter_role"], "arbiter_risk")
+        normal = sk_codex_profile.selected_roles(run, "US-2")
+        self.assertEqual(normal["arbiter_role"], "arbiter")
+
+    def test_expected_for_falls_back_to_base_role_in_old_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            run.mkdir()
+            old_claude = {
+                "harness": "claude",
+                "roles": {
+                    "orchestrator": {"model": "claude-opus-5-5", "effort": "medium"},
+                    "implementer": {
+                        "model": "opencode-go/deepseek-v4.1-flash", "effort": "max",
+                        "runner": "opencode",
+                    },
+                    "reviewer": {"model": "claude-sonnet-5-5", "effort": "high"},
+                    "arbiter": {"model": "claude-opus-5-5", "effort": "high"},
+                },
+            }
+            (run / "state.json").write_text(
+                json.dumps({"profile": old_claude, "orchestrator": {"harness": "claude"}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                sk_claude_profile.expected_for("orchestrator_risk", run),
+                {"model": "claude-opus-5-5", "effort": "medium"},
+            )
+            self.assertEqual(
+                sk_claude_profile.expected_for("arbiter_risk", run),
+                {"model": "claude-opus-5-5", "effort": "high", "agent_type": "ac-arbitro"},
+            )
+            old_codex = {
+                "harness": "codex",
+                "roles": {
+                    "orchestrator": {"model": "gpt-6-luna", "effort": "high"},
+                    "implementer": {
+                        "model": "opencode-go/deepseek-v4.1-flash", "effort": "max",
+                        "runner": "opencode",
+                    },
+                    "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "max",
+                                 "runner": "opencode"},
+                    "arbiter": {"model": "gpt-6.2-sol", "effort": "medium"},
+                },
+            }
+            (run / "state.json").write_text(
+                json.dumps({"profile": old_codex, "orchestrator": {"harness": "codex"}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                sk_codex_profile.expected_for("orchestrator_risk", run),
+                {"model": "gpt-6-luna", "effort": "high"},
+            )
+            self.assertEqual(
+                sk_codex_profile.expected_for("arbiter_risk", run),
+                {"model": "gpt-6.2-sol", "effort": "medium"},
+            )
+
 
 class D2Tests(unittest.TestCase):
     def call(self, args):
@@ -362,7 +497,8 @@ class D2Tests(unittest.TestCase):
         self.assertEqual(result["effective"],
                          {"model": "claude-opus-5-5", "effort": "medium"})
         self.assertIn("message", result)
-        self.assertFalse(result["arbiter_writes_briefings"])
+        # Mesmo modelo do árbitro (Opus), mas esforço menor (medium < high): mais fraco.
+        self.assertTrue(result["arbiter_writes_briefings"])
 
     def test_divergence_warns_exits_zero_and_flags_arbiter_briefings(self):
         code, out, _ = self.call([
@@ -408,6 +544,28 @@ class D2Tests(unittest.TestCase):
             "opencode", "claude-opus-5-5", "xhigh", queue_has_complexo=True,
         )
         self.assertTrue(complex_result["arbiter_writes_briefings"] is False)
+
+    def test_effort_tie_breaks_equal_model_rank(self):
+        high = sk_profiles.check_orchestrator(
+            "claude", "claude-opus-5-5", "high",
+        )
+        self.assertEqual(high["status"], "warn")
+        self.assertFalse(high["arbiter_writes_briefings"])
+        low = sk_profiles.check_orchestrator(
+            "claude", "claude-opus-5-5", "low",
+        )
+        self.assertEqual(low["status"], "warn")
+        self.assertTrue(low["arbiter_writes_briefings"])
+
+    def test_unranked_arbiter_is_a_ceiling(self):
+        config = {"agents": {"opencode": {"normal": {"arbiter": {
+            "model": "gpt-6.3-sol", "effort": "high", "runner": "codex",
+        }}}}}
+        result = sk_profiles.check_orchestrator(
+            "opencode", "opencode-go/deepseek-v4.1-flash", "high", config=config,
+        )
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["arbiter_writes_briefings"])
 
 
 class InitResolvedProfileTests(unittest.TestCase):

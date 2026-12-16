@@ -531,7 +531,9 @@ CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
 def validate_profile(profile: dict):
     """Runner OpenCode: implementador, revisores e árbitro no Claude Code; papéis externos do Codex.
     Runner Codex: qualquer papel do Claude Code menos o orquestrador, ou o árbitro no OpenCode.
-    Runner Claude: árbitro do OpenCode. DSH/Muse aceitam os runners externos dos papéis do perfil."""
+    Runner Claude: árbitro do OpenCode. DSH/Muse aceitam os runners externos dos papéis do perfil.
+    Perfis novos (com `table_version`) revalidam a regra de família; perfis antigos sem
+    `table_version` não são revalidados, para compatibilidade dos runs gravados."""
     roles = profile.get("roles")
     if not isinstance(roles, dict):
         raise ValueError("perfil sem roles")
@@ -568,6 +570,15 @@ def validate_profile(profile: dict):
                 raise ValueError(f"perfil Codex por risco sem: {', '.join(sorted(missing))}")
             if "arbiter_risk" in roles and "arbiter" not in roles:
                 raise ValueError("arbiter_risk exige arbiter no perfil Codex")
+    # Perfis novos (resolvidos da tabela) carregam `table_version` e revalidam a regra
+    # de família §6.2, com a mesma exceção pinada de sk_profiles. Perfis antigos sem
+    # `table_version` seguem sem revalidação para não quebrar runs já gravados.
+    if "table_version" in profile:
+        try:
+            import sk_profiles
+            sk_profiles.validate_profile_families(profile)
+        except sk_profiles.ProfileError as exc:
+            raise ValueError(str(exc)) from exc
     for role, spec in roles.items():
         harness = profile.get("harness")
         model = str((spec or {}).get("model"))

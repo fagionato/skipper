@@ -31,6 +31,12 @@ LEVELS = ("normal", "complexo")
 ROLES = ("orchestrator", "implementer", "reviewer", "arbiter", "implementer_fallback")
 OVERRIDE_FIELDS = ("model", "effort", "runner")
 RUNNERS = ("opencode", "codex", "claude", "muse")
+EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
+# Única exceção de família da tabela §6.2, pinada nos modelos exatos:
+# (harness, nível, papel, modelo do implementador, modelo do papel).
+FAMILY_EXCEPTIONS = (
+    ("claude", "complexo", "arbiter", "claude-opus-5-5", "claude-opus-5-5"),
+)
 TABLE_PATH = Path(__file__).resolve().parents[1] / "profiles" / "agents.toml"
 
 
@@ -100,6 +106,10 @@ def load_table(path=None) -> dict:
                     )
                 if "runner" in spec and spec["runner"] not in RUNNERS:
                     raise ProfileError(f"{key}.runner inválido: {spec['runner']!r}")
+            try:
+                _check_family_pairs(harness, level, roles)
+            except ProfileError as exc:
+                raise ProfileError(f"{exc} em {table_file}") from exc
     digest = hashlib.sha256(raw_bytes).hexdigest()
     return {
         "schema": 1,
@@ -217,39 +227,61 @@ def _merged_levels(harness: str, config, table: dict):
     return levels, overrides
 
 
-def _check_families(harness: str, level: str, merged: dict, base: dict) -> None:
-    implementer = merged.get("implementer")
+def _family_pair_allowed(harness, level, role, impl_model, other_model) -> bool:
+    return (harness, level, role, impl_model, other_model) in FAMILY_EXCEPTIONS
+
+
+def _check_family_pairs(harness: str, level: str, roles: dict) -> None:
+    """Falha fechado se revisor/árbitro repetirem a família do implementador.
+
+    A única exceção é a tupla pinada em `FAMILY_EXCEPTIONS`; qualquer outro par da
+    mesma família (inclusive vindo da própria tabela base) é erro citando as chaves.
+    """
+    implementer = roles.get("implementer")
     if not implementer:
         return
-    impl_family = model_family(implementer["model"])
     prefix = f"agents.{harness}.{level}"
+    try:
+        impl_family = model_family(implementer["model"])
+    except ProfileError as exc:
+        raise ProfileError(f"família inválida em {prefix}.implementer: {exc}") from exc
     for role in ("reviewer", "arbiter"):
-        spec = merged.get(role)
+        spec = roles.get(role)
         if not spec:
             continue
         try:
             family = model_family(spec["model"])
         except ProfileError as exc:
-            raise ProfileError(
-                f"override inválido em {prefix}.{role}: {exc}"
-            ) from exc
+            raise ProfileError(f"família inválida em {prefix}.{role}: {exc}") from exc
         if family != impl_family:
             continue
-        # A tabela §6.2 já traz um par da mesma família no Claude Code complexo
-        # (implementador e árbitro nativos Opus 5.5). O conflito da própria tabela
-        # é mantido como está; qualquer conflito criado/alterado por override falha.
-        base_role = (base.get(role) or {}).get("model")
-        base_impl = (base.get("implementer") or {}).get("model")
-        if (
-            base_role == spec["model"]
-            and base_impl == implementer["model"]
-            and model_family(base_role) == model_family(base_impl)
+        if _family_pair_allowed(
+            harness, level, role, implementer["model"], spec["model"]
         ):
             continue
         raise ProfileError(
             f"família {family} repetida entre {prefix}.{role} e "
             f"{prefix}.implementer (revisor e árbitro nunca são da família do implementador)"
         )
+
+
+def validate_profile_families(profile: dict) -> None:
+    """Revalida a regra de família de um perfil novo (com `table_version`)."""
+    harness = profile.get("harness")
+    roles = profile.get("roles") or {}
+    levels = {"normal": {}, "complexo": {}}
+    for role, spec in roles.items():
+        if not isinstance(spec, dict):
+            continue
+        if role.endswith("_risk"):
+            level, base_role = "complexo", role[: -len("_risk")]
+        else:
+            level, base_role = "normal", role
+        if base_role in ("implementer", "reviewer", "arbiter"):
+            levels[level][base_role] = spec
+    for level, grouped in levels.items():
+        if grouped:
+            _check_family_pairs(harness, level, grouped)
 
 
 def _profile_from_levels(harness: str, table: dict, levels: dict) -> dict:
@@ -283,7 +315,7 @@ def resolve(harness: str, config=None) -> dict:
     table = load_table()
     levels, overrides = _merged_levels(harness, config, table)
     for level, roles in levels.items():
-        _check_families(harness, level, roles, table["agents"][harness].get(level, {}))
+        _check_family_pairs(harness, level, roles)
     try:
         return _profile_from_levels(harness, table, levels)
     except ProfileError as exc:
@@ -323,6 +355,11 @@ def _rank_for(rank: dict, model: str):
     return None
 
 
+def _effort_rank(effort: str) -> int:
+    text = str(effort).strip().lower()
+    return EFFORT_ORDER.index(text) if text in EFFORT_ORDER else -1
+
+
 def check_orchestrator(
     harness: str,
     model: str,
@@ -356,13 +393,15 @@ def check_orchestrator(
     rank = table["rank"]
     effective_rank = _rank_for(rank, model)
     arbiter_rank = _rank_for(rank, arbiter_spec["model"])
-    # Modelo fora da ordem explícita é tratado como mais fraco (conservador).
-    if effective_rank is None:
+    # Árbitro fora da ordem é teto (o efetivo é mais fraco); modelo efetivo fora da
+    # ordem é tratado como mais fraco (conservador). No mesmo rank de modelo, o
+    # esforço desempata (low < medium < high < xhigh < max).
+    if arbiter_rank is None or effective_rank is None:
         arbiter_writes = True
-    elif arbiter_rank is None:
-        arbiter_writes = False
-    else:
+    elif effective_rank != arbiter_rank:
         arbiter_writes = effective_rank < arbiter_rank
+    else:
+        arbiter_writes = _effort_rank(effort) < _effort_rank(arbiter_spec["effort"])
     if status == "ok":
         message = (
             f"orquestrador efetivo corresponde ao recomendado para o nível {level_name}"
