@@ -184,9 +184,16 @@ def worktree_snapshot(worktree):
 # ---------------------------------------------------------------- verificação
 
 
+# Subárvores que descrevem agentes auxiliares do Muse (não a sessão lançada): o modelo/esforço
+# delas não é o da execução e não entra na conferência.
+EXPORT_SKIP_KEYS = frozenset({"reminder_roster"})
+
+
 def _collect_export_values(node, models, workspaces, efforts):
     if isinstance(node, dict):
         for key, value in node.items():
+            if key in EXPORT_SKIP_KEYS:
+                continue
             if (
                 key in ("model", "model_id", "modelId")
                 and isinstance(value, str)
@@ -317,7 +324,29 @@ def absorb(line, result):
     for key in ("session_id", "sessionID", "sessionId"):
         if event.get(key) and not result["session"]:
             result["session"] = str(event[key])
-    if event.get("type") == "result":
+    if event.get("payload_type") == "run.terminal.completed" and isinstance(
+        event.get("payload"), dict
+    ):
+        # Stream com envelope (Muse 1.5+): o fim do run vem em `run.terminal.completed`,
+        # com `terminal` (completed/failed/...) e o texto final em `payload.text`.
+        payload = event["payload"]
+        result["result_seen"] = True
+        text = payload.get("text")
+        if isinstance(text, str) and text.strip():
+            result["final_text"] = text[: oc.FINAL_TEXT_LIMIT]
+        terminal = payload.get("terminal")
+        if terminal != "completed":
+            result["is_error"] = True
+            result["errors"].append(
+                {
+                    "type": "result",
+                    "message": f"{terminal or 'erro'}: "
+                    f"{str(payload.get('reason') or text or '')[:300]}",
+                }
+            )
+        else:
+            result["is_error"] = False
+    elif event.get("type") == "result":
         result["result_seen"] = True
         result["is_error"] = bool(event.get("is_error"))
         text = event.get("result")

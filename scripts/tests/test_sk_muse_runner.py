@@ -554,6 +554,46 @@ class MuseRunner(unittest.TestCase):
         self.assertFalse(mismatch["match"])
         self.assertTrue(any("esforço" in reason for reason in mismatch["reasons"]))
 
+    def test_check_export_ignora_esforco_do_roster_de_agentes_auxiliares(self):
+        session = "01a2607f-f8f7-7af1-a74a-4f77099e101e"
+        data = {
+            "sessions": [{"session_id": session, "step_count": 2}],
+            "events": [
+                {"payload": {"model": MODEL, "workspace": str(self.repo)}},
+                {"envelope": {"payload": {"event": {"reminder_roster": {"agents": [
+                    {"model": "outro-modelo", "reasoning_effort": "high"},
+                ]}}}}},
+            ],
+        }
+        checked = runner.check_export(data, session, MODEL, "max", self.repo)
+        self.assertTrue(checked["match"], checked)
+        self.assertEqual(checked["observed"]["efforts"], [])
+
+    @staticmethod
+    def _blank_result():
+        return {"session": None, "final_text": "", "errors": [], "events_seen": 0,
+                "result_seen": False, "is_error": None}
+
+    def test_absorb_reconhece_fim_do_stream_com_envelope(self):
+        result = self._blank_result()
+        runner.absorb(json.dumps({"record_type": "status", "payload_type": "run.output.delta",
+                                  "payload": {"text": "parcial"}}), result)
+        runner.absorb(json.dumps({"record_type": "event", "payload_type": "run.terminal.completed",
+                                  "payload": {"terminal": "completed", "reason": None,
+                                              "text": "## Veredito\nAPROVAR"}}), result)
+        self.assertTrue(result["result_seen"])
+        self.assertFalse(result["is_error"])
+        self.assertEqual(result["final_text"], "## Veredito\nAPROVAR")
+        self.assertEqual(result["errors"], [])
+
+    def test_absorb_terminal_nao_concluido_vira_erro(self):
+        result = self._blank_result()
+        runner.absorb(json.dumps({"payload_type": "run.terminal.completed",
+                                  "payload": {"terminal": "failed", "reason": "max_steps"}}), result)
+        self.assertTrue(result["result_seen"])
+        self.assertTrue(result["is_error"])
+        self.assertIn("failed: max_steps", result["errors"][0]["message"])
+
     def test_status_groups_muse_records_only(self):
         directory = self.run_dir / "external-agents"
         directory.mkdir()
