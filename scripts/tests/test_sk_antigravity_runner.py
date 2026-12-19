@@ -1,0 +1,125 @@
+import json
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+import sk_antigravity_runner as ag
+import sk_profiles
+import sk_state
+
+FAKE_AGY = """#!/bin/sh
+cat > /dev/null
+if [ -n "$FAKE_AGY_WRITE" ]; then echo x > "$PWD/sujou.txt"; fi
+echo '{"conversation_id":"c-1","status":"SUCCESS","response":"OK\\nVEREDITO: APROVADO","num_turns":1,"usage":{"total_tokens":10}}'
+"""
+
+
+def profile(role, model="gemini-4-hydrogen", effort="xhigh", harness="claude"):
+    return {"harness": harness, "roles": {role: {"model": model, "effort": effort,
+                                                 "runner": "antigravity"}}}
+
+
+class ValidationTest(unittest.TestCase):
+    def test_family(self):
+        self.assertEqual(sk_profiles.model_family("gemini-4-hydrogen"), "gemini")
+        self.assertIn("antigravity", sk_profiles.RUNNERS)
+
+    def test_all_external_roles_any_harness(self):
+        for harness in ("claude", "codex", "opencode", "dsh", "muse"):
+            for role in ag.EXTERNAL_ROLES:
+                sk_state.validate_profile(profile(role, harness=harness),
+                                          require_codex_roles=False)
+
+    def test_rejects(self):
+        bad = [
+            profile("orchestrator"),
+            profile("reviewer", model="gemini-4-hydrogen-xhigh"),
+            profile("reviewer", effort="max"),
+            profile("reviewer", model="gpt-5"),
+        ]
+        for prof in bad:
+            with self.assertRaises(ValueError):
+                sk_state.validate_profile(prof, require_codex_roles=False)
+
+    def test_family_rule_with_gemini(self):
+        prof = {"harness": "claude", "table_version": 1, "roles": {
+            "implementer": {"model": "gemini-4-hydrogen", "effort": "high",
+                            "runner": "antigravity"},
+            "reviewer": {"model": "gemini-helium", "effort": "high", "runner": "antigravity"},
+        }}
+        with self.assertRaises(ValueError):
+            sk_state.validate_profile(prof)
+
+
+class RunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fake = self.tmp / "agy"
+        fake.write_text(FAKE_AGY)
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        os.environ["SKIPPER_AGY"] = str(fake)
+        self.wt = self.tmp / "wt"
+        self.wt.mkdir()
+        for cmd in (["init", "-q"], ["-c", "user.email=a@b", "-c", "user.name=a",
+                                     "commit", "-q", "--allow-empty", "-m", "i"]):
+            subprocess.run(["git", "-C", str(self.wt), *cmd], check=True)
+        self.prompt = self.tmp / "p.md"
+        self.prompt.write_text("revise")
+
+    def tearDown(self):
+        os.environ.pop("SKIPPER_AGY", None)
+        os.environ.pop("FAKE_AGY_WRITE", None)
+
+    def run_cli(self, *extra):
+        out = StringIO()
+        with redirect_stdout(out):
+            code = ag.main(["run", "--model", "gemini-4-hydrogen", "--effort", "xhigh",
+                            "--unit", "U-1", "--worktree", str(self.wt), "--prompt-file",
+                            str(self.prompt), "--out-dir", str(self.tmp / "ev"), *extra])
+        return code, json.loads(out.getvalue())
+
+    def test_reviewer_plan_mode_and_final_result(self):
+        delivery = self.tmp / "d.json"
+        delivery.write_text(json.dumps({"review_id": "r1", "candidate": {"x": 1}}))
+        code, out = self.run_cli("--role", "reviewer", "--delivery-file", str(delivery))
+        self.assertEqual(code, 0, out)
+        ev = json.loads(Path(out["evidence"]).read_text())
+        self.assertEqual(ev["mode"], "plan")
+        self.assertIn("--effort", ev["argv"])
+        self.assertTrue(ev["verification"]["match"])
+        result = json.loads(Path(out["final_result"]).read_text())
+        self.assertEqual(result["delivery"]["review_id"], "r1")
+        self.assertEqual(result["status"], "completed")
+
+    def test_reviewer_that_writes_fails(self):
+        os.environ["FAKE_AGY_WRITE"] = "1"
+        code, out = self.run_cli("--role", "reviewer")
+        self.assertEqual(code, 1)
+        self.assertTrue(out["worktree_changed"])
+
+    def test_implementer_auto_mode_may_write(self):
+        os.environ["FAKE_AGY_WRITE"] = "1"
+        code, out = self.run_cli("--role", "implementer", "--conversation", "c-0")
+        self.assertEqual(code, 0, out)
+        ev = json.loads(Path(out["evidence"]).read_text())
+        self.assertEqual(ev["mode"], "auto")
+        self.assertIn("c-0", ev["argv"])
+
+    def test_reviewer_rejects_conversation(self):
+        code, out = self.run_cli("--role", "arbiter", "--conversation", "c-0")
+        self.assertEqual(code, 2)
+
+    def test_rejects_suffixed_model(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            code = ag.main(["probe", "--model", "gemini-4-hydrogen-xhigh"])
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

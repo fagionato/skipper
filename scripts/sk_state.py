@@ -878,6 +878,10 @@ CLAUDE_CODEX_ROLES = ("implementer", "implementer_risk", "implementer_fallback",
                       "reviewer", "reviewer_risk", "arbiter")
 # Papéis que o OpenCode pode assumir num run do Claude Code (somente leitura, exceto o implementador).
 CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
+# Runner Antigravity (Gemini via `agy`): modelo base e esforços aceitos pelo CLI.
+ANTIGRAVITY_MODEL = re.compile(r"gemini-[a-z0-9][a-z0-9.-]*")
+ANTIGRAVITY_SUFFIX = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
+ANTIGRAVITY_EFFORTS = ("low", "medium", "high", "xhigh")
 
 
 def validate_profile(
@@ -962,6 +966,7 @@ def validate_profile(
             (spec["runner"] in ("codex", "claude") and harness == "opencode")
             or (spec["runner"] in ("codex", "opencode") and harness == "claude")
             or (spec["runner"] == "codex" and harness in ("dsh", "muse"))
+            or spec["runner"] == "antigravity"
         ):
             raise ValueError(
                 "arbiter: nativo (Claude Code, Codex), runner: codex (Claude Code, OpenCode), "
@@ -978,6 +983,22 @@ def validate_profile(
             if spec.get("effort") not in CLAUDE_EFFORTS:
                 raise ValueError(
                     f"runner: claude exige esforço em {', '.join(CLAUDE_EFFORTS)}"
+                )
+            continue
+        if spec["runner"] == "antigravity":
+            # Runner Antigravity (Gemini via `agy`): qualquer papel externo (implementador,
+            # revisor, árbitro, fallback) em qualquer harness; nunca o orquestrador. O modelo é
+            # o base sem sufixo de esforço (o esforço vai em --effort; `agy` recusa os dois).
+            if (
+                role in ("orchestrator", "orchestrator_risk")
+                or not ANTIGRAVITY_MODEL.fullmatch(model)
+                or ANTIGRAVITY_SUFFIX.search(model)
+                or spec.get("effort") not in ANTIGRAVITY_EFFORTS
+            ):
+                raise ValueError(
+                    "runner: antigravity só em papéis externos (nunca o orquestrador), com "
+                    "modelo Gemini base sem sufixo de esforço (ex.: gemini-4-hydrogen) e effort "
+                    f"em {', '.join(ANTIGRAVITY_EFFORTS)}"
                 )
             continue
         if spec["runner"] == "muse":
