@@ -512,6 +512,19 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   autor.
 - **D4 (aceita)** — Notificações disparadas pela transição de estado, com ledger, para todos os repos,
   no lugar dos ganchos manuais do Achei.
+- **D5 (decidida, 2026-12-19)** — Toda invocação **manual** confirma com o autor, antes de agir: run
+  novo **e** `continuar`. A confirmação mostra fila restante, modelo/esforço por papel, orquestrador
+  efetivo detectado agora, decisões e restrições gravadas e o próximo passo; só segue com o OK.
+  Retomada **automática** (cron, heartbeat, watchdog) não pergunta e só usa o que já foi confirmado;
+  qualquer mudança vira `waiting_user`. **Supera** a regra herdada da `ac-executar-fase`
+  ("retomadas não perguntam de novo", pedido de 2026-10-07).
+- **D6 (decidida, 2026-12-19)** — O orquestrador é **sempre** a sessão que invocou a skill, com o
+  modelo/esforço dela (como na `ac-executar-fase`). É detectado em toda invocação manual e regravado
+  no estado; a tabela só *recomenda*. Nunca é texto fixo em restrições, prompts ou relatório.
+- **D7 (decidida, 2026-12-19)** — Aprovação de rodada além do orçamento só vale como resposta a uma
+  pergunta específica sobre aquela rodada. Retomar ("continue", "pode seguir") não é aprovação.
+- **D8 (decidida, 2026-12-19)** — O setup de cada repositório é feito pelo autor com
+  `/skipper doctor` (§14.4). Os agentes não migram nem configuram outros repositórios.
 
 ## 14. Estado atual e backlog
 
@@ -561,3 +574,58 @@ Cada item: problema observado em run real → entrega esperada → verificação
 8. **README/install.** Documentar runners novos (`antigravity`, `dsh`) e o probe de cada um.
 9. **S10.** Remover `ac-`/`ef-`/`cc-`, o fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por
    repo, só com ordem do autor.
+
+### 14.3 Plano de execução F1–F8 (registrado em 2026-12-19; não iniciado)
+
+Substitui a ordem do §14.2 para os itens que cobre. A migração dos outros repositórios **não**
+faz parte (D8).
+
+**Regra de paridade (obrigatória em toda fase).** O Skipper porta uma skill que já funcionava
+(`ac-executar-fase`, em `.agents/skills/ac-executar-fase/` do Achei). Antes de codar qualquer fase:
+(1) leia o comportamento equivalente na skill base (SKILL.md + referência + script) e cite
+`arquivo:linha` no briefing; (2) escreva no PR a tabela "base faz X → Skipper faz X" de cada
+comportamento tocado; (3) toda divergência da base só entra como decisão do autor no §13 (ex.: D5);
+(4) teste que trava o comportamento herdado. Erros já cometidos por não seguir esta regra, para não
+repetir: run sem perfil gravado; `continuar` sem confirmação; "continue" tratado como aprovação de
+rodada extra; orquestrador congelado no `init`; linha do §0 de projeto apagada em vez de mantida;
+métricas de rodadas e de implementador erradas; prompts/resultados de revisão montados à mão.
+
+| Fase | Entrega | Verificação |
+|---|---|---|
+| **F1** | D5, D6 e D7: confirmação no `continuar` manual (fila restante, perfil, orquestrador detectado, decisões, restrições, próximo passo) com `waiting_user` até o OK; retomada automática sem pergunta e sem mudar nada confirmado; detecção e regravação do orquestrador em toda invocação manual (tabela = "recomendado"); restrições sem orquestrador; aprovação de rodada extra só por pergunta dedicada (`--author-approved` exige o id da pergunta) | testes de reconciliação, de `review-begin`/`review-final` com aprovação e de perfil; um `continuar` real |
+| **F6** | Métricas: rodadas de revisão/correção contadas; consumo do implementador DSH (formato `session-…`) e do revisor nativo | testes de `sk_metrics` com runs reais anonimizados |
+| **F2** | `sk_dsh_runner.py` (`run`/`probe`; evento `final`, `sessionId`, correção com `--session-id`, evidência, consumo, trailer) + `runner-dsh.md`; perfil aceita `runner: dsh` | testes com `dsh` falso + uma unidade real |
+| **F3** | Revisor nativo sem trabalho manual: `sk_handoff render` para rodada N estreita (aceitos/rejeitados, delta `SHA..HEAD`) e revisão final (candidato/PR/base); helper que grava o relatório do subagente; `review-final --native-result` monta o JSON a partir do texto e do git real | golden tests; uma revisão real |
+| **F4** | Limite/cota viram espera: assinaturas do limite de 5 h do Claude e de `RESOURCE_EXHAUSTED` do `agy` → `waiting` com horário de reset e retomada automática. Guarda preventiva de cota do Gemini fora (decisão do autor) | testes com saídas reais |
+| **F5** | Override de modelo por papel só no run, validado pelo runner, gravado no perfil (sem run "sem perfil") | testes de `init`/`validate_profile` |
+| **F7** | `/skipper doctor` interativo (§14.4) | testes por cenário (repo novo, adaptador válido, inválido, parcial) |
+| **F8** | README, `install.sh`, `AGENTS.md` e §14 atualizados | doctor verde no próprio Achei |
+
+Cada fase: branch + worktree, suíte completa, PR com a tabela de paridade, merge só com OK do autor.
+
+### 14.4 Especificação do `/skipper doctor`
+
+Invocado pelo autor em qualquer repositório (`/skipper doctor`, `$skipper doctor`, `@skipper doctor`).
+Diagnostica primeiro, propõe o detectável e **só pergunta o que não dá para deduzir**, uma pergunta
+por vez, cada uma com recomendação.
+
+1. **Ambiente (sem perguntas):** `git`, `gh` (login), CLIs dos runners (`opencode`, `codex`, `dsh`,
+   `agy`, `muse`, `claude`) com `probe` dos instalados; skill e agentes globais instalados e na versão
+   do repo; hook `Stop`/retomada do harness; Telegram (se configurado); espaço em disco;
+   `origin/HEAD` e branch principal.
+2. **Detecção:** stack (iOS, Android, web, mista); fonte da fila (`STORIES.md`, `BUG_REPORTS.md`,
+   diretório de backlog, plano) e parser; comandos de verificação; documentos canônicos (spec,
+   guardrails, guia de dev, regra de divergência); CI; fluxo de git documentado no repo.
+3. **Perguntas (só o que faltar):** (1) fila — arquivo/formato e estratégia `on_done`;
+   (2) plataformas e se há entrega `android_candidate`; (3) comandos de teste por nível (rápido,
+   completo, gate); (4) documentos que o agente deve ler e regra de divergência; (5) entrega — merge
+   automático, QA do autor ou merge só com OK; (6) perfil por papel — tabela global ou override,
+   fallback do implementador; (7) rótulos que marcam unidade complexa/risco; (8) trailer de commit
+   (com `{model}`); (9) notificações (Telegram sim/não, chat); (10) caminhos de worktrees e de estado
+   (padrão sugerido).
+4. **Saída:** mostra o `.skipper.toml` proposto (diff se já existir); com OK, grava em branch +
+   worktree do próprio repo, valida (`sk_config.py`, fila resolvida, dry-run do pré-voo) e abre PR —
+   merge só com OK do autor; lista o que falta no ambiente com comandos de caminho absoluto.
+5. **Reexecução:** repo já configurado → só revalida e pergunta o que mudou ou está inválido; nunca o
+   questionário inteiro.
+
