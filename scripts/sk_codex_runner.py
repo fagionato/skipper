@@ -655,7 +655,7 @@ def parser():
             p.add_argument("--review-round", type=int, help="revisor")
             p.add_argument("--session", help="Implementador: continua esta sessão (correção)")
             p.add_argument("--final-review", action="store_true")
-            p.add_argument("--correction-round", type=int, choices=(2, 3))
+            p.add_argument("--correction-round", type=int, choices=range(2, 10), metavar="{2..9}")
             p.add_argument("--author-approved",
                            help="Texto literal da aprovação do autor; rodada extra (ou rodada 3 do final-review Android)")
             p.add_argument("--call", help="Rótulo da chamada do árbitro: [a-z0-9-]{1,32}")

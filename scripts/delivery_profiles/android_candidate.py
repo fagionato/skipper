@@ -1047,13 +1047,14 @@ def merge_android(ctx, confirm_only=False):
         raise
     if info.get("merged"):
         compared, receipt = sk_unit.android_merge_receipt(ctx)
-        sk_unit.delivery_update(
-            ctx,
-            lambda state: sk_delivery.reconcile_receipt(
-                state, compared, receipt, sk_state.now_local()
-            ),
-            outer=True,
-        )
+        approval = getattr(ctx, "external_merge_approval", None)
+
+        def reconcile(state):
+            if approval:
+                sk_delivery.record_external_merge(state, approval, sk_state.now_local())
+            sk_delivery.reconcile_receipt(state, compared, receipt, sk_state.now_local())
+
+        sk_unit.delivery_update(ctx, reconcile, outer=True)
         ctx.done.append("pr_ja_mesclado")
         if sk_unit.integration_pending(ctx.unit):
             raise sk_unit_core.Fail(

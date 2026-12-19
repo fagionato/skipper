@@ -119,6 +119,52 @@ class PairedRoundAndTestGateTests(unittest.TestCase):
         self.final(state, "APROVAR", correction_round=3, author="autorizo a terceira")
         self.assertEqual(state["correction_round"], 3)
 
+    def exhaust_three_rounds(self):
+        state = delivery.initial()
+        self.candidate(state, "sha1")
+        first = self.final(state, "MUDANÇAS NECESSÁRIAS")
+        delivery.triage_review(state, first, self.accepted(), None, "now")
+        self.candidate(state, "sha2")
+        second = self.final(state, "MUDANÇAS NECESSÁRIAS", correction_round=2)
+        delivery.triage_review(state, second, self.accepted(), None, "now")
+        self.candidate(state, "sha3")
+        third = self.final(state, "MUDANÇAS NECESSÁRIAS", correction_round=3, author="autorizo")
+        delivery.triage_review(state, third, self.accepted(), None, "now")
+        self.candidate(state, "sha4")
+        return state
+
+    def test_quarta_rodada_so_com_extensao_por_diagnostico_e_autorizacao(self):
+        state = self.exhaust_three_rounds()
+        with self.assertRaises(delivery.DeliveryError) as limit:
+            delivery.begin_review(state, "now", 4, "sim")
+        self.assertEqual(limit.exception.check, "review_limit")
+        self.assertTrue(delivery.grant_extension(state, "fp-1", "now"))
+        self.assertFalse(delivery.grant_extension(state, "fp-1", "now"))  # fingerprint repetido
+        with self.assertRaises(delivery.DeliveryError):
+            delivery.begin_review(state, "now", 4, None)  # extra sem autorização literal
+        self.final(state, "APROVAR", correction_round=4, author="sim")
+        self.assertEqual(state["correction_round"], 4)
+
+    def test_extensao_nao_abre_sem_orcamento_esgotado(self):
+        state = delivery.initial()
+        self.candidate(state, "sha1")
+        first = self.final(state, "MUDANÇAS NECESSÁRIAS")
+        delivery.triage_review(state, first, self.accepted(), None, "now")
+        self.assertFalse(delivery.grant_extension(state, "fp", "now"))
+
+    def test_merge_externo_exige_autorizacao_literal_e_registra_intencao(self):
+        state = delivery.initial()
+        delivery.synchronize(state, {"head_sha": "sha1", "branch": "feat/x", "pr": 1, "base_sha": "b1"}, "now")
+        with self.assertRaises(delivery.DeliveryError) as refused:
+            delivery.record_external_merge(state, " ", "now")
+        self.assertEqual(refused.exception.check, "merge_untracked")
+        delivery.record_external_merge(state, "Pode", "now")
+        self.assertEqual(state["merge"]["evidence"], {"external": True, "author_approved": "Pode"})
+        identity = state["candidate"]["identity"]
+        receipt = {"merge_commit": "m1", "base_sha": "b1", "merged_at": "now"}
+        delivery.reconcile_receipt(state, identity, receipt, "now")
+        self.assertEqual(state["merge"]["status"], "confirmed")
+
     def test_rodada_1_pareada_sem_aceitos_nao_muda_nada_e_exige_final_aprovar(self):
         state = delivery.initial()
         self.candidate(state, "sha1")

@@ -1537,7 +1537,8 @@ def cmd_arm(args) -> int:
         parsers_dst = runtime / "queue_parsers"
         parsers_dst.mkdir(exist_ok=True)
         for item in parsers_src.glob("*.py"):
-            shutil.copy2(item, parsers_dst / item.name)
+            if item.resolve() != (parsers_dst / item.name).resolve():
+                shutil.copy2(item, parsers_dst / item.name)
     profiles_src = here / "delivery_profiles"
     if profiles_src.is_dir():
         profiles_dst = runtime / "delivery_profiles"
@@ -1896,6 +1897,13 @@ def cmd_resume(args) -> int:
             diagnosis = result["diagnosis"]
             fingerprint = result["fingerprint"]
             review_cycle = result["cycle"]
+            for candidate in state.get("queue") or []:
+                if candidate.get("id") == base_unit and candidate.get("delivery"):
+                    # Revisão final Android: o diagnóstico abre +1 rodada de correção.
+                    sk_delivery.grant_extension(
+                        candidate["delivery"], fingerprint, now_local()
+                    )
+                    break
         now = now_local()
         entry = {
             "at": now,
