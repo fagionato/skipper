@@ -35,6 +35,8 @@ python3 "$SKIPPER_DIR/scripts/sk_antigravity_runner.py" run --run "$RUN_DIR" --r
   com `--conversation <conversation_id>` devolvido pela execução anterior.
 - **Revisor/árbitro:** `--mode plan`, sessão nova por chamada (`--conversation` é recusado); a
   execução **falha** se HEAD, branch ou arquivos sujos da worktree mudarem.
+- Sempre com `--dangerously-skip-permissions`: em headless o `agy` nega shell sem pedir
+  (resposta vazia + `denied_actions`). Ação negada é falha da execução.
 - `--add-dir` recebe automaticamente o `git-common-dir` (commits em worktree).
 - **Revisão final Android:** passe `--delivery-file <json>` com `{review_id, candidate}` da
   tentativa aberta por `review-final --start`; o runner grava `*-final-result.json` no formato

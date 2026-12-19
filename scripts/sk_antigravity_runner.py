@@ -93,6 +93,10 @@ def build_argv(agy, prompt, model, effort, mode, timeout_s, add_dirs, conversati
     argv = [
         agy, f"-p={prompt}", "--model", model, "--effort", effort, "--mode", mode,
         "--output-format", "json", "--print-timeout", f"{int(timeout_s)}s",
+        # Headless não pode pedir permissão: sem isto o shell (git, gradle) é negado e a resposta
+        # volta vazia. Somente leitura continua garantido pelo `--mode plan` (não edita) e pela
+        # checagem de worktree antes/depois.
+        "--dangerously-skip-permissions",
     ]
     for directory in add_dirs:
         argv += ["--add-dir", str(directory)]
@@ -155,6 +159,8 @@ def cmd_run(args):
     problems = []
     if not ok:
         problems.append(err or f"status {(data or {}).get('status')!r} ou resposta vazia")
+    if (data or {}).get("denied_actions"):
+        problems.append(f"ações negadas pelo agy: {data['denied_actions']}")
     if read_only and changed:
         problems.append("papel somente leitura alterou a worktree")
     evidence = {
@@ -172,6 +178,7 @@ def cmd_run(args):
         "agy_status": (data or {}).get("status"),
         "usage": (data or {}).get("usage"),
         "num_turns": (data or {}).get("num_turns"),
+        "denied_actions": (data or {}).get("denied_actions"),
         "git_before": before,
         "git": after,
         "status": "completed" if not problems else "failed",

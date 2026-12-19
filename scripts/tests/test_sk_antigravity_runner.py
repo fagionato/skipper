@@ -98,6 +98,7 @@ class RunnerTest(unittest.TestCase):
         ev = json.loads(Path(out["evidence"]).read_text())
         self.assertEqual(ev["mode"], "plan")
         self.assertIn("--effort", ev["argv"])
+        self.assertIn("--dangerously-skip-permissions", ev["argv"])
         self.assertTrue(ev["verification"]["match"])
         result = json.loads(Path(out["final_result"]).read_text())
         self.assertEqual(result["delivery"]["review_id"], "r1")
