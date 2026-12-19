@@ -247,6 +247,18 @@ essa opção, nada muda: uma leva por bug, sem `execution_plan`.
 - `queue[i].risk: "alto"` e `queue[i].opus`/`foundation` no Android selecionam os papéis
   `_risk`; risco normal usa os papéis normais. Registre a decisão e o agente inicial no
   `RUN_LOG.md` e atualize `current_us` (o `open` faz por você).
+- **Unidades em paralelo (quando faz sentido):** duas ou mais unidades prontas podem andar
+  juntas — cada uma na própria worktree (`sk_unit.py open` por unidade), implementadores
+  lançados lado a lado — quando **todas** valem: (1) nenhuma está em `depends_on` de outra;
+  (2) os arquivos previstos no briefing (campo 2) não se sobrepõem; (3) nenhuma é
+  `foundation`/`[Opus]` nem mexe em contrato compartilhado (fixtures de paridade, schema,
+  SPEC); (4) a guarda de cota permite (`harness-*.md`). Registre a decisão e o motivo no
+  `RUN_LOG.md`. Merge segue a ordem da fila e cada unidade posterior faz `sync-main` antes
+  da revisão final; conflito no `sync-main` → volta à implementação dela, nunca resolve à
+  força. O `test-gate` serializa sozinho o comando de candidato por repositório (trava
+  `skipper-test-gate.lock` no git-common-dir) e solta a trava de entrega do run enquanto
+  roda, então revisões e outras unidades registram em paralelo; não rode o comando de
+  candidato à mão fora dele. Na dúvida sobre sobreposição, rode em sequência.
 
 ## 2. Worktree e brief
 

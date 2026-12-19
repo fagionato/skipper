@@ -234,6 +234,12 @@ class Ctx:
     def wt(self):
         return self.unit.get("worktree")
 
+    def reload(self):
+        """Relê o state.json (após soltar a trava de entrega) e reposiciona a unidade."""
+        self.state = sk_state.load_state(self.run_dir)
+        self.idx = next(i for i, unit in enumerate(self.state["queue"]) if unit["id"] == self.unit_id)
+        _refresh_context(self)
+
     def mutate(self, fn):
         """Aplica fn(state, unit) sob file_lock e grava; notifica fora da trava."""
         with sk_state.file_lock(self.run_dir):

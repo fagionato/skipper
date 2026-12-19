@@ -125,3 +125,20 @@ def main(argv=None):
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+@contextmanager
+def test_lock(checkout):
+    """Serializa os comandos de candidato (ex.: `make test-all` no simulador único) por repositório.
+
+    Vale entre worktrees, unidades e runs do mesmo git-common-dir.
+    """
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=checkout, text=True, capture_output=True, check=True).stdout.strip()
+    with (Path(common).resolve() / "skipper-test-gate.lock").open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
