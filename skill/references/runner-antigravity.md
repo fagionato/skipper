@@ -1,0 +1,54 @@
+# Runner Antigravity (Gemini via `agy`)
+
+Papel com `runner: antigravity` no perfil roda no **Antigravity CLI** (`agy`), com modelos
+Gemini. Vale em **qualquer harness** e em **qualquer papel externo**: implementador
+(`implementer`, `implementer_risk`, `implementer_fallback`), revisor (`reviewer`,
+`reviewer_risk`) e árbitro (`arbiter`, `arbiter_risk`). Nunca o orquestrador. Nenhum default
+da tabela usa Gemini: só vale com spec explícita (override do adaptador ou perfil confirmado).
+
+## Perfil
+
+```toml
+[agents.claude.complexo.reviewer]
+model = "gemini-4-hydrogen"   # modelo BASE (sem -low/-xhigh)
+effort = "xhigh"              # low | medium | high | xhigh (o CLI não aceita max)
+runner = "antigravity"
+```
+
+- Família `gemini` (prefixo `gemini-`): a regra de família vale — revisor/árbitro Gemini não
+  revisam implementador Gemini.
+- O nome com sufixo de esforço (`gemini-4-hydrogen-xhigh`) é recusado: o `agy` rejeita sufixo
+  + `--effort`. Modelos disponíveis: `agy models`.
+
+## Comandos
+
+```bash
+# antes do init: confere CLI, login e modelo/esforço
+python3 "$SKIPPER_DIR/scripts/sk_antigravity_runner.py" probe --model gemini-4-hydrogen --effort xhigh
+
+# papel do perfil do run (ou --model/--effort explícitos no lugar de --run)
+python3 "$SKIPPER_DIR/scripts/sk_antigravity_runner.py" run --run "$RUN_DIR" --role reviewer \
+  --unit <ID> --worktree <WT> --prompt-file <prompt.md> --out-dir "$RUN_DIR/evidence"
+```
+
+- **Implementador/corretor:** `--mode auto` (edita e roda shell). A correção continua a sessão
+  com `--conversation <conversation_id>` devolvido pela execução anterior.
+- **Revisor/árbitro:** `--mode plan`, sessão nova por chamada (`--conversation` é recusado); a
+  execução **falha** se HEAD, branch ou arquivos sujos da worktree mudarem.
+- Sempre com `--dangerously-skip-permissions`: em headless o `agy` nega shell sem pedir
+  (resposta vazia + `denied_actions`). Ação negada é falha da execução.
+- `--add-dir` recebe automaticamente o `git-common-dir` (commits em worktree).
+- **Revisão final Android:** passe `--delivery-file <json>` com `{review_id, candidate}` da
+  tentativa aberta por `review-final --start`; o runner grava `*-final-result.json` no formato
+  aceito por `review-final --finish --result`.
+- Saída: `0` ok, `1` falha (status do `agy`, resposta vazia ou worktree alterada por papel
+  somente leitura), `2` uso/capacidade. Evidência em `antigravity-<unidade>-<papel>-<ts>.json`
+  (`conversation_id`, `usage`, git antes/depois) e texto final em `.md`.
+- Trailer de commit do implementador: `Co-Authored-By: Gemini <modelo> <noreply@google.com>`.
+
+## Limites conhecidos
+
+- O JSON do `agy` não informa o modelo efetivo: a verificação registra o modelo **pedido** +
+  `status: SUCCESS` (`verification.method = requested-model+agy-status`).
+- **Sem guarda de cota nem pausa** antes de estourar a cota (decisão do autor, 2026-12-19,
+  enquanto avalia o modelo). Erro de cota aparece como falha da execução: trate pelo runbook §3.

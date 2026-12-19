@@ -30,7 +30,7 @@ HARNESSES = ("claude", "codex", "opencode", "dsh", "muse")
 LEVELS = ("normal", "complexo")
 ROLES = ("orchestrator", "implementer", "reviewer", "arbiter", "implementer_fallback")
 OVERRIDE_FIELDS = ("model", "effort", "runner")
-RUNNERS = ("opencode", "codex", "claude", "muse")
+RUNNERS = ("opencode", "codex", "claude", "muse", "antigravity")
 EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
 # Única exceção de família da tabela §6.2, pinada nos modelos exatos:
 # (harness, nível, papel, modelo do implementador, modelo do papel).
@@ -190,7 +190,7 @@ def normalize_overrides(raw_agents, table=None) -> dict:
 
 
 def model_family(model: str) -> str:
-    """Família = provedor/linha (deepseek, glm, gpt/sol/luna, claude, muse)."""
+    """Família = provedor/linha (deepseek, glm, gpt/sol/luna, claude, muse, gemini)."""
     if not isinstance(model, str) or not model.strip():
         raise ProfileError(f"modelo inválido para família: {model!r}")
     name = model.strip().rsplit("/", 1)[-1].lower()
@@ -204,6 +204,8 @@ def model_family(model: str) -> str:
         return "claude"
     if name.startswith("muse-"):
         return "muse"
+    if name.startswith("gemini-"):
+        return "gemini"
     raise ProfileError(f"família desconhecida do modelo {model!r}")
 
 
