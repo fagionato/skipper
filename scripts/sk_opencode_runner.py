@@ -1654,7 +1654,7 @@ def parser():
         if name == "run":
             p.add_argument("--review-round", type=int)
             p.add_argument("--final-review", action="store_true")
-            p.add_argument("--correction-round", type=int, choices=(2, 3))
+            p.add_argument("--correction-round", type=int, choices=range(2, 10), metavar="{2..9}")
             p.add_argument(
                 "--author-approved",
                 help="Texto literal da aprovação do autor; vale só para a rodada extra (ou rodada 3 do final-review Android)",

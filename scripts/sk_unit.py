@@ -1100,6 +1100,7 @@ def cmd_merge(ctx: Ctx, args):
 
 def cmd_reconcile(ctx: Ctx, args):
     ctx.need_open()
+    ctx.external_merge_approval = getattr(args, "author_approved", None)
     with sk_merge_lock.repository_lock(ctx.canonical):
         result = ctx.profile.reconcile(ctx)
     _apply_hook_result(ctx, result)
@@ -1181,7 +1182,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason")
     p.add_argument("--paired-round1", action="store_true",
                    help="--triage dos achados da rodada 1 no mesmo SHA de uma revisão final APROVAR (runbook §4, bloco Android)")
-    p.add_argument("--correction-round", type=int, choices=(2, 3))
+    p.add_argument("--correction-round", type=int, choices=range(2, 10), metavar="{2..9}")
     p.add_argument("--author-approved")
     p = add("design-review", "pede/aprova a revisão de desenho D-029 (Android [fundação])")
     choice = p.add_mutually_exclusive_group(required=True)
@@ -1190,7 +1191,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--question", help="pergunta ao autor no pedido")
     p.add_argument("--request-id", help="ID exato do pedido apresentado ao autor")
     add("merge", "merge do PR + higiene (§7.6)")
-    add("reconcile", "reavalia CI/merge pendente registrado pelo perfil de entrega")
+    p = add("reconcile", "reavalia CI/merge pendente registrado pelo perfil de entrega")
+    p.add_argument("--author-approved", help="autorização literal do autor para registrar merge feito fora do motor (Android)")
     p = add("integration-supersede", "reconcilia PR corretivo já mesclado sem perder evidências")
     p.add_argument("--integration-id", required=True)
     p.add_argument("--pr", type=int, required=True)

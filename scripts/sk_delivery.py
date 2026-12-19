@@ -94,13 +94,45 @@ def active_review(state):
 def round_approval(review_round, approval):
     """Uma única política para runners e revisão nativa; triagem tem autorização própria."""
     text = (approval or "").strip()
-    if review_round != 3:
+    if review_round is None or review_round < 3:
         if text:
-            raise DeliveryError("review_scope", "--author-approved só vale para a rodada de correção 3")
+            raise DeliveryError("review_scope", "--author-approved só vale a partir da rodada de correção 3")
         return None
     if not text:
-        raise DeliveryError("review_limit", "a rodada 3 exige --author-approved com a aprovação literal do autor")
+        raise DeliveryError("review_limit", f"a rodada {review_round} exige --author-approved com a aprovação literal do autor")
     return text
+
+
+def correction_limit(state):
+    """3 rodadas de correção (a 3ª com autorização) + extensões abertas por diagnóstico."""
+    return 3 + len(state.get("correction_extensions") or [])
+
+
+def grant_extension(state, fingerprint, now):
+    """Abre +1 rodada de correção da revisão final depois de um resume review_limit com diagnóstico."""
+    pending = state.get("needs_correction")
+    if not pending or state.get("correction_round", 1) < correction_limit(state):
+        return False
+    extensions = state.setdefault("correction_extensions", [])
+    if any(item.get("fingerprint") == fingerprint for item in extensions):
+        return False
+    extensions.append({"fingerprint": fingerprint, "review_id": pending, "granted_at": now})
+    touch(state)
+    return True
+
+
+def record_external_merge(state, approval, now):
+    """Merge feito fora do motor com autorização literal do autor: registra intenção auditável."""
+    text = (approval or "").strip()
+    if not text:
+        raise DeliveryError("merge_untracked", "merge externo exige --author-approved com a autorização literal do autor")
+    if state.get("merge") and state["merge"]["candidate"] == state.get("candidate"):
+        return
+    require_candidate(state)
+    state["merge"] = {"id": identifier(), "candidate": copy.deepcopy(state["candidate"]),
+                      "evidence": {"external": True, "author_approved": text},
+                      "requested_at": now, "status": "pending"}
+    touch(state)
 
 
 def import_budget(state, legacy_round):
@@ -128,8 +160,8 @@ def begin_review(state, now, correction_round=None, author_approval=None):
         if previous_review["head_sha"] == state["candidate"]["identity"]["head_sha"]:
             raise DeliveryError("changes_required", "corrija e publique outro SHA antes da revisão final")
         expected = state.get("correction_round", 1) + 1
-        if expected > 3 or correction_round != expected:
-            raise DeliveryError("review_limit", f"correção exige rodada {expected}; limite 2, terceira só com autorização")
+        if expected > correction_limit(state) or correction_round != expected:
+            raise DeliveryError("review_limit", f"correção exige rodada {expected}; limite 2, terceira só com autorização, além disso só após resume com diagnóstico")
         state["correction_round"] = expected
         state["needs_correction"] = None
     elif correction_round is not None or author_approval:

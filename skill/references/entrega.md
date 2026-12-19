@@ -331,8 +331,11 @@ imutável com digest SHA-256.
 - **Orçamento de correção Android:** rodadas 1/2/3 de correção seguem `queue.on_done`/
   perfis: a revisão final não consome correção quando é só fechamento/sincronização; um
   achado aceito na triagem inicia a correção cabível (a próxima revisão exige
-  `--correction-round 2`, depois `3` só com `--author-approved`; não há 4ª; limite/recusa
-  vira `review_limit`). O contador que vale é `delivery.correction_round`; `rounds.review`
+  `--correction-round 2`, depois `3` só com `--author-approved`; limite/recusa vira
+  `review_limit`). Além da 3ª, só por ordem do autor: `sk_state.py fail --step review_limit`
+  → `resume --answer-file <autorização> --diagnosis-file <json>`; o diagnóstico novo abre
+  **+1** rodada (`delivery.correction_extensions`), usada com `--correction-round 4`
+  (`5`…) **e** `--author-approved "<literal>"`. O contador que vale é `delivery.correction_round`; `rounds.review`
   é apresentação/legado importado uma vez. A rodada 1 regular em unidade Android usa
   `sk_state.py review-begin/bind/complete` com chave `<ID>` (orçamento em `state.reviews`,
   sem ler nem incrementar `queue.*.rounds.review`). A revisão final e a rodada 1 no mesmo
@@ -387,7 +390,9 @@ nunca substitui QA. O gate é requisito separado do QA e do `test-gate`.
 - `sk_unit.py merge`/`reconcile` em Android: trava compartilhada do repositório
   (`sk_merge_lock`), lê PR/identidade pelo origin e recibo do merge; se o PR já está
   `MERGED`, reconcilia o recibo (exige intenção registrada compatível; sem intenção →
-  `merge_untracked`; base/head divergentes → erro; base concorrente →
+  `merge_untracked`, salvo merge feito fora do motor por ordem do autor:
+  `reconcile --author-approved "<literal>"` registra a intenção externa auditável
+  `{external, author_approved}` e segue a reconciliação normal do recibo; base/head divergentes → erro; base concorrente →
   `merged_pending_validation`). Antes do merge: `observe_delivery` (candidato atual,
   branch/HEAD/árvore/publicação), `checked_final_review` (revisão final `APROVAR`
   verificada com resultado/prova intactos), `delivery.qa_required` exige QA aprovada
