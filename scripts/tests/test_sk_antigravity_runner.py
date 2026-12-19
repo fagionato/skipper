@@ -1,3 +1,10 @@
+"""Runner Antigravity (Gemini via agy) com um `agy` falso: nenhum modelo, rede ou custo."""
+
+try:
+    from . import _failsafe  # noqa: F401
+except ImportError:
+    import _failsafe  # noqa: F401
+
 import json
 import os
 import stat
