@@ -158,7 +158,10 @@ def cmd_run(args):
     changed = before != after
     problems = []
     if not ok:
-        problems.append(err or f"status {(data or {}).get('status')!r} ou resposta vazia")
+        problems.append(
+            err or (data or {}).get("error")
+            or f"status {(data or {}).get('status')!r} ou resposta vazia"
+        )
     if (data or {}).get("denied_actions"):
         problems.append(f"ações negadas pelo agy: {data['denied_actions']}")
     if read_only and changed:
@@ -176,6 +179,7 @@ def cmd_run(args):
         "elapsed_seconds": round(elapsed, 1),
         "conversation_id": (data or {}).get("conversation_id"),
         "agy_status": (data or {}).get("status"),
+        "agy_error": (data or {}).get("error"),
         "usage": (data or {}).get("usage"),
         "num_turns": (data or {}).get("num_turns"),
         "denied_actions": (data or {}).get("denied_actions"),
