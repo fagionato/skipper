@@ -345,12 +345,37 @@ def file_lock(run_dir: Path):
 def delivery_lock(run_dir: Path):
     """Serializa comandos de entrega e set/push; o lock de estado permanece curto."""
     run_dir.mkdir(parents=True, exist_ok=True)
+    key = str(run_dir.resolve())
     with (run_dir / ".delivery.lock").open("a+") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        _DELIVERY_HANDLES.setdefault(key, []).append(handle)
         try:
             yield
         finally:
+            _DELIVERY_HANDLES[key].pop()
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+_DELIVERY_HANDLES: dict = {}
+
+
+@contextmanager
+def delivery_released(run_dir: Path):
+    """Solta temporariamente a trava de entrega deste processo (comando longo, ex.: test-gate).
+
+    Outras unidades/revisões do run gravam enquanto o comando roda; quem chama relê o estado
+    ao voltar e confere que o candidato não mudou. Sem trava ativa, é no-op.
+    """
+    stack = _DELIVERY_HANDLES.get(str(run_dir.resolve())) or []
+    if not stack:
+        yield
+        return
+    handle = stack[-1]
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    try:
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
 
 
 def load_state(run_dir: Path) -> dict:

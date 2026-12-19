@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import sk_config
 import sk_delivery
 import sk_opencode_runner
+import sk_merge_lock
 import sk_state
 import sk_unit
 import sk_unit_core
@@ -783,16 +784,20 @@ def _cmd_test_gate(ctx, args):
     path.parent.mkdir(parents=True, exist_ok=True)
     ctx.heartbeat()
     chunks, exit_code = [], 0
-    for spec in specs:
-        result = sk_unit.run(
-            sk_unit.command_argv(spec, "delivery.android.candidate"),
-            wt,
-            timeout=android["candidate_timeout_s"],
-        )
-        chunks.append((result.stdout or "") + (result.stderr or ""))
-        if result.returncode:
-            exit_code = result.returncode
-            break
+    # O comando é longo (≈15 min): solta a trava de entrega do run para revisões/outras unidades
+    # gravarem em paralelo e serializa só o recurso compartilhado (simulador) por repositório.
+    with sk_state.delivery_released(ctx.run_dir), sk_merge_lock.test_lock(wt):
+        for spec in specs:
+            result = sk_unit.run(
+                sk_unit.command_argv(spec, "delivery.android.candidate"),
+                wt,
+                timeout=android["candidate_timeout_s"],
+            )
+            chunks.append((result.stdout or "") + (result.stderr or ""))
+            if result.returncode:
+                exit_code = result.returncode
+                break
+    ctx.reload()
     path.write_text("".join(chunks), encoding="utf-8")
     candidate_text = " + ".join(specs)
     sk_unit.observe_delivery(ctx)
