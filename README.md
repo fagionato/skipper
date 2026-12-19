@@ -6,7 +6,8 @@ por subagentes, verifica critérios de aceite e entrega por PR, com estado persi
 automática.
 
 Cada repositório que usa o Skipper declara um adaptador `.skipper.toml`. O desenho está em
-[`docs/DESIGN.md`](docs/DESIGN.md). O `[commit].trailer_template` deve conter `{model}` e não embutir
+[`docs/DESIGN.md`](docs/DESIGN.md) (estado e backlog na §14); agentes que mantêm o Skipper começam por
+[`AGENTS.md`](AGENTS.md). O `[commit].trailer_template` deve conter `{model}` e não embutir
 um modelo concreto no template; o modelo real do papel vem do perfil do run.
 
 ## Instalação

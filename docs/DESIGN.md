@@ -512,3 +512,52 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   autor.
 - **D4 (aceita)** — Notificações disparadas pela transição de estado, com ledger, para todos os repos,
   no lugar dos ganchos manuais do Achei.
+
+## 14. Estado atual e backlog
+
+Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absolutas.
+
+### 14.1 Estado das fases (2026-12-19)
+
+| Fase | Estado |
+|---|---|
+| S0–S8 | entregues (motor, fila, handoffs, perfis, entrega, harnesses, Muse, doctor/install) |
+| S9 | parcial: runs reais no ConciliaCartão (unidade de spike) e no Achei Android (USs e bugs da Fase 19, com paralelismo). Faltam runs de validação no TemplateApp, DiarioApp e Achei iOS |
+| S10 | não iniciada — só com ordem do autor |
+
+Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
+PR #28). Recursos entregues após o desenho: rodadas extras de revisão final por diagnóstico e
+`reconcile --author-approved` (PR #26); test-gate solta a trava de entrega e usa trava de simulador
+por repositório (PR #27).
+
+### 14.2 Backlog priorizado
+
+Cada item: problema observado em run real → entrega esperada → verificação.
+
+1. **Runner DSH sob o harness Claude.** Hoje o orquestrador lança `dsh --profile headless` à mão,
+   extrai o evento `final` e o `sessionId` com script improvisado e monta a correção com
+   `--session-id`. → `scripts/sk_dsh_runner.py` (`run`/`probe`, evidência, relatório, sessão para
+   correção, trailer) + `runner-dsh.md`; perfil passa a aceitar `runner: dsh`. → testes com `dsh`
+   falso + um run real.
+2. **Resultado da revisão final por subagente nativo.** O orquestrador fabrica o JSON de
+   `review-final --finish` copiando um resultado antigo e trocando `delivery`/`git`/`final_text`.
+   → comando do motor (ex.: `sk_unit.py review-final --native-result --text-file F`) que monta o JSON
+   a partir do texto do revisor e do estado real da worktree. → teste + uso no runbook.
+3. **Captura do relatório do subagente nativo.** O relatório do revisor chega como mensagem ao
+   orquestrador, não como arquivo; `review-complete` exige arquivo. → instrução no template do
+   revisor para gravar `report-reviewer-<N>.md` (ou helper que salve o texto). → golden test.
+4. **Prompts de rodada N e de revisão final.** Montados por script improvisado. → `sk_handoff render`
+   cobre `reviewer_round` estreito (aceitos/rejeitados da rodada anterior, delta `SHA..HEAD`) e
+   `final_review` (candidato, PR, base). → golden tests.
+5. **Parada por limite/cota em vez de falha.** Limite de 5 h do Claude e cota do Antigravity
+   (`RESOURCE_EXHAUSTED`, reset em dias) derrubaram revisões no meio. → detectar a assinatura de
+   cota no runner/subagente, gravar `waiting` com horário de reset e retomar sozinho. Guarda de
+   cota do Gemini antes de estourar fica para depois (decisão do autor, 2026-12-19).
+6. **Run com modelo fora da tabela.** `init` recusa perfil com família desconhecida; o run da
+   US-450 foi criado sem perfil e os modelos reais ficaram só nas restrições. → `init` aceitar
+   override pontual de papel (só no run) validado pelo runner. → teste.
+7. **Validação S9 restante e adaptadores.** Rodar `sk_doctor.py` e um run curto no TemplateApp,
+   DiarioApp e no Achei iOS; corrigir o que aparecer.
+8. **README/install.** Documentar runners novos (`antigravity`, `dsh`) e o probe de cada um.
+9. **S10.** Remover `ac-`/`ef-`/`cc-`, o fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por
+   repo, só com ordem do autor.
