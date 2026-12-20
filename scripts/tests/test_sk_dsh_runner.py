@@ -44,6 +44,10 @@ if [ "$FAKE_DSH_SESSION_FIRST" = "1" ]; then
   printf '{"type":"session","sessionId":"%s","cwd":"%s"}\n' "$sid" "$PWD"
 fi
 if [ -n "$FAKE_DSH_SLEEP" ]; then sleep "$FAKE_DSH_SLEEP"; fi
+if [ "$FAKE_DSH_LIMIT" = "1" ]; then
+  printf '{"type":"final","sessionId":"%s","reason":{"kind":"failed","message":"rate limit reached; resets 4:40pm (America/Sao_Paulo)"},"text":""}\n' "$sid"
+  exit 1
+fi
 if [ "$FAKE_DSH_NO_FINAL" = "1" ]; then
   if [ "$FAKE_DSH_SESSION_FIRST" != "1" ]; then
     printf '{"type":"session","sessionId":"%s","cwd":"%s"}\n' "$sid" "$PWD"
@@ -399,6 +403,20 @@ class FailureTests(RunnerTestBase):
         self.assertEqual(ev["final_text"], "Relatório final: ok final")
         self.assertEqual(Path(out["report"]).read_text(encoding="utf-8"),
                          "Relatório final: ok final")
+
+    def test_limit_error_exits_4_with_limit_evidence(self):
+        from datetime import datetime
+
+        os.environ["FAKE_DSH_LIMIT"] = "1"
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high")
+        self.assertEqual(code, 4, out)
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["limit"]["kind"], "rate_limit")
+        self.assertEqual(out["limit"]["provider"], "dsh")
+        self.assertIsNotNone(datetime.fromisoformat(out["limit"]["reset_at"]).tzinfo)
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertEqual(ev["status"], "failed")
+        self.assertEqual(ev["limit"], out["limit"])
 
 
 class DeliveryAndProfileTests(RunnerTestBase):

@@ -366,9 +366,15 @@ def absorb(line, result):
     elif event.get("type") == "error":
         error = event.get("error") or {}
         message = error.get("message") if isinstance(error, dict) else str(error)
-        result["errors"].append(
-            {"type": "error", "message": str(message or "")[:500]}
-        )
+        entry = {"type": "error", "message": str(message or "")[:500]}
+        if isinstance(error, dict):
+            for key in (
+                "code", "status", "resets_at", "resetsAt", "reset_at", "resetAt",
+                "retry_after", "retryAfter",
+            ):
+                if key in error:
+                    entry[key] = error[key]
+        result["errors"].append(entry)
     else:
         # Formas alternativas do `--json`: o texto final pode vir como `text`/`result` no topo
         # ou como conteúdo de `message`/`content`. Sem um tipo de conclusão conhecido, quem
@@ -579,6 +585,16 @@ def execute(
         ended_at=now(),
         duration_s=round(time.monotonic() - started),
     )
+    result["limit"] = (
+        oc.limit_of_errors(
+            result["errors"],
+            stderr_path,
+            RUNNER,
+            extra_texts=(result.get("final_text") or "",) if result.get("is_error") else (),
+        )
+        if result["status"] != "completed"
+        else None
+    )
     result["verification"] = verify_session(
         result["session"], model, effort, ctx.worktree, out_dir=out_dir
     )
@@ -750,6 +766,7 @@ def cmd_probe(args):
         "sandbox interno do Muse ativo (sem flags de desligamento no argv)",
     )
     out_dir = oc.out_dir_for(args)
+    limit = None
     if all(item["ok"] for item in checks):
         result = execute(
             ctx,
@@ -762,6 +779,7 @@ def cmd_probe(args):
             max_steps=args.max_steps,
             require_delivery=False,
         )
+        limit = result.get("limit")
         failed = result["errors"][0] if result["errors"] else None
         check(
             "modelo responde",
@@ -777,6 +795,7 @@ def cmd_probe(args):
     return {
         "ok": all(item["ok"] for item in checks),
         "quota": quota,
+        "limit": limit,
         "model": model,
         "effort": effort,
         "out_dir": str(out_dir),
@@ -868,6 +887,8 @@ def main(argv=None):
         return 20
     if args.command == "status" or result.get("dry_run"):
         return 0
+    if args.command != "verify" and result.get("limit"):
+        return 4
     ok = (
         result.get("ok")
         if args.command == "probe"

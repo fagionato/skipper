@@ -113,7 +113,7 @@ def execute(argv, cwd, timeout_s):
             timeout=timeout_s + 60,
         )
     except subprocess.TimeoutExpired:
-        return None, "timeout", time.monotonic() - started
+        return None, "timeout", "", time.monotonic() - started
     data = None
     text = proc.stdout.strip()
     for candidate in (text, *reversed(text.splitlines())):
@@ -122,10 +122,23 @@ def execute(argv, cwd, timeout_s):
             break
         except ValueError:
             continue
-    err = None if data else (proc.stderr.strip() or proc.stdout.strip())[:2000] or (
+    stderr = proc.stderr or ""
+    err = None if data else (stderr.strip() or proc.stdout.strip())[:2000] or (
         f"agy saiu {proc.returncode} sem JSON"
     )
-    return data, err, time.monotonic() - started
+    return data, err, stderr, time.monotonic() - started
+
+
+def limit_of(data, stderr):
+    """Classifica assinatura de limite/cota no JSON do `agy` ou no stderr (AGY_ERROR)."""
+    if not data and not (stderr or "").strip():
+        return None
+    try:
+        import sk_quota
+
+        return sk_quota.classify_limit([data, stderr], provider=RUNNER)
+    except Exception:
+        return None
 
 
 def cmd_run(args):
@@ -151,7 +164,7 @@ def cmd_run(args):
         return 0
     before = snapshot(worktree)
     started_at = now()
-    data, err, elapsed = execute(argv, worktree, timeout_s)
+    data, err, stderr, elapsed = execute(argv, worktree, timeout_s)
     after = snapshot(worktree)
     final_text = (data or {}).get("response") or ""
     ok = bool(data) and data.get("status") == "SUCCESS" and bool(final_text.strip())
@@ -166,6 +179,7 @@ def cmd_run(args):
         problems.append(f"ações negadas pelo agy: {data['denied_actions']}")
     if read_only and changed:
         problems.append("papel somente leitura alterou a worktree")
+    limit = limit_of(data, stderr) if problems else None
     evidence = {
         "runner": RUNNER,
         "role": args.role,
@@ -187,6 +201,7 @@ def cmd_run(args):
         "git": after,
         "status": "completed" if not problems else "failed",
         "problems": problems,
+        "limit": limit,
         # O JSON do agy não informa o modelo efetivo: verificação = modelo pedido + SUCCESS.
         "verification": {
             "match": not problems,
@@ -210,12 +225,15 @@ def cmd_run(args):
     print(json.dumps({
         "status": evidence["status"],
         "problems": problems,
+        "limit": limit,
         "conversation_id": evidence["conversation_id"],
         "evidence": str(out_dir / f"{tag}.json"),
         "report": str(out_dir / f"{tag}.md"),
         "final_result": str(result_file) if result_file else None,
         "worktree_changed": changed,
     }, ensure_ascii=False, indent=2))
+    if limit:
+        return 4
     return 0 if not problems else 1
 
 
@@ -224,8 +242,9 @@ def cmd_probe(args):
     agy = agy_bin()
     with tempfile.TemporaryDirectory(prefix="sk-agy-probe-") as tmp:
         argv = build_argv(agy, PROBE_PROMPT, args.model, args.effort, "plan", 180, [])
-        data, err, elapsed = execute(argv, tmp, 180)
+        data, err, stderr, elapsed = execute(argv, tmp, 180)
     ok = bool(data) and data.get("status") == "SUCCESS" and "OK" in (data.get("response") or "")
+    limit = None if ok else limit_of(data, stderr)
     print(json.dumps({
         "status": "ok" if ok else "failed",
         "model": args.model,
@@ -234,7 +253,10 @@ def cmd_probe(args):
         "agy_status": (data or {}).get("status"),
         "response": (data or {}).get("response"),
         "error": None if ok else err,
+        "limit": limit,
     }, ensure_ascii=False, indent=2))
+    if limit:
+        return 4
     return 0 if ok else 1
 
 

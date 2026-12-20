@@ -74,6 +74,11 @@ if spec["scenario"] == "error":
                        "result": "falha simulada", "is_error": True,
                        "terminal_reason": "api_error"}}), flush=True)
     sys.exit(1)
+if spec["scenario"] == "limit":
+    print(json.dumps({{"type": "result", "session_id": sid,
+                       "result": "rate limit reached; resets 4:40pm (America/Sao_Paulo)",
+                       "is_error": True, "terminal_reason": "api_error"}}), flush=True)
+    sys.exit(1)
 print(json.dumps({{"type": "result", "session_id": sid, "is_error": False,
                    "terminal_reason": "completed",
                    "result": spec.get("text", "OK")}}), flush=True)
@@ -299,6 +304,20 @@ class MuseRunner(unittest.TestCase):
         evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
         self.assertEqual(evidence["runner"], "muse")
         self.assertEqual(evidence["model"], MODEL)
+
+    def test_limit_error_exits_4_with_limit_evidence(self):
+        from datetime import datetime
+
+        self.spec(scenario="limit")
+        code, result = self.run_implementer()
+        self.assertEqual(code, 4, result)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["limit"]["kind"], "rate_limit")
+        self.assertEqual(result["limit"]["provider"], "muse")
+        self.assertIsNotNone(datetime.fromisoformat(result["limit"]["reset_at"]).tzinfo)
+        evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "failed")
+        self.assertEqual(evidence["limit"], result["limit"])
 
     def prompt_text(self, result):
         path = Path(result["result_file"])

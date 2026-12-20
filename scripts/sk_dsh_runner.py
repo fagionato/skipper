@@ -269,6 +269,44 @@ def final_text_of(final):
     return ""
 
 
+def error_entries(events, final):
+    """Eventos que podem carregar a assinatura de limite/cota (exclui o final concluído)."""
+    entries = []
+    failed_final = False
+    if isinstance(final, dict):
+        reason = final.get("reason")
+        kind = reason.get("kind") if isinstance(reason, dict) else None
+        failed_final = kind != "completed" or bool(final.get("error"))
+    for entry in events:
+        text_kind = str(entry.get("type") or "").lower()
+        phase = str(entry.get("phase") or "").lower()
+        level = str(entry.get("level") or "").lower()
+        if (
+            text_kind in ("error", "failed", "failure")
+            or "error" in entry
+            or phase == "error"
+            or level in ("error", "fatal")
+        ):
+            entries.append(entry)
+    if isinstance(final, dict) and failed_final and final not in entries:
+        entries.append(final)
+    return entries
+
+
+def limit_of(analysis, stderr, stdout):
+    """Classifica o stream/stderr do DSH com o classificador comum (fail-safe)."""
+    if not analysis.get("events") and not (stderr or "").strip():
+        payload = stdout or ""
+    else:
+        payload = [stderr or "", analysis.get("error_entries") or []]
+    try:
+        import sk_quota
+
+        return sk_quota.classify_limit(payload, provider=RUNNER)
+    except Exception:
+        return None
+
+
 def analyze_events(stdout, require_session=True):
     events = parse_events(stdout)
     session_id = session_from_events(events)
@@ -292,6 +330,7 @@ def analyze_events(stdout, require_session=True):
         "sessionId": session_id,
         "final_text": final_text,
         "problems": problems,
+        "error_entries": error_entries(events, final),
         "usage": sk_metrics.sum_samples(samples) if samples else None,
         "usage_samples": len(samples),
     }
@@ -388,6 +427,7 @@ def cmd_run(args):
     ok = not problems
     session_id = analysis["sessionId"]
     final_text = analysis["final_text"]
+    limit = limit_of(analysis, stderr, stdout) if problems else None
     evidence = {
         "runner": RUNNER,
         "role": args.role,
@@ -403,6 +443,7 @@ def cmd_run(args):
         "sessionId": session_id,
         "status": "completed" if ok else "failed",
         "problems": problems,
+        "limit": limit,
         "git_before": before,
         "git": after,
         "usage": analysis["usage"],
@@ -435,6 +476,7 @@ def cmd_run(args):
     print(json.dumps({
         "status": evidence["status"],
         "problems": problems,
+        "limit": limit,
         "sessionId": session_id,
         "evidence": str(evidence_path),
         "events": str(events_path),
@@ -442,6 +484,8 @@ def cmd_run(args):
         "final_result": str(result_file) if result_file else None,
         "worktree_changed": changed,
     }, ensure_ascii=False, indent=2))
+    if limit:
+        return 4
     return 0 if ok else 1
 
 
@@ -476,6 +520,7 @@ def cmd_probe(args):
     if not problems and "OK" not in analysis["final_text"].upper():
         problems.append("resposta mínima do DSH não trouxe OK")
     ok = not problems
+    limit = limit_of(analysis, stderr, stdout) if problems else None
     print(json.dumps({
         "status": "ok" if ok else "failed",
         "model": model,
@@ -485,8 +530,11 @@ def cmd_probe(args):
         "sessionId": analysis["sessionId"],
         "final_text": analysis["final_text"],
         "problems": problems,
+        "limit": limit,
         "error": None if ok else "; ".join(problems),
     }, ensure_ascii=False, indent=2))
+    if limit:
+        return 4
     return 0 if ok else 1
 
 

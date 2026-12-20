@@ -1056,6 +1056,31 @@ def alive(pid):
 # ---------------------------------------------------------------- execução
 
 
+def read_stderr_tail(path, limit=200_000):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(limit)
+    except OSError:
+        return ""
+
+
+def limit_of_errors(errors, stderr_path, provider, extra_texts=()):
+    """Classifica erros/eventos + stderr de um runner com o classificador comum (fail-safe)."""
+    texts = [errors or []]
+    for text in extra_texts or ():
+        if isinstance(text, str) and text.strip():
+            texts.append(text)
+    stderr = read_stderr_tail(stderr_path)
+    if stderr.strip():
+        texts.append(stderr)
+    try:
+        import sk_quota
+
+        return sk_quota.classify_limit(texts, provider=provider)
+    except Exception:
+        return None
+
+
 def check_delivery(final_text, dirty):
     """O implementador só entregou se commitou tudo e abriu o relatório na primeira linha."""
     text = nfc(final_text or "").lstrip()
@@ -1247,6 +1272,11 @@ def execute(
         ended_at=now(),
         duration_s=round(time.monotonic() - started),
     )
+    result["limit"] = (
+        limit_of_errors(result["errors"], stderr_path, "opencode")
+        if result["status"] != "completed"
+        else None
+    )
     result["verification"] = (
         verify_session(ctx, result["session"], model, variant)
         if result["session"]
@@ -1288,13 +1318,19 @@ def absorb(line, result, parts, order):
         result["session"] = event["sessionID"]
     if event.get("type") == "error":
         error = event.get("error") or {}
-        result["errors"].append(
-            {
-                "type": error.get("type"),
-                "message": str(error.get("message"))[:500],
-                "status": error.get("status"),
-            }
-        )
+        if not isinstance(error, dict):
+            error = {"message": str(error)}
+        entry = {
+            "type": error.get("type"),
+            "message": str(error.get("message"))[:500],
+            "status": error.get("status"),
+        }
+        for key in (
+            "resets_at", "resetsAt", "reset_at", "resetAt", "retry_after", "retryAfter"
+        ):
+            if key in error:
+                entry[key] = error[key]
+        result["errors"].append(entry)
     if event.get("type") == "text":
         part = event.get("part") or {}
         key = (part.get("messageID"), part.get("id"))
@@ -1551,6 +1587,7 @@ def cmd_probe(args):
             "; ".join(failures) or "config global incluída",
         )
         out_dir = out_dir_for(args)
+        limit = None
         if all(item["ok"] for item in checks):
             result = execute(
                 ctx,
@@ -1562,6 +1599,7 @@ def cmd_probe(args):
                 "probe",
                 require_delivery=False,
             )
+            limit = result.get("limit")
             failed = result["errors"][0] if result["errors"] else None
             check(
                 "modelo responde",
@@ -1584,6 +1622,7 @@ def cmd_probe(args):
     return {
         "ok": all(item["ok"] for item in checks),
         "quota": quota,
+        "limit": limit,
         "model": model_arg(model, variant),
         "out_dir": str(out_dir),
         "checks": checks,
@@ -1687,6 +1726,8 @@ def main(argv=None):
         return 20
     if args.command == "status" or result.get("dry_run"):
         return 0
+    if args.command != "verify" and result.get("limit"):
+        return 4
     ok = (
         result.get("ok")
         if args.command == "probe"

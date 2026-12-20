@@ -301,6 +301,35 @@ def absorb(line, result):
                 "type": "result",
                 "message": f"{result['terminal_reason'] or 'erro'}: {result['final_text'][:300]}",
             })
+    elif kind == "error":
+        error = event.get("error")
+        message = error.get("message") if isinstance(error, dict) else (
+            event.get("message") or error
+        )
+        result["errors"].append({"type": "error", "message": str(message or "")[:500]})
+
+
+def read_stderr(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(200_000)
+    except OSError:
+        return ""
+
+
+def limit_of(result, stderr_path):
+    texts = [result.get("errors") or []]
+    if result.get("is_error") or result.get("terminal_reason") not in (None, "completed"):
+        texts.append(result.get("final_text") or "")
+    stderr = read_stderr(stderr_path)
+    if stderr.strip():
+        texts.append(stderr)
+    try:
+        import sk_quota
+
+        return sk_quota.classify_limit(texts, provider=RUNNER)
+    except Exception:
+        return None
 
 
 def execute(ctx, model, effort, prompt, out_dir, label, run=None, unit=None,
@@ -414,6 +443,7 @@ def execute(ctx, model, effort, prompt, out_dir, label, run=None, unit=None,
         status = "failed"
     result.update(status=status, exit_code=code, ended_at=now(),
                   duration_s=round(time.monotonic() - started))
+    result["limit"] = limit_of(result, stderr_path) if status != "completed" else None
     result["verification"] = (
         verify_session(result["session"], model, effort, ctx.worktree)
         if result["session"] else {"match": False, "reasons": ["nenhum evento com sessão"]}
@@ -512,8 +542,10 @@ def cmd_probe(args):
     code, out, _ = ctx.capture(["--version"])
     check("claude", code == 0, out.strip())
     out_dir = oc.out_dir_for(args)
+    limit = None
     if all(item["ok"] for item in checks):
         result = execute(ctx, model, effort, oc.PROBE_PROMPT, out_dir, "probe")
+        limit = result.get("limit")
         failed = result["errors"][0] if result["errors"] else None
         check("modelo responde", result["status"] == "completed" and bool(result["final_text"].strip()),
               f"{failed['type']}: {failed['message']}" if failed else result["final_text"][:40])
@@ -523,7 +555,8 @@ def cmd_probe(args):
         check("sessão confere", result["verification"]["match"],
               "; ".join(result["verification"]["reasons"]))
     return {"ok": all(item["ok"] for item in checks), "quota": quota,
-            "model": model, "effort": effort, "out_dir": str(out_dir), "checks": checks}
+            "limit": limit, "model": model, "effort": effort,
+            "out_dir": str(out_dir), "checks": checks}
 
 
 def parser():
@@ -571,6 +604,8 @@ def main(argv=None):
         return 20
     if result.get("dry_run"):
         return 0
+    if args.command != "verify" and result.get("limit"):
+        return 4
     ok = (result.get("ok") if args.command == "probe"
           else result.get("match") if args.command == "verify"
           else result["status"] == "completed" and result["verification"]["match"])

@@ -22,6 +22,11 @@ import sk_state
 FAKE_AGY = """#!/bin/sh
 cat > /dev/null
 if [ -n "$FAKE_AGY_WRITE" ]; then echo x > "$PWD/sujou.txt"; fi
+if [ -n "$FAKE_AGY_QUOTA" ]; then
+  echo '{"conversation_id":"c-1","status":"ERROR","response":"","error":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 163h43m41s.","finished_reason":"error"}'
+  echo 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): quota","status":"RESOURCE_EXHAUSTED","error_code":429,"retryable":true}' >&2
+  exit 1
+fi
 echo '{"conversation_id":"c-1","status":"SUCCESS","response":"OK\\nVEREDITO: APROVADO","num_turns":1,"usage":{"total_tokens":10}}'
 """
 
@@ -81,6 +86,7 @@ class RunnerTest(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("SKIPPER_AGY", None)
         os.environ.pop("FAKE_AGY_WRITE", None)
+        os.environ.pop("FAKE_AGY_QUOTA", None)
 
     def run_cli(self, *extra):
         out = StringIO()
@@ -121,6 +127,22 @@ class RunnerTest(unittest.TestCase):
     def test_reviewer_rejects_conversation(self):
         code, out = self.run_cli("--role", "arbiter", "--conversation", "c-0")
         self.assertEqual(code, 2)
+
+    def test_quota_error_exits_4_with_limit_evidence(self):
+        from datetime import datetime
+
+        os.environ["FAKE_AGY_QUOTA"] = "1"
+        code, out = self.run_cli("--role", "reviewer")
+        self.assertEqual(code, 4, out)
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["limit"]["kind"], "quota")
+        self.assertEqual(out["limit"]["provider"], "antigravity")
+        self.assertIn("Individual quota reached", out["limit"]["raw"])
+        reset = datetime.fromisoformat(out["limit"]["reset_at"])
+        self.assertIsNotNone(reset.tzinfo)
+        evidence = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "failed")
+        self.assertEqual(evidence["limit"], out["limit"])
 
     def test_rejects_suffixed_model(self):
         out = StringIO()
