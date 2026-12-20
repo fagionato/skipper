@@ -39,6 +39,10 @@ cd <worktree>/scripts && python3 -m unittest discover -s tests -t .
 ```
 
 - Suíte completa leva ~13 min; rode-a antes de todo PR (resultado no corpo do PR).
+- **Nunca rode a suíte numa worktree que está sendo editada** (implementador ou correção em
+  andamento): o resultado não vale nem para o SHA antigo. Rode só com a árvore parada — depois da
+  triagem (revisão aprovou) ou depois das correções; se rodar em paralelo à revisão, espere a suíte
+  terminar antes de mandar corrigir. Anote no PR o SHA em que ela rodou.
 - Todo arquivo `tests/test_*.py` importa o fail-safe no topo (há teste que exige):
   `try: from . import _failsafe` / `except ImportError: import _failsafe`.
 - CLIs externas são simuladas por binários falsos (ex.: `SKIPPER_AGY`); teste real de modelo é
