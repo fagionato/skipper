@@ -171,9 +171,11 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    válido, lista vazia; com adaptador inválido/parcial, só o inválido/mudado). O `apply` aplica as
    respostas sobre a proposta do `init` (ou sobre o adaptador existente), calcula o diff contra o
    `.skipper.toml` existente, valida com `sk_config.py`, resolve a fila (`sk_queue.py`) e faz o
-   pré-voo em seco (sem criar run). Só grava com `--write`: novo usa `O_CREAT|O_EXCL|O_NOFOLLOW`;
-   existente exige `--replace` e grava por arquivo temporário + rename atômico (nunca segue symlink
-   existente). Falha de validação ou escrita recusada não altera o arquivo.
+   pré-voo em seco (sem criar run). Só grava com `--write`: novo usa
+   `O_CREAT|O_EXCL|O_NOFOLLOW`; existente exige `--replace` e grava por arquivo temporário + rename
+   atômico; `.skipper.toml` existente que seja symlink é recusado com erro claro já na leitura
+   (`O_NOFOLLOW`), sem seguir nem sobrescrever o alvo. Falha de validação ou escrita recusada não
+   altera o arquivo.
 
 ## Saída, JSON e correções
 
