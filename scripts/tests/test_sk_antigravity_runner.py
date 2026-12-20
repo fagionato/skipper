@@ -55,12 +55,23 @@ class ValidationTest(unittest.TestCase):
                 sk_state.validate_profile(profile(role, harness=harness),
                                           require_codex_roles=False)
 
+    def test_accepts_claude_opus_via_antigravity(self):
+        for role in ("arbiter", "arbiter_risk"):
+            sk_state.validate_profile(
+                profile(role, model="claude-opus-5-5", effort="medium"),
+                require_codex_roles=False,
+            )
+        ag.check_model("claude-opus-5-5", "medium")
+        ag.check_model("claude-sonnet-5-5", "high")
+
     def test_rejects(self):
         bad = [
             profile("orchestrator"),
             profile("reviewer", model="gemini-4-hydrogen-xhigh"),
             profile("reviewer", effort="max"),
             profile("reviewer", model="gpt-5"),
+            profile("arbiter", model="claude-opus-5-5", effort="xhigh"),
+            profile("arbiter", model="claude-opus-5-5-medium", effort="medium"),
         ]
         for prof in bad:
             with self.assertRaises(ValueError):

@@ -160,34 +160,38 @@ model = "opencode-go/deepseek-v4.1-flash"
 effort = "max"
 
 [agents.dsh.normal.implementer]
-model = "muse-ember-1.1"
-effort = "max"
-
-[agents.dsh.normal.reviewer]
 model = "opencode-go/deepseek-v4.1-flash"
 effort = "max"
+runner = "dsh"
+
+[agents.dsh.normal.reviewer]
+model = "gemini-helium"
+effort = "high"
+runner = "antigravity"
 
 [agents.dsh.normal.arbiter]
-model = "gpt-6.2-sol"
-effort = "high"
-runner = "codex"
+model = "claude-opus-5-5"
+effort = "medium"
+runner = "antigravity"
 
 [agents.dsh.complexo.orchestrator]
 model = "opencode-go/deepseek-v4.1-flash"
 effort = "max"
 
 [agents.dsh.complexo.implementer]
-model = "gpt-6.2-sol"
-effort = "medium"
-runner = "codex"
+model = "gemini-helium"
+effort = "xhigh"
+runner = "antigravity"
 
 [agents.dsh.complexo.reviewer]
-model = "opencode-go/glm-5.3"
-effort = "high"
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+runner = "dsh"
 
 [agents.dsh.complexo.arbiter]
-model = "opencode-go/glm-5.3"
-effort = "high"
+model = "claude-opus-5-5"
+effort = "medium"
+runner = "antigravity"
 
 # ---------------------------------------------------------------- Muse
 [agents.muse.normal.orchestrator]

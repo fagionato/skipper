@@ -46,6 +46,7 @@ class RunnerOverrideTests(unittest.TestCase):
             ("claude", "opencode", "arbiter", "claude-opus-5-5", "xhigh", "claude"),
             ("muse", "claude", "reviewer", "muse-ember-1.1", "max", "muse"),
             ("antigravity", "claude", "reviewer", "gemini-4-hydrogen", "xhigh", "antigravity"),
+            ("antigravity", "dsh", "arbiter", "claude-opus-5-5", "medium", "antigravity"),
             ("dsh", "claude", "reviewer", "opencode-go/glm-5.3", "high", "dsh"),
         )
         for label, harness, role, model, effort, runner in cases:
@@ -82,6 +83,8 @@ class RunnerOverrideTests(unittest.TestCase):
             ("claude", "opencode", "arbiter", "claude-opus-5-5", "turbo", "claude"),
             ("muse", "claude", "reviewer", "muse-ember-1.1", "low", "muse"),
             ("antigravity", "claude", "reviewer", "gemini-4-hydrogen-xhigh", "xhigh",
+             "antigravity"),
+            ("antigravity", "claude", "arbiter", "claude-opus-5-5", "xhigh",
              "antigravity"),
             ("dsh", "claude", "reviewer", "opencode-go/glm-5.3", "turbo", "dsh"),
         )

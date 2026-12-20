@@ -897,10 +897,12 @@ CLAUDE_CODEX_ROLES = ("implementer", "implementer_risk", "implementer_fallback",
                       "reviewer", "reviewer_risk", "arbiter")
 # Papéis que o OpenCode pode assumir num run do Claude Code (somente leitura, exceto o implementador).
 CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
-# Runner Antigravity (Gemini via `agy`): modelo base e esforços aceitos pelo CLI.
-ANTIGRAVITY_MODEL = re.compile(r"gemini-[a-z0-9][a-z0-9.-]*")
+# Runner Antigravity (`agy`): modelos Gemini e Claude (Opus/Sonnet) em forma base, sem
+# sufixo de esforço. Gemini aceita xhigh; Claude Opus/Sonnet aceitam até high no CLI.
+ANTIGRAVITY_MODEL = re.compile(r"(?:gemini|claude)-[a-z0-9][a-z0-9.-]*")
 ANTIGRAVITY_SUFFIX = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
 ANTIGRAVITY_EFFORTS = ("low", "medium", "high", "xhigh")
+ANTIGRAVITY_CLAUDE_EFFORTS = ("low", "medium", "high")
 # Runner DSH headless: modelo provider/model (como o OpenCode) e esforços do DSH.
 DSH_MODEL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+")
 DSH_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -1041,19 +1043,26 @@ def validate_profile(
                 )
             continue
         if spec["runner"] == "antigravity":
-            # Runner Antigravity (Gemini via `agy`): qualquer papel externo (implementador,
-            # revisor, árbitro, fallback) em qualquer harness; nunca o orquestrador. O modelo é
-            # o base sem sufixo de esforço (o esforço vai em --effort; `agy` recusa os dois).
+            # Runner Antigravity (`agy`): qualquer papel externo (implementador, revisor,
+            # árbitro, fallback) em qualquer harness; nunca o orquestrador. O modelo é o base
+            # sem sufixo de esforço (o esforço vai em --effort; `agy` recusa os dois).
+            model_text = str(model or "")
+            antigravity_efforts = (
+                ANTIGRAVITY_CLAUDE_EFFORTS
+                if model_text.startswith("claude-")
+                else ANTIGRAVITY_EFFORTS
+            )
             if (
                 role in ("orchestrator", "orchestrator_risk")
-                or not ANTIGRAVITY_MODEL.fullmatch(model)
-                or ANTIGRAVITY_SUFFIX.search(model)
-                or spec.get("effort") not in ANTIGRAVITY_EFFORTS
+                or not ANTIGRAVITY_MODEL.fullmatch(model_text)
+                or ANTIGRAVITY_SUFFIX.search(model_text)
+                or spec.get("effort") not in antigravity_efforts
             ):
                 raise ValueError(
                     "runner: antigravity só em papéis externos (nunca o orquestrador), com "
-                    "modelo Gemini base sem sufixo de esforço (ex.: gemini-4-hydrogen) e effort "
-                    f"em {', '.join(ANTIGRAVITY_EFFORTS)}"
+                    "modelo Gemini/Claude base sem sufixo de esforço (ex.: gemini-4-hydrogen "
+                    "ou claude-opus-5-5) e effort em "
+                    f"{', '.join(antigravity_efforts)}"
                 )
             continue
         if spec["runner"] == "dsh":

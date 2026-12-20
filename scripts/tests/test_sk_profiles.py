@@ -40,6 +40,7 @@ MODEL_LABELS = {
     "GPT-6 Luna": "gpt-6-luna",
     "GLM-5.3": "opencode-go/glm-5.3",
     "Muse Ember 1.1": "muse-ember-1.1",
+    "Gemini Helium": "gemini-helium",
 }
 
 
@@ -106,6 +107,10 @@ def parse_design_cell(cell):
         spec["runner"] = "codex"
     elif note == "runner Claude":
         spec["runner"] = "claude"
+    elif note == "DSH":
+        spec["runner"] = "dsh"
+    elif note == "Antigravity":
+        spec["runner"] = "antigravity"
     elif note in ("", "pré-autorizado", "provider `opencode`"):
         pass
     else:

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Agentes externos do Skipper no Antigravity CLI (`agy`, modelos Gemini), papel com
+"""Agentes externos do Skipper no Antigravity CLI (`agy`, modelos Gemini e Claude), papel com
 `runner: antigravity` em qualquer harness.
 
 `run` lança `agy -p` headless na worktree da unidade com o modelo base e o esforço do papel
-(`--model gemini-… --effort low|medium|high|xhigh`; o CLI recusa sufixo de esforço no nome junto
-com `--effort`), guarda o JSON do `agy` e o texto final como evidência e registra o estado do Git
+(`--model gemini-…|claude-opus-5-5|claude-sonnet-5-5 --effort ...`; o CLI recusa sufixo de
+esforço no nome junto com `--effort`), guarda o JSON do `agy` e o texto final como evidência e
+registra o estado do Git
 antes/depois. Implementador/corretor roda em `--mode auto` (edita e usa shell); revisor e árbitro
 rodam em `--mode plan` e **falham** se a worktree mudar (HEAD, branch ou arquivos sujos).
 `--conversation` continua a sessão do implementador numa correção. `--delivery-file` gera, além
@@ -30,6 +31,7 @@ from sk_opencode_runner import Usage, git, now
 
 RUNNER = "antigravity"
 EFFORTS = ("low", "medium", "high", "xhigh")
+CLAUDE_EFFORTS = ("low", "medium", "high")
 IMPLEMENTER_ROLES = ("implementer", "implementer_risk", "implementer_fallback")
 READ_ONLY_ROLES = ("reviewer", "reviewer_risk", "arbiter", "arbiter_risk")
 EXTERNAL_ROLES = (*IMPLEMENTER_ROLES, *READ_ONLY_ROLES)
@@ -49,14 +51,15 @@ def agy_bin():
 def check_model(model, effort):
     import sk_state
 
-    if not sk_state.ANTIGRAVITY_MODEL.fullmatch(model or "") or sk_state.ANTIGRAVITY_SUFFIX.search(
-        model or ""
-    ):
+    text = model or ""
+    if not sk_state.ANTIGRAVITY_MODEL.fullmatch(text) or sk_state.ANTIGRAVITY_SUFFIX.search(text):
         raise Usage(
-            f"modelo inválido para o Antigravity: {model!r} (use o base, ex.: gemini-4-hydrogen)"
+            f"modelo inválido para o Antigravity: {model!r} "
+            "(use o base, ex.: gemini-4-hydrogen ou claude-opus-5-5)"
         )
-    if effort not in EFFORTS:
-        raise Usage(f"esforço inválido: {effort!r} (esperado {', '.join(EFFORTS)})")
+    efforts = CLAUDE_EFFORTS if text.startswith("claude-") else EFFORTS
+    if effort not in efforts:
+        raise Usage(f"esforço inválido: {effort!r} (esperado {', '.join(efforts)})")
 
 
 def resolve_profile(args):
