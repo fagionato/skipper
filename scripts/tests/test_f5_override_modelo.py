@@ -19,6 +19,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
+import sk_opencode_runner  # noqa: E402
 import sk_profiles  # noqa: E402
 import sk_state  # noqa: E402
 
@@ -180,9 +181,150 @@ class RunnerOverrideTests(unittest.TestCase):
             with self.subTest(args=args):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
-                    code = sk_profiles.main(["resolve", "--harness", "claude", *args])
+                    code = sk_profiles.main([
+                        "resolve", "--harness", "claude",
+                        "--override-reason", "motivo do teste", *args,
+                    ])
                 self.assertEqual(code, 2)
                 self.assertIn(needle, err.getvalue())
+
+    def test_override_orchestrator_roles_rejected_with_d2_d6(self):
+        cases = (
+            ("orchestrator", "gpt-6.1-sol", "high"),
+            ("orchestrator", "claude-sonnet-5-5", "high"),
+            ("orchestrator_risk", "claude-sonnet-5-5", "low"),
+        )
+        for role, model, effort in cases:
+            with self.subTest(role=role, model=model):
+                with self.assertRaises(sk_profiles.ProfileError) as caught:
+                    sk_profiles.resolve(
+                        "claude",
+                        overrides=[{
+                            "role": role, "model": model, "effort": effort,
+                        }],
+                        reason="teste",
+                    )
+                message = str(caught.exception)
+                self.assertIn("D2/D6", message)
+                self.assertIn(role, message)
+                self.assertIn("state.orchestrator", message)
+        for role in ("orchestrator", "orchestrator_risk"):
+            profile = sk_profiles.resolve("claude", {})
+            profile["roles"][role] = {
+                **profile["roles"][role],
+                "override": True,
+                "override_reason": "teste",
+            }
+            with self.subTest(direct=role), self.assertRaises(ValueError) as caught:
+                sk_state.validate_profile(profile)
+            self.assertIn("D2/D6", str(caught.exception))
+
+    def test_override_requires_explicit_reason_cli_and_json(self):
+        self.assertFalse(hasattr(sk_profiles, "DEFAULT_OVERRIDE_REASON"))
+        with self.assertRaises(sk_profiles.ProfileError) as caught:
+            sk_profiles.resolve(
+                "claude",
+                overrides=["role=reviewer,model=gemini-4-hydrogen,effort=high,"
+                           "runner=antigravity"],
+            )
+        self.assertIn("motivo", str(caught.exception))
+
+        cli = [
+            "resolve", "--harness", "claude",
+            "--override",
+            "role=reviewer,model=gemini-4-hydrogen,effort=high,runner=antigravity",
+        ]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = sk_profiles.main(cli)
+        self.assertEqual(code, 2)
+        self.assertIn("motivo", err.getvalue())
+
+        for extra, expected_reason in (
+            (["--override-reason", "pedido literal do autor"], "pedido literal do autor"),
+            ([], None),
+        ):
+            if expected_reason is None:
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = sk_profiles.main([
+                        "resolve", "--harness", "claude",
+                        "--override",
+                        "role=reviewer,model=gemini-4-hydrogen,effort=high,"
+                        "runner=antigravity,reason=motivo inline",
+                    ])
+                self.assertEqual(code, 0, err.getvalue())
+                spec = json.loads(out.getvalue())["roles"]["reviewer"]
+                self.assertEqual(spec["override_reason"], "motivo inline")
+                continue
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = sk_profiles.main([*cli, *extra])
+            self.assertEqual(code, 0, err.getvalue())
+            spec = json.loads(out.getvalue())["roles"]["reviewer"]
+            self.assertEqual(spec["override_reason"], expected_reason)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            override_file = Path(tmp) / "override.json"
+            base_entry = {
+                "role": "reviewer",
+                "model": "gemini-4-hydrogen",
+                "effort": "high",
+                "runner": "antigravity",
+            }
+            for payload in (
+                [base_entry],
+                [{"reason": "", **base_entry}],
+                {"overrides": [base_entry]},
+            ):
+                override_file.write_text(json.dumps(payload), encoding="utf-8")
+                with self.subTest(payload=payload):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        code = sk_profiles.main([
+                            "resolve", "--harness", "claude",
+                            "--override-file", str(override_file),
+                        ])
+                    self.assertEqual(code, 2)
+                    self.assertIn("motivo", err.getvalue())
+            for payload, expected in (
+                ({**base_entry, "reason": "motivo no papel"}, "motivo no papel"),
+                ({"reason": "motivo global", "overrides": [base_entry]}, "motivo global"),
+            ):
+                override_file.write_text(json.dumps(payload), encoding="utf-8")
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = sk_profiles.main([
+                        "resolve", "--harness", "claude",
+                        "--override-file", str(override_file),
+                    ])
+                self.assertEqual(code, 0, err.getvalue())
+                spec = json.loads(out.getvalue())["roles"]["reviewer"]
+                self.assertEqual(spec["override_reason"], expected)
+
+    def test_opencode_override_effort_must_be_standard_variant(self):
+        for effort in sk_opencode_runner.EFFORTS:
+            with self.subTest(effort=effort):
+                sk_opencode_runner.check_model("acme/foo-1.0", effort)
+        for bad in ("", "bad", "maximo"):
+            with self.subTest(effort=bad), self.assertRaises(sk_opencode_runner.Usage):
+                sk_opencode_runner.check_model("acme/foo-1.0", bad)
+        with self.assertRaises(sk_profiles.ProfileError) as caught:
+            sk_profiles.resolve(
+                "claude",
+                overrides=["role=reviewer,model=acme/foo-1.0,effort=bad,runner=opencode"],
+                reason="t",
+            )
+        message = str(caught.exception)
+        self.assertIn("opencode", message)
+        self.assertIn("bad", message)
+        valid = sk_profiles.resolve(
+            "claude",
+            overrides=["role=reviewer,model=acme/foo-1.0,effort=max,runner=opencode"],
+            reason="t",
+        )
+        self.assertEqual(valid["roles"]["reviewer"]["effort"], "max")
+        self.assertEqual(valid["roles"]["reviewer"]["family"], "unknown:foo")
 
 
 class UnknownFamilyTests(unittest.TestCase):
@@ -229,6 +371,50 @@ class UnknownFamilyTests(unittest.TestCase):
                 with self.assertRaises(sk_profiles.ProfileError) as caught:
                     sk_profiles.resolve("claude", {}, overrides=overrides, reason="teste")
                 self.assertIn(key, str(caught.exception))
+
+    def test_opencode_harness_native_unknown_family_override_is_accepted(self):
+        profile = sk_profiles.resolve(
+            "opencode",
+            overrides=["role=reviewer,model=acme/foo-1.0,effort=max"],
+            reason="revisor nativo OpenCode pedido pelo autor",
+        )
+        spec = profile["roles"]["reviewer"]
+        self.assertEqual(spec["model"], "acme/foo-1.0")
+        self.assertEqual(spec["effort"], "max")
+        self.assertNotIn("runner", spec)
+        self.assertIs(spec["override"], True)
+        self.assertEqual(spec["override_reason"], "revisor nativo OpenCode pedido pelo autor")
+        self.assertEqual(spec["family"], "unknown:foo")
+        sk_state.validate_profile(profile)
+
+        # O esforço do override nativo também passa pelo check_model do OpenCode.
+        with self.assertRaises(sk_profiles.ProfileError) as caught:
+            sk_profiles.resolve(
+                "opencode",
+                overrides=["role=reviewer,model=acme/foo-1.0,effort=bad"],
+                reason="t",
+            )
+        self.assertIn("opencode", str(caught.exception))
+        # Modelo nativo sem provider/model é recusado pelo check_model do OpenCode.
+        with self.assertRaises(sk_profiles.ProfileError):
+            sk_profiles.resolve(
+                "opencode",
+                overrides=["role=reviewer,model=foo-1.0,effort=max"],
+                reason="t",
+            )
+
+    def test_opencode_runner_still_refused_inside_opencode_harness(self):
+        with self.assertRaises(sk_profiles.ProfileError) as caught:
+            sk_profiles.resolve(
+                "opencode",
+                overrides=[
+                    "role=reviewer,model=acme/foo-1.0,effort=max,runner=opencode",
+                ],
+                reason="t",
+            )
+        message = str(caught.exception)
+        self.assertIn("runner: opencode", message)
+        self.assertIn("agents.opencode", message)
 
     def test_family_rule_with_unknown_families(self):
         # Família desconhecida nunca é considerada igual a uma conhecida.
@@ -430,6 +616,30 @@ class InitProfileTests(unittest.TestCase):
             self.assertIsNotNone(state["profile"])
             self.assertEqual(state["profile"]["roles"]["reviewer"]["model"], "gpt-6.2-sol")
             self.assertEqual(state["profile"]["roles"]["reviewer"]["runner"], "codex")
+
+    def test_init_override_reason_without_override_is_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, root, canonical = self.init_run(
+                tmp,
+                "--override-reason", "motivo sem override",
+                run_id="run-so-motivo",
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("--override-reason", proc.stderr)
+            self.assertFalse((root / "run-so-motivo" / "state.json").exists())
+
+            profile = sk_profiles.resolve("claude", {})
+            profile_file = Path(tmp) / "profile.json"
+            profile_file.write_text(json.dumps(profile), encoding="utf-8")
+            proc, root, _ = self.init_run(
+                tmp,
+                "--profile-file", str(profile_file),
+                "--override-reason", "motivo sem override",
+                run_id="run-profile-so-motivo",
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("--override-reason", proc.stderr)
+            self.assertFalse((root / "run-profile-so-motivo" / "state.json").exists())
 
     def test_legacy_run_without_profile_remains_readable(self):
         with tempfile.TemporaryDirectory() as tmp:
