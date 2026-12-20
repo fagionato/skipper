@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Instala a skill skipper e os agentes globais por harness neste repositório.
 #
+# O checkout é a fonte única: os symlinks apontam para <repo>/skill e
+# <repo>/agents/{claude,opencode}/; os scripts do motor e dos runners ficam em
+# <repo>/scripts (o `arm` copia RUNTIME_FILES para $RUN_DIR/runtime). Antes de
+# instalar, o script confere que o checkout tem skill, doctor, estado, runtime
+# e os runners externos (opencode, codex, claude, muse, antigravity, dsh);
+# checkout incompleto falha fechado. Nenhum segredo é lido nem gravado.
+#
 # Uso:
 #   bash install.sh [--dry-run]
 #   bash install.sh --uninstall [--dry-run]
@@ -74,9 +81,65 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ ! -d "$SKILL_SRC" ]; then
-  echo "✗ skill não encontrada em $SKILL_SRC" >&2
-  exit 1
+# Pré-condição fail closed: o checkout precisa ter os scripts que a skill,
+# o doctor e os runners externos usam (RUNTIME_FILES + RUNNER_CLIS + doctor).
+if [ "$UNINSTALL" != 1 ]; then
+  if [ ! -f "$SKILL_SRC/SKILL.md" ]; then
+    echo "✗ skill não encontrada em $SKILL_SRC (SKILL.md ausente)" >&2
+    exit 1
+  fi
+  preflight_rc=0
+  missing_required="$(python3 -B - "$REPO_ROOT" <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+scripts = root / "scripts"
+missing = []
+for directory in ("queue_parsers", "delivery_profiles"):
+    path = scripts / directory
+    if not path.is_dir():
+        missing.append(f"{directory}/")
+    elif not any(path.glob("*.py")):
+        missing.append(f"{directory}/*.py")
+if missing:
+    print("\n".join(missing))
+    raise SystemExit(0)
+
+sys.path.insert(0, str(scripts))
+try:
+    import sk_doctor
+    import sk_state
+except Exception as exc:  # checkout quebrado: import nem funciona
+    print(f"import:{exc}")
+    raise SystemExit(0)
+
+required = set(sk_state.RUNTIME_FILES)
+required.update(script for _, _, script in sk_doctor.RUNNER_CLIS)
+required.add("sk_doctor.py")
+required.add("sk_state.py")
+missing = sorted(name for name in required if not (scripts / name).is_file())
+print("\n".join(missing))
+PY
+)" || preflight_rc=$?
+  if [ "$preflight_rc" -ne 0 ]; then
+    echo "✗ não foi possível validar o checkout em $REPO_ROOT: preflight python3 saiu $preflight_rc" >&2
+    exit 1
+  fi
+  if [ -n "$missing_required" ]; then
+    case "$missing_required" in
+      import:*)
+        echo "✗ não foi possível validar o checkout em $REPO_ROOT: ${missing_required#import:}" >&2
+        ;;
+      *)
+        echo "✗ checkout incompleto em $REPO_ROOT; faltam itens em scripts/:" >&2
+        while IFS= read -r name; do
+          [ -n "$name" ] && echo "  - $name" >&2
+        done <<< "$missing_required"
+        ;;
+    esac
+    exit 1
+  fi
 fi
 
 expand_home() {

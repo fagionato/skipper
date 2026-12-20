@@ -89,6 +89,7 @@ RUNTIME_FILES = (
     "sk_muse_runner.py",
     "sk_codex_runner.py",
     "sk_claude_runner.py",
+    "sk_antigravity_runner.py",
     "sk_dsh_runner.py",
     "sk_quota.py",
     "sk_sentinel.py",

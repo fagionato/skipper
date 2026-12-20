@@ -35,14 +35,42 @@ def clean_env(home, *, xdg=None, **extra):
     return env
 
 
-def run_install(home, *args, xdg=None, cwd=None, **extra):
+def run_install_at(script, home, *args, xdg=None, cwd=None, **extra):
     return subprocess.run(
-        ["bash", str(INSTALL), *args],
+        ["bash", str(script), *args],
         env=clean_env(home, xdg=xdg, **extra),
         cwd=str(cwd) if cwd is not None else None,
         capture_output=True,
         text=True,
     )
+
+
+def run_install(home, *args, xdg=None, cwd=None, **extra):
+    return run_install_at(INSTALL, home, *args, xdg=xdg, cwd=cwd, **extra)
+
+
+def make_checkout(root):
+    """Cópia sintética e mínima do checkout para testar o preflight do install.sh."""
+    checkout = root / "checkout"
+    checkout.mkdir()
+    shutil.copy2(INSTALL, checkout / "install.sh")
+    shutil.copytree(
+        SKILL, checkout / "skill", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    shutil.copytree(
+        REPO / "agents", checkout / "agents", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    shutil.copytree(
+        SCRIPTS,
+        checkout / "scripts",
+        ignore=shutil.ignore_patterns("__pycache__", "tests"),
+    )
+    shutil.copytree(
+        REPO / "profiles",
+        checkout / "profiles",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    return checkout
 
 
 def sha256(path):
@@ -609,6 +637,67 @@ class InstallTests(unittest.TestCase):
                 (home / ".claude" / "agents" / "skipper-revisor.md").resolve(),
                 (REPO / "agents" / "claude" / "skipper-revisor.md").resolve(),
             )
+
+    def test_preflight_python_failure_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            checkout = make_checkout(root)
+            wrapper_dir = root / "shim"
+            wrapper_dir.mkdir()
+            wrapper = wrapper_dir / "python3"
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                'if [ "${1:-}" = "-B" ] && [ "${2:-}" = "-" ]; then\n'
+                '  echo "preflight simulado falhou" >&2\n'
+                "  exit 7\n"
+                "fi\n"
+                f'exec "{sys.executable}" "$@"\n',
+                encoding="utf-8",
+            )
+            wrapper.chmod(0o755)
+            path = f"{wrapper_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+            result = run_install_at(checkout / "install.sh", home, PATH=path)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("preflight python3 saiu 7", result.stderr)
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_uninstall_works_without_skill_md_and_install_requires_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            checkout = make_checkout(root)
+            script = checkout / "install.sh"
+            installed = run_install_at(script, home)
+            self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+            skill_link = home / ".claude" / "skills" / "skipper"
+            self.assertTrue(skill_link.is_symlink())
+            (checkout / "skill" / "SKILL.md").unlink()
+            blocked = run_install_at(script, home)
+            self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
+            self.assertIn("SKILL.md ausente", blocked.stderr)
+            removed = run_install_at(script, home, "--uninstall")
+            self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
+            self.assertFalse(os.path.lexists(skill_link))
+            self.assertFalse(os.path.lexists(home / ".agents" / "skills" / "skipper"))
+
+    def test_preflight_requires_python_files_in_parsers_and_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            checkout = make_checkout(root)
+            scripts = checkout / "scripts"
+            for directory in ("queue_parsers", "delivery_profiles"):
+                for path in (scripts / directory).glob("*.py"):
+                    path.unlink()
+            result = run_install_at(checkout / "install.sh", home)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("queue_parsers/*.py", result.stderr)
+            self.assertIn("delivery_profiles/*.py", result.stderr)
+            self.assertEqual(list(home.iterdir()), [])
 
 
 if __name__ == "__main__":

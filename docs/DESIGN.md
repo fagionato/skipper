@@ -530,52 +530,43 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 
 Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absolutas.
 
-### 14.1 Estado das fases (2026-12-19)
+### 14.1 Estado das fases (2026-12-20)
 
 | Fase | Estado |
 |---|---|
 | S0–S8 | entregues (motor, fila, handoffs, perfis, entrega, harnesses, Muse, doctor/install) |
-| S9 | parcial: runs reais no ConciliaCartão (unidade de spike) e no Achei Android (USs e bugs da Fase 19, com paralelismo). Faltam runs de validação no TemplateApp, DiarioApp e Achei iOS |
+| S9 | parcial: runs reais no ConciliaCartão (unidade de spike) e no Achei Android (USs e bugs da Fase 19, com paralelismo). A validação restante em TemplateApp, DiarioApp e Achei iOS passou a ser do autor via `/skipper doctor` (D8) |
 | S10 | não iniciada — só com ordem do autor |
+| F1–F8 | entregues: F1 (#31), F2 (#34), F3 (#35), F4 (#36), F5 (#37), F6 (#33), F7 (#38) e F8 (PR que traz esta atualização: README, `install.sh`, `AGENTS.md` e §14) |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
-PR #28). Recursos entregues após o desenho: rodadas extras de revisão final por diagnóstico e
-`reconcile --author-approved` (PR #26); test-gate solta a trava de entrega e usa trava de simulador
-por repositório (PR #27).
+PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por
+diagnóstico e `reconcile --author-approved` (PR #26); test-gate solta a trava de entrega e usa trava
+de simulador por repositório (PR #27); confirmação do `continuar` e orquestrador efetivo (F1), runner
+DSH (F2), revisor nativo (F3), limite/cota como espera (F4), override por papel só no run (F5),
+métricas de rodadas/DSH/revisor nativo (F6) e `/skipper doctor` interativo (F7).
 
 ### 14.2 Backlog priorizado
 
-Cada item: problema observado em run real → entrega esperada → verificação.
+Cada item: pendência real → encaminhamento → verificação. O que F1–F8 e as decisões D5–D8 já
+resolveram saiu daqui; S9 e S10 não são trabalho de agente.
 
-1. **Runner DSH sob o harness Claude.** Hoje o orquestrador lança `dsh --profile headless` à mão,
-   extrai o evento `final` e o `sessionId` com script improvisado e monta a correção com
-   `--session-id`. → `scripts/sk_dsh_runner.py` (`run`/`probe`, evidência, relatório, sessão para
-   correção, trailer) + `runner-dsh.md`; perfil passa a aceitar `runner: dsh`. → testes com `dsh`
-   falso + um run real.
-2. **Resultado da revisão final por subagente nativo.** O orquestrador fabrica o JSON de
-   `review-final --finish` copiando um resultado antigo e trocando `delivery`/`git`/`final_text`.
-   → comando do motor (ex.: `sk_unit.py review-final --native-result --text-file F`) que monta o JSON
-   a partir do texto do revisor e do estado real da worktree. → teste + uso no runbook.
-3. **Captura do relatório do subagente nativo.** O relatório do revisor chega como mensagem ao
-   orquestrador, não como arquivo; `review-complete` exige arquivo. → instrução no template do
-   revisor para gravar `report-reviewer-<N>.md` (ou helper que salve o texto). → golden test.
-4. **Prompts de rodada N e de revisão final.** Montados por script improvisado. → `sk_handoff render`
-   cobre `reviewer_round` estreito (aceitos/rejeitados da rodada anterior, delta `SHA..HEAD`) e
-   `final_review` (candidato, PR, base). → golden tests.
-5. **Parada por limite/cota em vez de falha.** Limite de 5 h do Claude e cota do Antigravity
-   (`RESOURCE_EXHAUSTED`, reset em dias) derrubaram revisões no meio. → detectar a assinatura de
-   cota no runner/subagente, gravar `waiting` com horário de reset e retomar sozinho. Guarda de
-   cota do Gemini antes de estourar fica para depois (decisão do autor, 2026-12-19).
-6. **Run com modelo fora da tabela.** `init` recusa perfil com família desconhecida; o run da
-   US-450 foi criado sem perfil e os modelos reais ficaram só nas restrições. → `init` aceitar
-   override pontual de papel (só no run) validado pelo runner. → teste.
-7. **Validação S9 restante e adaptadores.** Rodar `sk_doctor.py` e um run curto no TemplateApp,
-   DiarioApp e no Achei iOS; corrigir o que aparecer.
-8. **README/install.** Documentar runners novos (`antigravity`, `dsh`) e o probe de cada um.
-9. **S10.** Remover `ac-`/`ef-`/`cc-`, o fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por
-   repo, só com ordem do autor.
+1. **Validação S9 nos demais repositórios (autor, D8).** TemplateApp, DiarioApp e Achei iOS: o autor
+   roda `/skipper doctor` em cada repositório (env → plan → perguntas → apply/diff → PR do
+   `.skipper.toml`) e faz um run curto; corrigir o que aparecer. Agentes não migram nem configuram
+   outros repositórios (D8).
+2. **Guarda preventiva de cota do Gemini (adiada).** Decisão do autor (2026-12-19): não bloquear
+   `agy`/Gemini antes de estourar a cota. Por ora, cota estourada vira espera pelo reset via
+   classificação (`sk_quota.classify_limit`), código `4` e `sk_state.py wait-limit` (F4). Reavaliar
+   só com novo pedido do autor.
+3. **S10 — remoção das skills antigas (só com ordem do autor).** Remover `ac-`/`ef-`/`cc-`, o
+   fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por repositório, somente depois da
+   validação S9 e com ordem explícita do autor.
+4. **Itens de desenho deixados para "fase futura" (baixa prioridade, sem fase definida).** CLI
+   `cc_plan.next_unit` (§3.7); comando de "novo doc" (`[docs].learnings`/`new_doc_cmd`, §4.2);
+   `[[gate.checks]]` declarativos por `stage` (`each_sha`/candidato, §4.2 e §5).
 
-### 14.3 Plano de execução F1–F8 (registrado em 2026-12-19; não iniciado)
+### 14.3 Plano de execução F1–F8 (registrado em 2026-12-19; concluído em 2026-12-20)
 
 Substitui a ordem do §14.2 para os itens que cobre. A migração dos outros repositórios **não**
 faz parte (D8).
@@ -602,6 +593,9 @@ métricas de rodadas e de implementador erradas; prompts/resultados de revisão 
 | **F8** | README, `install.sh`, `AGENTS.md` e §14 atualizados | doctor verde no próprio Achei |
 
 Cada fase: branch + worktree, suíte completa, PR com a tabela de paridade, merge só com OK do autor.
+
+Todas as fases F1–F8 foram entregues e mescladas (PRs #31, #33, #34, #35, #36, #37, #38 e o PR da
+F8); o backlog vigente é o §14.2.
 
 ### 14.4 Especificação do `/skipper doctor`
 
