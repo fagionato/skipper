@@ -87,6 +87,21 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
 - **`status`** (ou invocação sem argumento): resposta somente leitura do run ativo ou do
   último; comando no `references/state-e-retomada.md` § `status`. `status` e `continuar`
   **nunca** criam run.
+- **`doctor`** (`/skipper doctor`, `$skipper doctor`, `@skipper doctor`): modo próprio de
+  diagnóstico e setup do adaptador/ambiente; **nunca cria run**. O orquestrador conduz o
+  diagnóstico e as perguntas **na conversa** (nada de prompt interativo de terminal): rode
+  `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" env --repo "$CANONICAL" --json` (probes caros
+  dos runners instalados só com `--probe`), depois
+  `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --json` (detecção de
+  stack/plataformas, fila/parser, comandos de verificação, docs canônicos/regra de divergência,
+  CI e fluxo de git + perguntas só do não dedutível; repo já configurado só revalida e pergunta
+  o inválido/mudou). Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
+  respostas e mostre o `.skipper.toml` final e o diff contra o existente com
+  `sk_doctor.py apply --repo "$CANONICAL" --answers <arquivo> [--write] [--replace] --json`.
+  Com o OK do autor, crie branch + worktree no próprio repo, rode `apply --write` (adaptador
+  existente só com `--replace` depois de mostrar o diff), commite e abra o PR — merge só com OK
+  do autor. Liste o que falta no ambiente com os comandos de correção de caminho absoluto
+  impressos por `env`/`plan`/`apply`. Detalhes e códigos de saída em `references/doctor.md`.
 - **`continuar`** (invocação manual): detecta o modelo/esforço efetivo da sessão pela
   referência do harness (S6d), reconcilia o run ativo contra a realidade
   (`references/state-e-retomada.md` § Reconciliação), chama

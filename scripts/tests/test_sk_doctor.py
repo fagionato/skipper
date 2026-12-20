@@ -16,6 +16,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
@@ -616,7 +617,7 @@ def setup_env(root, *, auth_rc=0, telegram=True, hook=True, install=True):
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     log_path = root / "cli.log"
-    for name in ("gh", "opencode", "codex", "muse", "paseo", "claude"):
+    for name in ("gh", "opencode", "codex", "dsh", "agy", "muse", "paseo", "claude"):
         _fake_cli(bin_dir / name, name, auth_rc=auth_rc, log=log_path if name == "muse" else None)
     if install:
         result = subprocess.run(
@@ -628,6 +629,8 @@ def setup_env(root, *, auth_rc=0, telegram=True, hook=True, install=True):
         assert result.returncode == 0, result.stderr + result.stdout
     repo = root / "projeto"
     repo.mkdir(parents=True, exist_ok=True)
+    (repo / "README.md").write_text("# projeto sintético\n", encoding="utf-8")
+    git_repo(repo, home)
     if hook:
         hooks = repo / ".codex" / "hooks.json"
         hooks.parent.mkdir(parents=True)
@@ -690,9 +693,16 @@ class EnvTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertEqual(payload["counts"]["fail"], 0)
             self.assertTrue(payload["ok"])
+            self.assertFalse(payload["probe"])
             by_id = items_by_id(payload)
             for name, item in by_id.items():
                 self.assertEqual(item["status"], "ok", f"{name}: {item}")
+            for ident in (
+                "cli_git", "cli_dsh", "cli_agy", "cli_claude", "disk",
+                "repo_git", "origin_head", "main_branch", "harness_resume",
+            ):
+                self.assertIn(ident, by_id)
+            self.assertFalse(any(name.startswith("probe_") for name in by_id))
             self.assertIn("sk_muse_probe.py", by_id["muse_probes"]["message"])
             if log.exists():
                 called = log.read_text(encoding="utf-8")
@@ -810,6 +820,151 @@ class EnvTests(unittest.TestCase):
             self.assertNotIn("cp ", by_id["agents_local"]["fix"])
             self.assertEqual(by_id["telegram"]["status"], "warn")
             self.assertIn("notify.sh", by_id["telegram"]["fix"])
+
+    def test_env_probe_runs_installed_runner_probes_only_with_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, bin_dir, path, _, repo = setup_env(root)
+            (bin_dir / "dsh").unlink()
+            env = clean_env(home, PATH=path, XDG_CONFIG_HOME=home / ".config")
+            import sk_doctor
+
+            calls = []
+
+            def fake_probe(runner, script, repo_arg, out_dir, timeout=600):
+                calls.append((runner, script, str(repo_arg), str(out_dir)))
+                return sk_doctor._ok(f"probe_{runner}", f"probe {runner}: ok")
+
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+                sk_doctor, "_probe_runner", side_effect=fake_probe
+            ) as patched:
+                items = sk_doctor.run_env(repo, probe=True)
+                self.assertEqual(
+                    sorted(call[0] for call in calls),
+                    ["antigravity", "claude", "codex", "muse", "opencode"],
+                )
+                self.assertEqual(
+                    sorted(script for _, script, _, _ in calls),
+                    [
+                        "sk_antigravity_runner.py", "sk_claude_runner.py",
+                        "sk_codex_runner.py", "sk_muse_runner.py",
+                        "sk_opencode_runner.py",
+                    ],
+                )
+                by_id = {item["id"]: item for item in items}
+                self.assertNotIn("probe_dsh", by_id)
+                self.assertIn("probe_opencode", by_id)
+                self.assertEqual(by_id["probe_opencode"]["status"], "ok")
+                self.assertEqual(len(calls), 5)
+
+                calls.clear()
+                patched.reset_mock()
+                default_items = sk_doctor.run_env(repo, probe=False)
+                patched.assert_not_called()
+                self.assertEqual(calls, [])
+                self.assertFalse(
+                    any(item["id"].startswith("probe_") for item in default_items)
+                )
+
+    def test_env_redacts_secrets_in_telegram_and_probe_errors(self):
+        import sk_doctor
+
+        token = "123456789:" + "A" * 35
+        raw_error = (
+            f"falha token={token} Authorization: Bearer supersecreto123 "
+            "password=minhasenha"
+        )
+        with mock.patch.object(
+            sk_doctor,
+            "_run",
+            return_value=subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr=raw_error
+            ),
+        ):
+            telegram_item = sk_doctor._check_telegram()
+        self.assertEqual(telegram_item["status"], "warn")
+        self.assertIn("<REDACTED>", telegram_item["message"])
+        for secret in (token, "supersecreto123", "minhasenha"):
+            self.assertNotIn(secret, telegram_item["message"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "ev"
+            with mock.patch.object(
+                sk_doctor,
+                "_run",
+                return_value=subprocess.CompletedProcess(
+                    args=[], returncode=1, stdout="", stderr=raw_error
+                ),
+            ):
+                probe_item = sk_doctor._probe_runner(
+                    "opencode", "sk_opencode_runner.py", None, out_dir
+                )
+            self.assertEqual(probe_item["status"], "fail")
+            self.assertIn("<REDACTED>", probe_item["message"])
+            for secret in (token, "supersecreto123", "minhasenha"):
+                self.assertNotIn(secret, probe_item["message"])
+
+            payload_error = json.dumps({"ok": False, "error": raw_error})
+            with mock.patch.object(
+                sk_doctor,
+                "_run",
+                return_value=subprocess.CompletedProcess(
+                    args=[], returncode=1, stdout=payload_error, stderr=""
+                ),
+            ):
+                payload_item = sk_doctor._probe_runner(
+                    "codex", "sk_codex_runner.py", None, out_dir
+                )
+            self.assertEqual(payload_item["status"], "fail")
+            self.assertIn("<REDACTED>", payload_item["message"])
+            for secret in (token, "supersecreto123", "minhasenha"):
+                self.assertNotIn(secret, payload_item["message"])
+
+    def test_env_main_branch_mismatch_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root)
+            (repo / ".skipper.toml").write_text(
+                '[project]\nid = "projeto"\nname = "Projeto"\nmain_branch = "master"\n',
+                encoding="utf-8",
+            )
+            result = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                PATH=path,
+                XDG_CONFIG_HOME=home / ".config",
+            )
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            item = items_by_id(payload)["main_branch"]
+            self.assertEqual(item["status"], "fail")
+            self.assertIn("master", item["message"])
+            self.assertIn("main", item["message"])
+            self.assertTrue("main_branch" in item["fix"])
+
+    def test_env_origin_head_missing_warns_and_infers_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root)
+            subprocess.run(
+                ["git", "-C", str(repo), "symbolic-ref", "-d", "refs/remotes/origin/HEAD"],
+                env=clean_env(home),
+                check=True,
+                capture_output=True,
+            )
+            result = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home,
+                PATH=path,
+                XDG_CONFIG_HOME=home / ".config",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            by_id = items_by_id(payload)
+            self.assertEqual(by_id["origin_head"]["status"], "warn")
+            self.assertEqual(by_id["repo_git"]["status"], "ok")
+            self.assertEqual(by_id["main_branch"]["status"], "ok")
+            self.assertIn("origin/HEAD", by_id["origin_head"]["message"])
 
     def test_env_missing_stop_hook_fails_with_absolute_script_fix(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -42,9 +42,10 @@ detalhamento do doctor e do instalador está em
 
 ## Doctor
 
-O `sk_doctor.py` tem três subcomandos; todos aceitam `--json` e devolvem checklist humano com
-`✓`/`⚠`/`✗` (exit `0` sem `✗`, `1` com `✗`; avisos não falham). Todo comando de correção sai com
-caminho absoluto.
+O `sk_doctor.py` tem cinco subcomandos (`init`, `check`, `env`, `plan`, `apply`); todos aceitam
+`--json` e devolvem checklist humano com `✓`/`⚠`/`✗` (exit `0` sem `✗`, `1` com `✗`; avisos e
+perguntas não falham; uso/entrada inválida sai `2`). Todo comando de correção sai com caminho
+absoluto.
 
 ```bash
 # 1) Propõe .skipper.toml detectando stack, fila, docs, CI e origin/HEAD
@@ -54,8 +55,16 @@ python3 scripts/sk_doctor.py init --repo /caminho/absoluto/do/projeto --write
 # 2) Valida o adaptador (schema, caminhos, fila em queue.ref, comandos, guardrails, map, handoff)
 python3 scripts/sk_doctor.py check --repo /caminho/absoluto/do/projeto
 
-# 3) Confere skill/agentes globais, definições locais, CLIs, hook Stop, Telegram e cotas
+# 3) Confere skill/agentes globais, definições locais, CLIs dos runners, hook Stop, Telegram, disco e git
 python3 scripts/sk_doctor.py env --repo /caminho/absoluto/do/projeto
+python3 scripts/sk_doctor.py env --repo /caminho/absoluto/do/projeto --probe
+
+# 4) Detecta o repo e lista só as perguntas não dedutíveis (adaptador válido: lista vazia)
+python3 scripts/sk_doctor.py plan --repo /caminho/absoluto/do/projeto --json
+
+# 5) Aplica respostas, mostra o TOML final + diff e valida (sem criar run)
+python3 scripts/sk_doctor.py apply --repo /caminho/absoluto/do/projeto --answers /tmp/answers.json --json
+python3 scripts/sk_doctor.py apply --repo /caminho/absoluto/do/projeto --answers /tmp/answers.json --write
 ```
 
 `init` só imprime o TOML proposto; com `--write` grava `.skipper.toml` e recusa sobrescrever um
@@ -64,7 +73,10 @@ arquivo existente. Campos sem certeza — e toda heurística de docs, `lang` e `
 confere schema via `sk_config`, resolve a fila no `queue.ref` congelado, valida comandos no
 `PATH`/Makefile, avisa diretórios de código descobertos em `verify.map` e renderiza o golden do
 handoff. `env` usa `notify.sh --dry-run`, só consulta versão dos leitores de cota e apenas aponta os
-probes do Muse, sem executá-los.
+probes do Muse/CLIs; com `--probe` executa os probes caros dos runners instalados. `plan`/`apply`
+alimentam o modo `/skipper doctor` (`$skipper doctor`/`@skipper doctor`), em que o orquestrador
+pergunta na conversa uma por vez e só grava o adaptador com OK do autor (novo com `O_EXCL`;
+existente só com `--replace` via temporário + rename).
 
 ## Primeiro run
 
