@@ -6,6 +6,7 @@ try:
 except ImportError:
     import _failsafe  # noqa: F401
 
+import io
 import json
 import os
 import subprocess
@@ -13,7 +14,9 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 DOCTOR = SCRIPTS / "sk_doctor.py"
@@ -308,6 +311,49 @@ class PlanNewRepoTests(unittest.TestCase):
             self.assertIn("guardrails.reviewer_checks", questions["docs"]["fields"])
             self.assertFalse((repo / ".skipper.toml").exists())
             self.assertFalse((home / "Library").exists())
+
+    def test_plan_ignores_precedente_and_returns_complete_divergence_sentence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = make_new_repo(Path(tmp))
+            agents = repo / "AGENTS.md"
+            agents.write_text(
+                "# Regras\n\n## Guardrails\n\n"
+                "- sem dados de cliente em exemplos\n"
+                "- testes deterministicos\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "QUAL.md").write_text(
+                "# Qualidade\n\n§2 reuso.\n\n"
+                "bloco anterior. Precedente: `AndroidSeedBlockBehaviourTests` em\n",
+                encoding="utf-8",
+            )
+            result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            rule = payload["detected"]["docs"]["divergence_rule"]
+            self.assertFalse(rule["found"])
+            self.assertEqual(rule["source"], "default")
+            self.assertNotIn("Precedente", rule["text"])
+
+            agents.write_text(
+                "# Regras\n\n## Guardrails\n\n"
+                "- sem dados de cliente em exemplos\n"
+                "- testes deterministicos\n\n"
+                "Texto inicial. Em divergência entre a unidade e\n"
+                "SPEC.md, SPEC.md vence. Frase final.\n",
+                encoding="utf-8",
+            )
+            result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            rule = payload["detected"]["docs"]["divergence_rule"]
+            self.assertTrue(rule["found"])
+            self.assertEqual(
+                rule["text"],
+                "Em divergência entre a unidade e SPEC.md, SPEC.md vence.",
+            )
+            self.assertNotIn("Texto inicial", rule["text"])
+            self.assertNotIn("Frase final", rule["text"])
 
     def test_plan_new_repo_without_origin_head_asks_git_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -634,7 +680,7 @@ class ApplyTests(unittest.TestCase):
                 (repo / ".skipper.toml").read_text(encoding="utf-8"), after
             )
 
-    def test_apply_replace_never_follows_existing_symlink(self):
+    def test_apply_refuses_existing_symlink_with_clear_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, home = make_valid_repo(Path(tmp))
             victim = Path(tmp) / "victima.toml"
@@ -645,22 +691,68 @@ class ApplyTests(unittest.TestCase):
                 Path(tmp) / "answers.json",
                 {"commit_trailer": "Co-Authored-By: {model} <sintetico@example.test>"},
             )
-            result = run_doctor(
+            for extra in ([], ["--write"], ["--write", "--replace"]):
+                with self.subTest(extra=extra):
+                    result = run_doctor(
+                        [
+                            "apply", "--repo", str(repo), "--answers", str(answers),
+                            "--json", *extra,
+                        ],
+                        home,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    payload = json.loads(result.stdout)
+                    self.assertFalse(payload["written"])
+                    self.assertIn("symlink", payload["error"])
+                    self.assertIn("recusa", payload["error"])
+                    self.assertFalse(payload["ok"])
+                    failed = [item for item in payload["items"] if item["status"] == "fail"]
+                    self.assertEqual([item["id"] for item in failed], ["arquivo"])
+                    self.assertIn("symlink", failed[0]["message"])
+                    self.assertTrue(failed[0]["fix"].startswith("ls -l /"))
+                    self.assertTrue((repo / ".skipper.toml").is_symlink())
+                    self.assertEqual(victim.read_text(encoding="utf-8"), VALID_TOML)
+                    self.assertNotIn(
+                        "sintetico@example.test", victim.read_text(encoding="utf-8")
+                    )
+
+    def test_apply_normalizes_trailing_newline_before_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = make_valid_repo(Path(tmp))
+            original = VALID_TOML.rstrip("\n")
+            (repo / ".skipper.toml").write_text(original, encoding="utf-8")
+            answers = write_answers(Path(tmp) / "empty.json", {})
+            dry = run_doctor(
+                ["apply", "--repo", str(repo), "--answers", str(answers), "--json"],
+                home,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+            dry_payload = json.loads(dry.stdout)
+            self.assertTrue(dry_payload["changed"])
+            self.assertTrue(dry_payload["toml"].endswith("\n"))
+            self.assertTrue(dry_payload["diff"])
+            self.assertEqual(
+                (repo / ".skipper.toml").read_text(encoding="utf-8"), original
+            )
+            written = run_doctor(
                 [
                     "apply", "--repo", str(repo), "--answers", str(answers),
                     "--write", "--replace", "--json",
                 ],
                 home,
             )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertTrue(json.loads(result.stdout)["replaced"])
-            self.assertFalse((repo / ".skipper.toml").is_symlink())
-            self.assertTrue((repo / ".skipper.toml").is_file())
-            self.assertIn(
-                "sintetico@example.test",
+            self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
+            written_payload = json.loads(written.stdout)
+            self.assertTrue(written_payload["changed"])
+            self.assertTrue(written_payload["written"])
+            self.assertTrue(written_payload["replaced"])
+            self.assertEqual(
                 (repo / ".skipper.toml").read_text(encoding="utf-8"),
+                written_payload["toml"],
             )
-            self.assertEqual(victim.read_text(encoding="utf-8"), VALID_TOML)
+            self.assertTrue(
+                (repo / ".skipper.toml").read_text(encoding="utf-8").endswith("\n")
+            )
 
     def test_apply_validation_failure_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -857,6 +949,35 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(len(data["guardrails"]["reviewer_checks"]), 2)
             check = run_doctor(["check", "--repo", str(repo), "--json"], home)
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_apply_failure_in_preflight_sets_exit_code_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = make_valid_repo(Path(tmp))
+            answers = write_answers(Path(tmp) / "empty.json", {})
+            import sk_doctor
+
+            with mock.patch.object(
+                sk_doctor,
+                "_validate_candidate",
+                return_value=(
+                    [sk_doctor._ok("adapter", "proposta válida")],
+                    [sk_doctor._fail("preflight_simulado", "falha simulada no pré-voo")],
+                    None,
+                ),
+            ), redirect_stdout(io.StringIO()) as output:
+                code = sk_doctor.main(
+                    [
+                        "apply", "--repo", str(repo), "--answers",
+                        str(answers), "--json",
+                    ]
+                )
+            self.assertEqual(code, 1, output.getvalue())
+            payload = json.loads(output.getvalue())
+            self.assertEqual(payload["exit_code"], 1)
+            self.assertFalse(payload["ok"])
+            self.assertTrue(payload["validation"]["ok"])
+            self.assertFalse(payload["preflight"]["ok"])
+            self.assertFalse(payload["written"])
 
     def test_apply_human_output_prints_toml_and_diff(self):
         with tempfile.TemporaryDirectory() as tmp:

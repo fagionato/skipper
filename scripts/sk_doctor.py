@@ -1696,7 +1696,9 @@ def _cli_status(cli, *, check_auth=False):
     if proc is None:
         return _fail(ident, f"gh auth status falhou ao executar", fix=f"{shlex.quote(path)} auth login")
     if proc.returncode != 0:
-        detail = " ".join((proc.stderr or proc.stdout or "").split())[:200]
+        detail = _redact_secrets(
+            " ".join((proc.stderr or proc.stdout or "").split())
+        )[:200]
         return _fail(
             ident,
             f"gh não autenticado: {detail or f'saída {proc.returncode}'}",
@@ -1823,7 +1825,8 @@ def _check_telegram():
     if proc is None or proc.returncode != 0:
         detail = ""
         if proc is not None:
-            detail = " ".join((proc.stderr or proc.stdout or "").split())[:160]
+            raw_detail = " ".join((proc.stderr or proc.stdout or "").split())
+            detail = _redact_secrets(raw_detail)[:160]
         return _warn(
             "telegram",
             f"notify.sh --dry-run falhou{': ' + detail if detail else ''}",
@@ -2137,7 +2140,10 @@ def _probe_runner(runner, script, repo, out_dir, timeout=PROBE_TIMEOUT_S):
             or ""
         ).strip()
     if not detail:
-        detail = " ".join(((proc.stderr or "") + " " + text).split())[:200]
+        raw_detail = " ".join(((proc.stderr or "") + " " + text).split())
+        detail = _redact_secrets(raw_detail)[:200]
+    else:
+        detail = _redact_secrets(detail)
     return _fail(
         ident,
         f"probe {runner} falhou (exit {proc.returncode})"
@@ -2426,6 +2432,127 @@ def _read_text_limited(path, limit=200_000):
         return ""
 
 
+_DIVERGENCE_TERM_RE = re.compile(
+    r"\b(?:diverg[eê]ncias?|divergir|divergem|divergente|"
+    r"preced[eê]ncias?|preceder|precede)\b",
+    re.IGNORECASE,
+)
+_DIVERGENCE_WIN_RE = re.compile(
+    r"\b(?:vence|vencem|prevalece|prevalecem|precede|precedem)\b",
+    re.IGNORECASE,
+)
+_SECRET_PATTERNS = (
+    (re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{20,}\b"), "<REDACTED>"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer <REDACTED>"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "<REDACTED>"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "<REDACTED>"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "<REDACTED>"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "<REDACTED>"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "<REDACTED>"),
+    (
+        re.compile(r"(?i)(https?://[^/\s:@]+:)[^@\s]+(@)"),
+        r"\1<REDACTED>\2",
+    ),
+)
+_SECRET_KEY_RE = re.compile(
+    r"(?i)([\"']?(?:token|secret|password|passwd|api[_-]?key|"
+    r"access[_-]?token|refresh[_-]?token|client[_-]?secret|bot[_-]?token)"
+    r"[\"']?\s*[:=]\s*)([\"']?)([^\s\"',}]+)"
+)
+
+
+def _redact_secrets(text):
+    """Redige tokens/segredos em saídas de erro externas antes de copiá-las."""
+    result = str(text or "")
+    for pattern, replacement in _SECRET_PATTERNS:
+        result = pattern.sub(replacement, result)
+    result = _SECRET_KEY_RE.sub(
+        lambda match: match.group(1) + match.group(2) + "<REDACTED>",
+        result,
+    )
+    return result
+
+
+def _markdown_blocks(text):
+    blocks = []
+    current = []
+    fence = None
+
+    def flush():
+        nonlocal current
+        if current:
+            blocks.append(" ".join(current))
+            current = []
+
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        fence_match = re.match(r"^(`{3,}|~{3,})", line)
+        if fence_match:
+            flush()
+            fence = None if fence else fence_match.group(1)
+            continue
+        if fence:
+            continue
+        if not line or re.match(r"^#{1,6}\s+", line):
+            flush()
+            continue
+        if re.match(r"^(?:[-*+]|\d+[.)])\s+", line):
+            flush()
+            blocks.append(line)
+            continue
+        if line.startswith((">", "|")):
+            flush()
+            blocks.append(line.lstrip("> ").strip())
+            continue
+        current.append(line)
+    flush()
+    return blocks
+
+
+def _sentence_around(text, start, end):
+    boundaries = list(re.finditer(r"[.!?](?=\s|$)", text))
+    begin = 0
+    for item in boundaries:
+        if item.end() <= start:
+            begin = item.end()
+        else:
+            break
+    finish = len(text)
+    for item in boundaries:
+        if item.start() >= end:
+            finish = item.end()
+            break
+    return text[begin:finish].strip()
+
+
+def _detect_divergence_rule(repo, docs):
+    candidates = []
+    for key in ("agent_rules", "spec", "quality", "development"):
+        raw = str((docs or {}).get(key) or "").strip()
+        if raw:
+            rel = re.split(r"[\s,]", raw, maxsplit=1)[0]
+            if rel and rel not in candidates:
+                candidates.append(rel)
+    for rel in _repo_markdown_paths(repo, docs):
+        if rel not in candidates:
+            candidates.append(rel)
+    for rel in candidates:
+        text = _read_text_limited(repo / rel)
+        for block in _markdown_blocks(text):
+            normalized = re.sub(r"\s+", " ", block).strip()
+            if not normalized:
+                continue
+            for match in _DIVERGENCE_TERM_RE.finditer(normalized):
+                sentence = _sentence_around(normalized, match.start(), match.end())
+                if not _DIVERGENCE_WIN_RE.search(sentence):
+                    continue
+                sentence = re.sub(
+                    r"^(?:[-*+]|\d+[.)])\s+", "", sentence
+                ).strip()
+                return {"found": True, "text": sentence, "source": rel}
+    return {"found": False, "text": DEFAULT_DIVERGENCE_RULE, "source": "default"}
+
+
 def _repo_markdown_paths(repo, docs=None):
     found = []
     for name in (
@@ -2505,32 +2632,6 @@ def _detect_platforms(repo, stacks):
         kind = "desconhecida"
     names = [name for name, flag in (("ios", ios), ("android", android), ("web", web)) if flag]
     return {"ios": ios, "android": android, "web": web, "kind": kind, "names": names}
-
-
-def _detect_divergence_rule(repo, docs):
-    candidates = []
-    for key in ("agent_rules", "spec", "quality", "development"):
-        raw = str((docs or {}).get(key) or "").strip()
-        if raw:
-            rel = re.split(r"[\s,]", raw, maxsplit=1)[0]
-            if rel and rel not in candidates:
-                candidates.append(rel)
-    for rel in _repo_markdown_paths(repo, docs):
-        if rel not in candidates:
-            candidates.append(rel)
-    for rel in candidates:
-        text = _read_text_limited(repo / rel)
-        for line in text.splitlines():
-            clean = line.strip()
-            if not clean or len(clean) < 10 or len(clean) > 400:
-                continue
-            low = clean.lower()
-            if (
-                ("diverg" in low or "preced" in low)
-                and any(word in low for word in ("vence", "prevalece", "precede"))
-            ):
-                return {"found": True, "text": clean, "source": rel}
-    return {"found": False, "text": DEFAULT_DIVERGENCE_RULE, "source": "default"}
 
 
 def _detect_guardrails(repo, docs):
@@ -4443,6 +4544,33 @@ def cmd_apply(args):
     existing_text = None
     existing_dict = {}
     if configured_before:
+        if adapter_path.is_symlink():
+            message = (
+                f"{adapter_path} é symlink; apply recusa ler ou gravar symlink existente"
+            )
+            payload = {
+                "command": "apply",
+                "schema": DOCTOR_SCHEMA,
+                "repo": str(repo),
+                "path": str(adapter_path),
+                "ok": False,
+                "exit_code": 1,
+                "error": message,
+                "changed": False,
+                "written": False,
+                "replaced": False,
+                "counts": {"ok": 0, "warn": 0, "fail": 1},
+                "items": [_fail(
+                    "arquivo",
+                    message,
+                    fix=f"ls -l {shlex.quote(str(adapter_path))}",
+                )],
+            }
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                _print_checklist(payload["items"])
+            return 1
         if adapter_path.is_dir():
             payload = {
                 "command": "apply",
@@ -4452,6 +4580,9 @@ def cmd_apply(args):
                 "ok": False,
                 "exit_code": 1,
                 "error": f"{adapter_path} existe e é diretório",
+                "changed": False,
+                "written": False,
+                "replaced": False,
                 "counts": {"ok": 0, "warn": 0, "fail": 1},
                 "items": [_fail(
                     "arquivo",
@@ -4464,9 +4595,27 @@ def cmd_apply(args):
             else:
                 _print_checklist(payload["items"])
             return 1
+        fd = None
         try:
-            existing_text = adapter_path.read_text(encoding="utf-8")
+            fd = os.open(
+                adapter_path,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+            )
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                fd = None
+                existing_text = handle.read()
         except OSError as exc:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if getattr(exc, "errno", None) == errno.ELOOP:
+                message = (
+                    f"{adapter_path} é symlink; apply recusa ler ou gravar symlink existente"
+                )
+            else:
+                message = f"não foi possível ler {adapter_path}: {exc}"
             payload = {
                 "command": "apply",
                 "schema": DOCTOR_SCHEMA,
@@ -4474,11 +4623,14 @@ def cmd_apply(args):
                 "path": str(adapter_path),
                 "ok": False,
                 "exit_code": 1,
-                "error": f"não foi possível ler {adapter_path}: {exc}",
+                "error": message,
+                "changed": False,
+                "written": False,
+                "replaced": False,
                 "counts": {"ok": 0, "warn": 0, "fail": 1},
                 "items": [_fail(
                     "arquivo",
-                    f"não foi possível ler {adapter_path}: {exc}",
+                    message,
                     fix=f"ls -ld {shlex.quote(str(adapter_path))}",
                 )],
             }
@@ -4498,6 +4650,9 @@ def cmd_apply(args):
                 "ok": False,
                 "exit_code": 1,
                 "error": f"{adapter_path} existente não é TOML válido: {exc}",
+                "changed": False,
+                "written": False,
+                "replaced": False,
                 "counts": {"ok": 0, "warn": 0, "fail": 1},
                 "items": [_fail(
                     "adapter",
@@ -4528,6 +4683,8 @@ def cmd_apply(args):
             print(f"sk_doctor: {exc}", file=sys.stderr)
         return 2
 
+    if not final_text.endswith("\n"):
+        final_text += "\n"
     if configured_before:
         changed = existing_text != final_text
         diff_text = "".join(difflib.unified_diff(
@@ -4540,8 +4697,6 @@ def cmd_apply(args):
     else:
         changed = True
         diff_text = None
-    if not final_text.endswith("\n"):
-        final_text += "\n"
 
     validation_items = []
     preflight_items = []
@@ -4669,7 +4824,7 @@ def cmd_apply(args):
     if preflight_items:
         all_items.extend(preflight_items)
     all_items.extend(write_items)
-    if not validation_ok:
+    if not validation_ok or not preflight_ok:
         code = 1
     elif write_code:
         code = write_code

@@ -866,6 +866,60 @@ class EnvTests(unittest.TestCase):
                     any(item["id"].startswith("probe_") for item in default_items)
                 )
 
+    def test_env_redacts_secrets_in_telegram_and_probe_errors(self):
+        import sk_doctor
+
+        token = "123456789:" + "A" * 35
+        raw_error = (
+            f"falha token={token} Authorization: Bearer supersecreto123 "
+            "password=minhasenha"
+        )
+        with mock.patch.object(
+            sk_doctor,
+            "_run",
+            return_value=subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr=raw_error
+            ),
+        ):
+            telegram_item = sk_doctor._check_telegram()
+        self.assertEqual(telegram_item["status"], "warn")
+        self.assertIn("<REDACTED>", telegram_item["message"])
+        for secret in (token, "supersecreto123", "minhasenha"):
+            self.assertNotIn(secret, telegram_item["message"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "ev"
+            with mock.patch.object(
+                sk_doctor,
+                "_run",
+                return_value=subprocess.CompletedProcess(
+                    args=[], returncode=1, stdout="", stderr=raw_error
+                ),
+            ):
+                probe_item = sk_doctor._probe_runner(
+                    "opencode", "sk_opencode_runner.py", None, out_dir
+                )
+            self.assertEqual(probe_item["status"], "fail")
+            self.assertIn("<REDACTED>", probe_item["message"])
+            for secret in (token, "supersecreto123", "minhasenha"):
+                self.assertNotIn(secret, probe_item["message"])
+
+            payload_error = json.dumps({"ok": False, "error": raw_error})
+            with mock.patch.object(
+                sk_doctor,
+                "_run",
+                return_value=subprocess.CompletedProcess(
+                    args=[], returncode=1, stdout=payload_error, stderr=""
+                ),
+            ):
+                payload_item = sk_doctor._probe_runner(
+                    "codex", "sk_codex_runner.py", None, out_dir
+                )
+            self.assertEqual(payload_item["status"], "fail")
+            self.assertIn("<REDACTED>", payload_item["message"])
+            for secret in (token, "supersecreto123", "minhasenha"):
+                self.assertNotIn(secret, payload_item["message"])
+
     def test_env_main_branch_mismatch_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
