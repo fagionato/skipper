@@ -679,9 +679,28 @@ regra já decide nem para desempatar com o autor. Registre cada chamada em
    cache_read/cache_write/reasoning —, turnos, janela, rodadas, achados por severidade e
    veredito, PR, avisos; ausência é `null`, nunca zero nem estimativa; fontes: Claude,
    OpenCode, Codex, Muse e DSH; não imprime prompt/resposta/credencial). `report` monta a
-   tabela do run; `summary` agrega entre runs (`--root`/`--repo`/`--compute-missing`);
-   `escaped --run "$RUN_DIR" --bug-reports <arquivo>` é a heurística de bugs que citam
-   unidades/PRs entregues. Não leia o JSON inteiro de volta: use `report` no relatório.
+   tabela do run e recalcula na hora, sem regravar o run, unidades sem `metrics/<ID>.json`
+   no schema atual (arquivo antigo não segura valores vencidos); `summary` agrega entre
+   runs (`--root`/`--repo`/`--compute-missing`); `escaped --run "$RUN_DIR" --bug-reports
+   <arquivo>` é a heurística de bugs que citam unidades/PRs entregues. Não leia o JSON
+   inteiro de volta: use `report` no relatório.
+
+   **Rodadas rev/fix (regra do estado real):** rodada de revisão é a concluída —
+   `state.reviews` (`cycles[].rounds` com `status: completed` nas chaves `<ID>`/`<ID>#etapa`,
+   mais `legacy_rounds` importados) e `delivery.reviews` (`status: completed`). Tentativa
+   reservada/em andamento, cancelada ou falha não conta. Rodada de correção no Android é
+   `delivery.correction_round` (contador corrente do orçamento); sem `delivery`, soma-se
+   `rounds.fix` das etapas do plano de bug e/ou do contador legado. Unidade antiga sem
+   `state.reviews` nem `delivery` usa `queue[i].rounds` como antes.
+
+   **Revisor Claude (nativo/headless):** `runner: claude-native`, `claude-cli-*` e
+   `claude` contam como Claude; lê-se `verification.transcript` (inclusive sem `session`)
+   ou o transcript do subagente pelo `session`/agentId (`projects/*/*/subagents/agent-<id>.jsonl`)
+   ou da sessão headless pelo UUID (`projects/*/<uuid>.jsonl`). Sem transcript disponível,
+   `tokens: null` com aviso claro — nunca erro nem estimativa. Se `queue[i].agents` não
+   registra revisor, `collect`/`report` reconstroem uma entrada por rodada concluída de
+   `state.reviews`/`delivery.reviews` a partir de `result_file` (usa `runner`/`session`/
+   `transcript`); rodada sem transcript fica `n/d` com aviso e o papel fica marcado parcial.
 
 ## 7. Fechamento da unidade — PR, merge, QA
 

@@ -36,7 +36,7 @@ sentinela) ficam na referência S6d.
 │   ├── test-gate-<cand>-<n>.log     # prova do gate do candidato Android
 │   ├── final-<review-id>.json       # resultado imutável da revisão final nativa
 │   └── integration-<cand>-<n>-<sufixo>.log
-├── metrics/                   # <ID>.json por unidade (`sk_metrics.py collect --write`)
+├── metrics/                   # <ID>.json por unidade (`sk_metrics.py collect --write`; schema anterior é recalculado na hora pelo `report`, sem regravar)
 ├── quota-samples/             # última leitura capturada por provedor (validade 5 min)
 └── pr-<unidade>.md            # corpo de PR montado pelo orquestrador
 ```
@@ -167,7 +167,7 @@ Campos gravados por `init` a partir do envelope (ou do formato antigo de fila):
   "brief_path": null, "report_path": null, "review_path": null,
   "agents": [],                        // [{role, runner, session, model, effort, mission,
                                        //   started_at, ended_at, result_file, call?, verified?, ...}]
-  "rounds": {"review": 0, "fix": 0},   // contador legado/apresentação; revisão regular nova vive em state.reviews
+  "rounds": {"review": 0, "fix": 0},   // contador legado/apresentação; revisão regular nova vive em state.reviews; métricas derivam rodadas concluídas de state.reviews/delivery (runbook §6.7)
   "user_test": null,                   // {needed, checklist:[{item, how}], awaiting, id?, approved?, ...}
   "design_review": null,               // projeção do gate de desenho Android (fonte: delivery)
   "notes": ""

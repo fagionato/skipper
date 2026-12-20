@@ -272,12 +272,16 @@ declare 0% e não pule a pausa quando outra fonte conhecida estiver bloqueada.
 ### Métricas no DSH
 
 As métricas dos papéis lançados pelo runner Codex vêm do rollout do Codex (`token_count` em
-`$CODEX_HOME/sessions`); os agentes nativos DSH/Paseo não expõem ID de sessão no estado e são
-atribuídos pelo fim do agente (`started_at`/`ended_at`/`result_file`) à sessão em
-`$DSH_HOME/sessions/--<cwd>--/session-<uuid>/session.v4.jsonl.zstd` mais próxima, sem repetir
+`$CODEX_HOME/sessions`). O DSH identifica a sessão como `session-<uuid>` no `sessionId` dos eventos
+`dsh --json` e em `queue[i].agents[].session`; o helper `sk_metrics.py collect` reconhece esse
+formato e soma o consumo de **todas as execuções da mesma sessão** (implementação e correções, todos os arquivos de
+`<RUN_DIR>/evidence/*.jsonl` com aquele `sessionId`, lendo `status`/`step_end` + `usage`). Sem
+evidência no run, cai no log da sessão em
+`$DSH_HOME/sessions/--<cwd>--/session-<uuid>/session.v4.jsonl.zstd` (`assistant/message usage`,
+`zstd -dc`; sem o binário, `n/d`). Agentes antigos sem `session` continuam atribuídos pelo fim
+(`started_at`/`ended_at`/`result_file`) à sessão `.zstd` mais próxima da worktree, sem repetir
 arquivo; duas sessões equidistantes ou log ausente viram `tokens: null` com aviso (nunca
 estimativa). Registre `runner: "dsh"` (ou `runner: "dsh headless"`/`runner: "codex"` conforme o
-lançamento) e os três campos em `queue[i].agents`; o helper `sk_metrics.py collect --run "$RUN_DIR"
---unit <ID> --write` lê só `assistant/message usage` do `.zstd` (`zstd -dc`; sem o binário, `n/d`).
-O Muse headless normal resolvido por UUID no estado usa `session.jsonl` do Muse; sem UUID cai na
-atribuição por fim da worktree.
+lançamento), `session`, `model`, `effort`, `started_at`, `ended_at` e `result_file` em
+`queue[i].agents`. O Muse headless normal resolvido por UUID no estado usa `session.jsonl` do
+Muse; sem UUID cai na atribuição por fim da worktree.

@@ -145,8 +145,10 @@ e o diretório `.material/` (no pré-voo, em `--out-dir`). `sk_opencode_runner.p
 orquestrador precisar transcrever o caminho; saves genéricos não releem `result_file` e
 caminhos fora do `$RUN_DIR` são ignorados. O transcript headless fica em
 `projects/*/<session>.jsonl`, não no caminho de subagente nativo
-(`projects/*/*/subagents/agent-<id>.jsonl`); sem `result_file`/transcript a coleta pode devolver
-`tokens: null` com aviso, nunca estimativa.
+(`projects/*/*/subagents/agent-<id>.jsonl`). `runner: claude-native`/`claude-cli-*` são
+reconhecidos como Claude; a coleta aceita `verification.transcript` mesmo sem `session`
+(transcrição de revisor nativo) e, na falta de transcript/localização, devolve `tokens: null`
+com aviso claro, nunca erro nem estimativa.
 
 Cota bloqueada (saída `10`) não inicia a chamada nem aciona fallback; siga a pausa do harness
 ([`harness-opencode.md`](harness-opencode.md) § Cota e pausa no OpenCode e

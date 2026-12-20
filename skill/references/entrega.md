@@ -266,7 +266,10 @@ caches preservando worktree/branch; integração concorrente via `integration-*`
 
 Tentativa avulsa e identificada, vinculada ao candidato/PR/SHA; não usa `--review-round` e
 não herda aprovação de tentativa anterior. Cada tentativa tem id próprio e resultado
-imutável com digest SHA-256.
+imutável com digest SHA-256. As métricas contam em `rounds.review` as revisões finais
+concluídas (`status: completed`), usam `delivery.correction_round` como rodadas de correção e,
+quando `queue[i].agents` não tem revisor registrado, derivam uma entrada de revisor por rodada
+concluída (`state.reviews`/`delivery.reviews` + `result_file`) — sem transcript, `n/d` com aviso.
 
 - **Revisor nativo:**
 
