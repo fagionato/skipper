@@ -287,16 +287,37 @@ class F3PromptGoldenTests(unittest.TestCase):
         self.assertIsNotNone(sk_unit.REVIEW_VERDICT_RE.search(prompt))
         self.assertIn("## Veredito\nAPROVAR", prompt)
         self.assertIn("## Veredito\nMUDANÇAS NECESSÁRIAS", prompt)
+        self.assertNotIn("sk_unit.py review-report", prompt)
+        self.assertIn("sk_unit.py review-final --native-result", prompt)
 
     def test_reviewer_round_without_previous_sha_fails_closed(self):
         tmp, _root, run_dir = build_prompt_fixture()
         self.addCleanup(tmp.cleanup)
         state = sk_state.load_state(run_dir)
-        state["reviews"]["US-001"]["cycles"][-1]["rounds"][0].pop("head_sha")
+        previous = state["reviews"]["US-001"]["cycles"][-1]["rounds"][0]
+        previous.pop("head_sha")
+        previous["completed_at"] = "2026-01-02T03:04:05Z"
         sk_state.save_state(run_dir, state)
         proc = render_cli("reviewer_round", run_dir, "--round", "2")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("run.previous_sha", proc.stderr)
+
+    def test_reviewer_round_ambiguous_unrounded_findings_fail_closed(self):
+        tmp, _root, run_dir = build_prompt_fixture()
+        self.addCleanup(tmp.cleanup)
+        state = sk_state.load_state(run_dir)
+        for finding in state["queue"][0]["findings"]:
+            finding.pop("round")
+        state["reviews"]["US-001"]["cycles"][-1]["rounds"][1]["status"] = "completed"
+        sk_state.save_state(run_dir, state)
+        # Rodada 2 usa a rodada 1 como anterior: fallback sem `round` não é ambíguo.
+        proc = render_cli("reviewer_round", run_dir, "--round", "2")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("src.txt:1", proc.stdout)
+        # Rodada 3 teria a rodada 2 como anterior: achados sem `round` são ambíguos.
+        proc = render_cli("reviewer_round", run_dir, "--round", "3")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("achados sem campo `round`", proc.stderr)
 
     def test_boundaries_fail_closed(self):
         tmp, _root, run_dir = build_prompt_fixture()
@@ -389,6 +410,39 @@ class F3ReviewReportTests(Base):
         self.fails("review-report", "review_immutable", "US-001", "--round", "1",
                    "--text-file", str(other))
         self.assertIn("APROVAR", (self.run_dir / "report-reviewer-1.md").read_text(encoding="utf-8"))
+
+    def test_review_report_never_overwrites_existing_different_bytes_any_status(self):
+        # Rodada reservada/vinculada (ainda não concluída): mesma bytes idempotente, outro falha.
+        self.start_round()
+        same = self.root / "same.md"
+        same.write_text("## Veredito\nAPROVAR\n", encoding="utf-8")
+        self.ok("review-report", "US-001", "--round", "1", "--text-file", str(same))
+        self.ok("review-report", "US-001", "--round", "1", "--text-file", str(same))
+        other = self.root / "other.md"
+        other.write_text("## Veredito\nMUDANÇAS NECESSÁRIAS\n", encoding="utf-8")
+        self.fails("review-report", "review_immutable", "US-001", "--round", "1",
+                   "--text-file", str(other))
+        self.assertEqual((self.run_dir / "report-reviewer-1.md").read_text(encoding="utf-8"),
+                         same.read_text(encoding="utf-8"))
+        # Sem rodada no estado (review-begin ausente): arquivo existente também é protegido.
+        path2 = self.run_dir / "report-reviewer-2.md"
+        path2.write_text("## Veredito\nAPROVAR\n", encoding="utf-8")
+        self.fails("review-report", "review_immutable", "US-001", "--round", "2",
+                   "--text-file", str(other))
+        self.assertEqual(path2.read_text(encoding="utf-8"), "## Veredito\nAPROVAR\n")
+        self.ok("review-report", "US-001", "--round", "2", "--text-file", str(same))
+        # Rodada concluída em estado antigo/migrado sem report_sha256: também protegida.
+        state = sk_state.load_state(self.run_dir)
+        state["reviews"]["US-001"]["cycles"][-1]["rounds"].append(
+            {"round": 3, "status": "completed", "report_sha256": None,
+             "result": "approved", "report": str(self.run_dir / "report-reviewer-3.md")}
+        )
+        sk_state.save_state(self.run_dir, state)
+        path3 = self.run_dir / "report-reviewer-3.md"
+        path3.write_text("## Veredito\nAPROVAR\n", encoding="utf-8")
+        self.fails("review-report", "review_immutable", "US-001", "--round", "3",
+                   "--text-file", str(other))
+        self.assertEqual(path3.read_text(encoding="utf-8"), "## Veredito\nAPROVAR\n")
 
 
 class F3NativeResultTests(Base):
@@ -499,6 +553,25 @@ class F3NativeResultTests(Base):
             "review-final", "review_stale", "US-001", "--native-result",
             "--review-id", "outra-tentativa", "--text-file", str(good),
         )
+
+    def test_text_file_and_started_at_rejected_with_non_native_modes(self):
+        self.native_ready()
+        text_file = self.write_text()
+        cases = (
+            ("--start", "--text-file", str(text_file)),
+            ("--start", "--started-at", "2026-01-02T03:04:05Z"),
+            ("--cancel", "tid", "--text-file", str(text_file)),
+            ("--cancel", "tid", "--started-at", "2026-01-02T03:04:05Z"),
+            ("--triage", "tid", "--text-file", str(text_file)),
+            ("--triage", "tid", "--started-at", "2026-01-02T03:04:05Z"),
+        )
+        for extra in cases:
+            with self.subTest(extra=extra):
+                code, out = self.call("review-final", "US-001", *extra)
+                self.assertEqual(code, 2, out)
+                self.assertFalse(out["ok"])
+                self.assertEqual(out["failed"]["check"], "uso_ou_ambiente")
+        self.assertEqual(self.state()["delivery"]["reviews"], [])
 
     def test_native_result_records_dirty_worktree_and_finish_marks_failed(self):
         wt = self.native_ready()
