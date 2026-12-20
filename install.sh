@@ -81,20 +81,31 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ ! -f "$SKILL_SRC/SKILL.md" ]; then
-  echo "✗ skill não encontrada em $SKILL_SRC (SKILL.md ausente)" >&2
-  exit 1
-fi
-
 # Pré-condição fail closed: o checkout precisa ter os scripts que a skill,
 # o doctor e os runners externos usam (RUNTIME_FILES + RUNNER_CLIS + doctor).
 if [ "$UNINSTALL" != 1 ]; then
-missing_required="$(python3 -B - "$REPO_ROOT" <<'PY'
+  if [ ! -f "$SKILL_SRC/SKILL.md" ]; then
+    echo "✗ skill não encontrada em $SKILL_SRC (SKILL.md ausente)" >&2
+    exit 1
+  fi
+  preflight_rc=0
+  missing_required="$(python3 -B - "$REPO_ROOT" <<'PY'
 import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
 scripts = root / "scripts"
+missing = []
+for directory in ("queue_parsers", "delivery_profiles"):
+    path = scripts / directory
+    if not path.is_dir():
+        missing.append(f"{directory}/")
+    elif not any(path.glob("*.py")):
+        missing.append(f"{directory}/*.py")
+if missing:
+    print("\n".join(missing))
+    raise SystemExit(0)
+
 sys.path.insert(0, str(scripts))
 try:
     import sk_doctor
@@ -108,26 +119,27 @@ required.update(script for _, _, script in sk_doctor.RUNNER_CLIS)
 required.add("sk_doctor.py")
 required.add("sk_state.py")
 missing = sorted(name for name in required if not (scripts / name).is_file())
-for directory in ("queue_parsers", "delivery_profiles"):
-    if not (scripts / directory).is_dir():
-        missing.append(f"{directory}/")
 print("\n".join(missing))
 PY
-)"
-if [ -n "$missing_required" ]; then
-  case "$missing_required" in
-    import:*)
-      echo "✗ não foi possível validar o checkout em $REPO_ROOT: ${missing_required#import:}" >&2
-      ;;
-    *)
-      echo "✗ checkout incompleto em $REPO_ROOT; faltam itens em scripts/:" >&2
-      while IFS= read -r name; do
-        [ -n "$name" ] && echo "  - $name" >&2
-      done <<< "$missing_required"
-      ;;
-  esac
-  exit 1
-fi
+)" || preflight_rc=$?
+  if [ "$preflight_rc" -ne 0 ]; then
+    echo "✗ não foi possível validar o checkout em $REPO_ROOT: preflight python3 saiu $preflight_rc" >&2
+    exit 1
+  fi
+  if [ -n "$missing_required" ]; then
+    case "$missing_required" in
+      import:*)
+        echo "✗ não foi possível validar o checkout em $REPO_ROOT: ${missing_required#import:}" >&2
+        ;;
+      *)
+        echo "✗ checkout incompleto em $REPO_ROOT; faltam itens em scripts/:" >&2
+        while IFS= read -r name; do
+          [ -n "$name" ] && echo "  - $name" >&2
+        done <<< "$missing_required"
+        ;;
+    esac
+    exit 1
+  fi
 fi
 
 expand_home() {
