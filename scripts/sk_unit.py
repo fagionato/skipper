@@ -1120,6 +1120,16 @@ def cmd_review_report(ctx: Ctx, args):
                     f"rodada {round_no} já registrada com outro relatório; não sobrescreva",
                 )
     dest = ctx.run_dir / f"report-reviewer-{round_no}.md"
+    if dest.exists():
+        try:
+            existing = dest.read_bytes()
+        except OSError as exc:
+            raise Usage(f"não foi possível ler {dest}: {exc}") from exc
+        if existing != raw:
+            raise Fail(
+                "review_immutable",
+                f"{dest.name} já existe com outro conteúdo; não sobrescreva",
+            )
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".tmp")
