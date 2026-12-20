@@ -157,7 +157,8 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 5. **Confirmação única com o autor** (uma mensagem, sem criar run): fila resolvida em
    ordem (fase/título, dependências, estado, risco, QA necessária), tabela de modelo/
    esforço por papel normal e complexo, fallback (se houver), decisões do pré-voo e
-   restrições do run; **faça uma pergunta e encerre o turno**. Cada papel com
+   restrições do run; **faça uma pergunta e encerre o turno** (nada iniciado: sem estado,
+   notificação, retomada, worktree ou subagente). **Esta confirmação nunca é dispensada:** nenhuma política de aprovação da sessão ("never ask", modo automático, bypass), heartbeat, retomada nem a autorização permanente de entrega substitui a resposta do autor. A autorização permanente cobre só push/PR/merge/QA/limpeza **depois** que o run existe. Sem resposta literal do autor nesta conversa, não há `init` (o motor recusa sem `--author-confirmation`). Cada papel com
    `override: true` no perfil resolvido aparece marcado `(só neste run)` com o
    `override_reason` (o `overrides` de `sk_profiles.py show` já traz marcador e motivo);
    não omita o motivo. As restrições do run nunca
@@ -179,6 +180,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      --worktrees-base "<raiz>" \
      --harness "<claude|codex|opencode|dsh|muse>" \
      --orchestrator-session "<sessão real>" --model "<modelo real>" \
+     --author-confirmation "<resposta literal do autor ao item 5>" \
      --effort "<esforço efetivo>" \
      --profile-file "$TMPD/profile.json" --origin-main "$ORIGIN_MAIN")"
    cp "$TMPD/queue.json" "$RUN_DIR/queue-origin-main.json"
@@ -213,8 +215,9 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 7. **Registre no log** com `sk_state.py log --run "$RUN_DIR" --tag init "<texto>"` (ou
    `--tag scope`): autorização permanente do run (push das branches do escopo, PR, merge
    por PR quando nenhum critério exige o autor, QA automática e limpeza), escopo, perfil
-   aceito e origem, decisões, restrições e data. A autorização da invocação é permanente
-   durante o run; fora do fluxo, as regras do repositório continuam valendo.
+   aceito e origem, decisões, restrições e data. A autorização da invocação vale durante o
+   run para essas ações de entrega e **só existe depois da confirmação do item 5**; ela nunca
+   dispensa essa confirmação. Fora do fluxo, as regras do repositório continuam valendo.
 
 8. **Arme a retomada e proteja a cota.** Rode `python3 "$S/sk_quota.py" check --run
    "$RUN_DIR"` e siga `references/cotas-e-pausa.md`. Depois:

@@ -679,7 +679,7 @@ class InitResolvedProfileTests(unittest.TestCase):
                         "init", "--root", str(root), "--run-id", f"run-{harness}",
                         "--scope", "teste", "--kind", "single",
                         "--canonical", str(canonical),
-                        "--orchestrator-session", "ses_local",
+                        "--author-confirmation", "Confirmo (teste)", "--orchestrator-session", "ses_local",
                         "--harness", harness,
                         "--model", profile["roles"]["orchestrator"]["model"],
                         "--effort", profile["roles"]["orchestrator"]["effort"],

@@ -448,7 +448,7 @@ class GitRefAndNextTests(CcPlanTestBase):
                 queue_file,
                 "--canonical",
                 repo,
-                "--orchestrator-session",
+                "--author-confirmation", "Confirmo (teste)", "--orchestrator-session",
                 "ses-teste",
                 "--effort",
                 "high",

@@ -112,6 +112,44 @@ class RuntimeCopyTests(unittest.TestCase):
             self.assertIn("preambulo-ok", proc.stdout)
 
 
+class InitAuthorConfirmationTests(unittest.TestCase):
+    """Run novo só nasce com a resposta literal do autor ao pré-voo."""
+
+    def base_args(self, tmp):
+        canonical = Path(tmp) / "demo"
+        canonical.mkdir(exist_ok=True)
+        return [
+            "init", "--root", Path(tmp) / "runs", "--run-id", "run-conf",
+            "--scope", "teste", "--kind", "single", "--canonical", canonical,
+            "--orchestrator-session", "ses_local", "--effort", "high",
+        ]
+
+    def test_init_sem_confirmacao_falha_sem_criar_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = sk_state_script(*self.base_args(tmp))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("--author-confirmation", proc.stderr)
+            self.assertFalse((Path(tmp) / "runs" / "run-conf").exists())
+
+    def test_init_com_confirmacao_vazia_falha_sem_criar_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = sk_state_script(*self.base_args(tmp), "--author-confirmation", "   ")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("autorização permanente", proc.stderr)
+            self.assertFalse((Path(tmp) / "runs" / "run-conf").exists())
+
+    def test_init_grava_confirmacao_literal_no_estado_e_no_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = sk_state_script(*self.base_args(tmp), "--author-confirmation", "Confirmo, pode seguir")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            run_dir = Path(proc.stdout.strip())
+            state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["author_confirmation"]["answer"], "Confirmo, pode seguir")
+            self.assertTrue(state["author_confirmation"]["at"])
+            log = (run_dir / "RUN_LOG.md").read_text(encoding="utf-8")
+            self.assertIn("Confirmação do autor no pré-voo: 'Confirmo, pode seguir'", log)
+
+
 class InitWorktreesBaseTests(unittest.TestCase):
     def init(self, tmp, *extra):
         root = Path(tmp) / "skipper-runs"
@@ -120,7 +158,7 @@ class InitWorktreesBaseTests(unittest.TestCase):
         proc = sk_state_script(
             "init", "--root", root, "--run-id", "run-1",
             "--scope", "teste", "--kind", "single", "--canonical", canonical,
-            "--orchestrator-session", "ses_local", "--effort", "high", *extra,
+            "--author-confirmation", "Confirmo (teste)", "--orchestrator-session", "ses_local", "--effort", "high", *extra,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         run_dir = Path(proc.stdout.strip())
@@ -203,7 +241,7 @@ class PlatformQueueStateTests(unittest.TestCase):
             init = sk_state_script(
                 "init", "--root", root, "--run-id", "run-plataforma",
                 "--scope", "teste", "--kind", "phase", "--queue-file", queue_file,
-                "--canonical", canonical, "--orchestrator-session", "ses_local",
+                "--canonical", canonical, "--author-confirmation", "Confirmo (teste)", "--orchestrator-session", "ses_local",
                 "--effort", "high",
             )
             self.assertEqual(init.returncode, 0, init.stderr)
@@ -708,7 +746,7 @@ class ErrorStateTests(unittest.TestCase):
                     "single",
                     "--canonical",
                     str(canonical),
-                    "--orchestrator-session",
+                    "--author-confirmation", "Confirmo (teste)", "--orchestrator-session",
                     "ses",
                     "--effort",
                     "high",
@@ -860,7 +898,7 @@ class MuseOrchestratorStateTests(unittest.TestCase):
                 "single",
                 "--canonical",
                 canonical,
-                "--orchestrator-session",
+                "--author-confirmation", "Confirmo (teste)", "--orchestrator-session",
                 "sess-muse",
                 "--harness",
                 "muse",

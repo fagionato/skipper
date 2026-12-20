@@ -40,6 +40,7 @@ modelo/esforço efetivos e o perfil confirmado:
 ```bash
 python3 "$S/sk_state.py" init --root "$ROOT" --scope "<escopo>" --kind phase \
   --canonical "$CANONICAL" --orchestrator-session "$MUSE_SESSION_ID" \
+  --author-confirmation "<resposta literal do autor ao pré-voo>" \
   --harness muse --model "muse-ember-1.1" --effort high \
   --profile-file "$TMPD/profile.json"
 ```

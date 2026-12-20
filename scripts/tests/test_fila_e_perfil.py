@@ -129,7 +129,7 @@ class BugQueueTests(unittest.TestCase):
                 str(queue_file),
                 "--canonical",
                 str(root),
-                "--orchestrator-session",
+                "--author-confirmation", "Confirmo (teste)", "--orchestrator-session",
                 "teste",
                 "--effort",
                 "high",

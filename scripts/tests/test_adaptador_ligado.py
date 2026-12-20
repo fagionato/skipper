@@ -85,7 +85,7 @@ class AdapterLigadoTests(Base):
                 "--scope", "teste", "--kind", "single",
                 "--queue-file", str(queue_file),
                 "--canonical", str(self.can),
-                "--orchestrator-session", "ses_local",
+                "--author-confirmation", "Confirmo (teste)", "--orchestrator-session", "ses_local",
                 "--effort", "high",
                 *extra,
             ],

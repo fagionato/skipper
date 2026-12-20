@@ -77,7 +77,7 @@ class CodexTests(unittest.TestCase):
         conf.write_text(json.dumps(confirmed()))
         args = ['init', '--root', str(self.root / 'runs'), '--run-id', 'codex-test',
                 '--scope', 'US-999', '--kind', 'single', '--canonical', str(self.root),
-                '--harness', 'codex', '--orchestrator-session', PARENT, '--model', MODEL, '--effort', 'medium']
+                '--harness', 'codex', '--author-confirmation', 'Confirmo (teste)', '--orchestrator-session', PARENT, '--model', MODEL, '--effort', 'medium']
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             parsed = sk_state.build_parser().parse_args(args)
             parsed.func(parsed)

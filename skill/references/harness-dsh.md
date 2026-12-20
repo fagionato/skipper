@@ -20,6 +20,10 @@ O perfil resolved com `sk_profiles.py resolve --harness dsh` vem da tabela globa
 
 Regras:
 
+- O perfil DSH é o default de todo run DSH; o autor **confirma ou altera no pré-voo, como nos
+  demais harnesses** (`harness-e-modelos.md` § Confirmação do autor no início do run). A
+  política de aprovação da sessão DSH/Paseo (inclusive "never ask") vale para ferramentas, não
+  para essa pergunta: ela nunca dispensa a confirmação.
 - `init --harness dsh` grava `dsh` real (não é mais shim do Codex); a sessão é
   `--orchestrator-session "$DSH_SESSION_ID"`, o perfil vem de `--profile-file` e
   `--model`/`--effort` são os valores efetivos da sessão (`--effort` obrigatório). Não há

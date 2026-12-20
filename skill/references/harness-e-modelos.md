@@ -27,6 +27,24 @@ O desenho dos níveis, da tabela e de D1/D2 está em `docs/DESIGN.md` §6.1–§
 machine-readable é `profiles/agents.toml`; os arquivos de definição dos agentes nativos estão em
 `agents/` (`claude/` e `opencode/`).
 
+## Confirmação do autor no início do run
+
+Pedido do autor (paridade com a `ac-executar-fase`, D5): todo **run novo** começa mostrando a fila e
+qual modelo e esforço cada papel usará, com a chance de confirmar ou alterar; o `continuar` manual
+confirma pelo `confirm-resume`. Retomada automática (cron, watchdog, heartbeat), `status` e as
+unidades seguintes do mesmo run **não** repetem a pergunta.
+
+1. Depois de resolver a fila e **antes** do `sk_state.py init`, apresente numa só mensagem a fila,
+   a tabela de papéis (normal e complexo), as decisões do pré-voo e o pedido de restrições
+   (runbook §0 item 5).
+2. Faça **uma pergunta em texto** e **encerre o turno**. Nada foi iniciado: sem estado, sem
+   notificação, sem retomada armada, sem worktree, sem subagente.
+3. **Esta confirmação nunca é dispensada:** nenhuma política de aprovação da sessão ("never ask", modo automático, bypass), heartbeat, retomada nem a autorização permanente de entrega substitui a resposta do autor. A autorização permanente cobre só push/PR/merge/QA/limpeza **depois** que o run existe. Sem resposta literal do autor nesta conversa, não há `init` (o motor recusa sem `--author-confirmation`).
+4. Na resposta, valide cada alteração; indisponível ou ambígua → explique e pergunte de novo, nunca
+   substitua em silêncio. Se `origin/<main_branch>` avançou, resolva a fila de novo.
+5. Passe a resposta literal em `sk_state.py init --author-confirmation "<resposta>"` junto com o
+   perfil aceito (`--profile-file`).
+
 ## Identificar o harness e a sessão
 
 Use a identidade da sessão atual e as ferramentas realmente expostas. Ter outro CLI instalado, o

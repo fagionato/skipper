@@ -9,6 +9,7 @@ O guard sk_quota mantém apenas a avaliação de cota, sob o lock compartilhado.
 Uso principal:
   sk_state.py init --root R --scope "fase 12" --kind phase --queue-file q.json \
       --canonical <dir> [--worktrees-base <dir>] --orchestrator-session ses_... \
+      --author-confirmation "<resposta literal do autor ao pré-voo>" \
       [--harness opencode|claude|codex|dsh|muse] [--model M] --effort E \
       [--profile-file perfil.json] [--override role=...,model=...,effort=...[,runner=...]]... \
       [--override-file JSON] [--override-reason TEXTO]
@@ -1229,6 +1230,13 @@ def cmd_init(args) -> int:
         die("init exige --model não vazio")
     if not str(getattr(args, "orchestrator_session", "") or "").strip():
         die("init exige --orchestrator-session não vazio")
+    author_confirmation = str(getattr(args, "author_confirmation", "") or "").strip()
+    if not author_confirmation:
+        die(
+            "init exige --author-confirmation com a resposta literal do autor à "
+            "confirmação do pré-voo (fila, perfil, decisões, restrições); nenhuma "
+            "política de aprovação, modo automático ou autorização permanente a dispensa"
+        )
     effort = str(args.effort).strip()
     model = str(args.model).strip()
     session = str(args.orchestrator_session).strip()
@@ -1403,6 +1411,7 @@ def cmd_init(args) -> int:
             "cwd": os.getcwd(),
         },
         "profile": profile,
+        "author_confirmation": {"answer": author_confirmation, "at": now_local()},
         "queue_source": queue_source,
         "queue": queue,
         "current_us": None,
@@ -1426,7 +1435,8 @@ def cmd_init(args) -> int:
         f"- Criado em {state['created_at']} · escopo: {scope!r} · kind: {args.kind}\n"
         f"- Checkout principal: {args.canonical}\n"
         f"- Base de worktrees: {worktrees_base} ({base_origin})\n"
-        f"- Harness: {args.harness} · sessão do orquestrador: {session} · modelo: {model} · esforço: {effort}\n\n"
+        f"- Harness: {args.harness} · sessão do orquestrador: {session} · modelo: {model} · esforço: {effort}\n"
+        f"- Confirmação do autor no pré-voo: {author_confirmation!r}\n\n"
         f"## Log\n- [{datetime.now().strftime('%H:%M:%S')}] [init] run criado; fila com {len(queue)} US\n",
         encoding="utf-8",
     )
@@ -3079,6 +3089,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--canonical", required=True)
     p_init.add_argument("--worktrees-base")
     p_init.add_argument("--orchestrator-session", required=True)
+    p_init.add_argument(
+        "--author-confirmation",
+        required=True,
+        help="resposta literal do autor à confirmação do pré-voo (obrigatória)",
+    )
     p_init.add_argument("--harness", choices=HARNESSES, default="opencode")
     p_init.add_argument("--model", default="opencode-go/deepseek-v4.1-flash#max")
     p_init.add_argument(
