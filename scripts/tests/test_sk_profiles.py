@@ -682,6 +682,7 @@ class InitResolvedProfileTests(unittest.TestCase):
                         "--orchestrator-session", "ses_local",
                         "--harness", harness,
                         "--model", profile["roles"]["orchestrator"]["model"],
+                        "--effort", profile["roles"]["orchestrator"]["effort"],
                         "--profile-file", str(profile_file),
                     ])
                     with contextlib.redirect_stdout(io.StringIO()) as out:

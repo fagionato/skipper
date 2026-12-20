@@ -98,7 +98,8 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      caracteres/token). Ele substitui a leitura do documento de especificação inteiro no
      prompt e vai para revisor/relatório (`brief_path`).
 
-4. **Perfil e aviso D2.** Gere o perfil do harness (normal + complexo com sufixo `_risk`):
+4. **Perfil, orquestrador efetivo (D6) e aviso D2.** Gere o perfil do harness (normal +
+   complexo com sufixo `_risk`):
 
    ```bash
    python3 "$S/sk_profiles.py" resolve --harness "<claude|codex|opencode|dsh|muse>" \
@@ -106,7 +107,10 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    python3 "$S/sk_profiles.py" show --harness "<harness>" --repo "$CANONICAL"
    ```
 
-   Confira na referência do harness (S6d) o modelo/esforço **efetivo** da sessão e rode:
+   A tabela (`sk_profiles.py show`/`check-orchestrator`) traz o orquestrador
+   **recomendado**; o efetivo é sempre a sessão que invocou a skill, detectado pela
+   referência do harness (S6d) em toda invocação manual (run novo e `continuar`). Confira
+   o modelo/esforço **efetivo** da sessão e rode:
 
    ```bash
    python3 "$S/sk_profiles.py" check-orchestrator --harness "<harness>" \
@@ -116,7 +120,13 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 
    `check-orchestrator` **nunca recusa** para harness/modelo/esforço válidos (exit 0): `status: ok` segue; `status: warn` alerta
    o autor com a recomendação e **continua com a escolha dele**. `arbiter_writes_briefings`
-   diz se o árbitro do nível escreve os briefings. Override `[agents.<harness>.<nível>.
+   diz se o árbitro do nível escreve os briefings. No run novo, detecte o modelo/esforço
+   efetivos e passe `--model`/`--effort` ao `init` (que grava `state.orchestrator`); em
+   toda invocação manual existente (`continuar`), detecte de novo e chame
+   `sk_state.py orchestrator --run "$RUN_DIR" --harness "<H>" --session "<S>" --model
+   "<M>" --effort "<E>"`, que regrava `state.orchestrator` e loga a troca (de → para).
+   Nada no motor, relatório ou métricas lê o orquestrador de outro lugar.
+   Override `[agents.<harness>.<nível>.
    <papel>]` no adaptador é validado fail-closed (`model`/`effort`/`runner`); fallback do
    implementador só existe no normal; modelo indisponível nunca é trocado em silêncio.
    A seleção dos papéis por unidade: unidade complexa (`queue[i].risk == "alto"`, ou
@@ -128,7 +138,9 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 5. **Confirmação única com o autor** (uma mensagem, sem criar run): fila resolvida em
    ordem (fase/título, dependências, estado, risco, QA necessária), tabela de modelo/
    esforço por papel normal e complexo, fallback (se houver), decisões do pré-voo e
-   restrições do run; **faça uma pergunta e encerre o turno**. Decisão que só surgir na
+   restrições do run; **faça uma pergunta e encerre o turno**. As restrições do run nunca
+   citam o orquestrador (o orquestrador efetivo é a sessão detectada e fica em
+   `state.orchestrator`, não em `constraints`). Decisão que só surgir na
    implementação vai ao `waiting_user` normal. Na resposta, valide as escolhas, faça
    `fetch` de novo; se `origin/<main_branch>` avançou, re-resolva a fila e reapresente se mudou.
    Grave o perfil aceito em `$TMPD/profile.json` (formato `resolve`) e as decisões/
@@ -145,6 +157,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      --worktrees-base "<raiz>" \
      --harness "<claude|codex|opencode|dsh|muse>" \
      --orchestrator-session "<sessão real>" --model "<modelo real>" \
+     --effort "<esforço efetivo>" \
      --profile-file "$TMPD/profile.json" --origin-main "$ORIGIN_MAIN")"
    cp "$TMPD/queue.json" "$RUN_DIR/queue-origin-main.json"
    cp "$TMPD/briefing.md" "$RUN_DIR/briefing.md"
@@ -161,9 +174,12 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      `RUN_LOG.md` e em `state.repo.worktrees_base`. Runs antigos com `worktrees_base`
      nulo mantêm a fórmula padrão ao serem lidos.
    - `init` imprime **somente** o caminho do `RUN_DIR`; cria `RUN_LOG.md` e `CONTEXTO.md`
-     (seções fixas) e emite `None → running`. Se `--harness codex`, exige `--profile-file`
-     e `--model` igual ao orquestrador do perfil. `--harness dsh` grava `dsh` real (não é
-     mais shim do Codex).
+     (seções fixas) e emite `None → running`. Exige `--effort` (além de `--model` e
+     `--orchestrator-session`) e grava o orquestrador efetivo da sessão em
+     `state.orchestrator`; a tabela só recomenda. Se `--harness codex`, exige
+     `--profile-file` (perfil confirmado), e `--model`/`--effort` gravados são os efetivos
+     da sessão (divergência do recomendado vira aviso no `check-orchestrator`). `--harness
+     dsh` grava `dsh` real (não é mais shim do Codex).
    - `constraints` e `decisions` são listas JSON; use os valores literais do autor.
 
 7. **Registre no log** com `sk_state.py log --run "$RUN_DIR" --tag init "<texto>"` (ou
@@ -398,11 +414,19 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
 
   O orçamento vem de `[delivery] review_budget` (padrão 2) + `review_extra_with_author`
   (padrão `true`). Com `review_extra_with_author = true` existe a rodada extra
-  (`review_budget + 1`) **somente** com `--author-approved` contendo o texto literal do
-  autor; sem a aprovação a reserva é recusada sem gravar `error` (é pergunta ao autor).
-  Orçamento todo esgotado (incluindo a extra habilitada) grava `error` com
-  `step: review_limit` e exige retomada com diagnóstico (`references/state-e-retomada.md`
-  § error). `review-bind` exige `reviewer_id` nunca usado antes na mesma unidade/chave.
+  (`review_budget + 1`) **somente** com aprovação do autor por pergunta dedicada (D7):
+  abra-a com `sk_state.py ask-extra-round --run "$RUN_DIR" --unit <ID> --round <N> [--step
+  <ETAPA>] [--question "<texto>"]` (grava `waiting`/`review_extra` + `status:
+  waiting_user`), aguarde a resposta do autor e responda via `resume --answer-file`
+  normal (guarda `question_id` e a resposta em `state.questions`); depois reserve com
+  `review-begin ... --author-approved "<resposta literal dessa pergunta>"`. Sem pergunta
+  respondida — ou com texto diferente da resposta gravada, inclusive "continue"/"pode
+  seguir" ou resposta de `resume_confirm` — a reserva é recusada
+  (`review_approval_required`, sem gravar `error`). O `question_id` aprovado fica no
+  registro da rodada. Orçamento todo esgotado (incluindo a extra habilitada) grava
+  `error` com `step: review_limit` e exige retomada com diagnóstico
+  (`references/state-e-retomada.md` § error). `review-bind` exige `reviewer_id` nunca
+  usado antes na mesma unidade/chave.
   `review-cancel --run ... --unit ... --round N [--reason]` devolve o orçamento se a
   rodada ainda não tinha revisor vinculado e consome a rodada se já estava vinculada;
   relançar uma rodada reservada já lançada é `review_relaunch` — cancele e reserve outra.
@@ -451,9 +475,11 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     testes focados e registra "rodada 2 dispensada" no log e no PR;
   - novo achado numa 2ª rodada passa pela mesma triagem; fora do que a correção tocou vai
     ao `CONTEXTO.md` e não justifica sozinho uma 3ª rodada;
-  - sem 4ª rodada automática: 3ª rodada só com aprovação literal do autor
-    (`--author-approved`), escopo estreito; depois do limite, achado ainda aberto não
-    trivial → `waiting_user`/`error review_limit` conforme o caso (ver `contrato-saida.md`).
+  - sem 4ª rodada automática: 3ª rodada só com pergunta dedicada `review_extra`
+    (`ask-extra-round` + resposta via `resume --answer-file` + `review-begin
+    --author-approved "<resposta literal>"`), escopo estreito; depois do limite, achado
+    ainda aberto não trivial → `waiting_user`/`error review_limit` conforme o caso (ver
+    `contrato-saida.md`).
   Registre cada rodada no log (achados, desfechos); após correções, refaça `hygiene`,
   `publish` e os testes focados antes da próxima rodada.
 
@@ -483,7 +509,8 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     `test-gate` daquele SHA terminar (uma triagem por SHA);
   - com aceitos: **uma correção só** com a lista unificada, refaça o que ela tocou,
     `sync-main` + `publish`, e abra nova revisão final no novo SHA com
-    `--correction-round 2` (ou 3 com `--author-approved <literal>`; sem a flag é recusado;
+    `--correction-round 2` (ou 3 com a pergunta dedicada `review_extra` respondida via
+    `resume` e `--author-approved "<resposta literal>"`; sem a pergunta/flag é recusado;
     não há 4ª). A revisão final nova faz auditoria completa e substitui a rodada 2
     estreita; o test-gate roda de novo no novo SHA candidato (nova prova; SHA invalida a
     anterior).
@@ -493,7 +520,10 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     `design-review` aprovado (abaixo).
 - **Regras do orçamento Android (delivery):** a revisão final não usa `--review-round`;
   rodadas 1/2/3 de correção continuam com o limite do runbook (2 correções normais + 3ª
-  só com autorização literal). O contador legado `queue[i].rounds.review` é importado uma
+  só com pergunta dedicada `review_extra` respondida via `resume` e `--author-approved`
+  igual à resposta gravada; D7). A rodada de extensão (4, 5…) aberta por diagnóstico
+  também exige pergunta dedicada `review_extra` daquela rodada respondida via `resume`.
+  O contador legado `queue[i].rounds.review` é importado uma
   única vez para `delivery.correction_round` antes da primeira revisão final; depois só o
   início de uma correção final consome esse orçamento. Tentativas finais de fechamento/
   sincronização da main não consomem correção; achados exigem triagem antes de corrigir.
@@ -819,8 +849,9 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   agendador do harness (S6d; `sk_state.py disarm --run "$RUN_DIR" --reason ...` só para
   pausa expressa do autor); responda ao autor com perguntas objetivas e/ou checklist
   (item + como + onde) e **encerre o turno**. Razões de `waiting`: `question`, `user_qa`,
-  `asset_pending`, `preexisting_branch`, `preexisting_failure`, `other` (texto livre; o
-  script não restringe). Logo após, o autor responde; grave a resposta em arquivo e chame
+  `asset_pending`, `preexisting_branch`, `preexisting_failure`, `resume_confirm`
+  (confirmação do `continuar` manual, D5), `review_extra` (pergunta dedicada de rodada
+  extra, D7), `other` (texto livre; o script não restringe). Logo após, o autor responde; grave a resposta em arquivo e chame
   `sk_state.py resume --run "$RUN_DIR" --answer-file <arquivo>` (não vazio) — `set`/`push`
   não saem de `waiting_user`/`error`. `resume` registra `resume_history`, volta a
   `running`, limpa `waiting`/`error` e zera tentativas da retomada; depois rearmar (S6d).
@@ -836,15 +867,19 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   recusado. `watchdog_timeout` (3 tentativas de claim sem heartbeat novo) também grava
   `error` e exige retomada explícita. Detalhes em `references/state-e-retomada.md`.
 - **Retomada por queda/limite:** `claim`/watchdog/cron só retomam `status: running`;
-  reconcile o estado real antes de agir (§ Reconciliação). A espera por evento de
-  processos em curso (`sk_wait.py` ou notificação nativa) é a cadência normal; cron/
-  heartbeat/watchdog de 30 min são rede de segurança.
+  reconcile o estado real antes de agir (§ Reconciliação), sem perguntar e sem alterar
+  nada confirmado (D5). A invocação manual `continuar` reconcilia, regrava o orquestrador
+  detectado (`sk_state.py orchestrator`, D6), chama `sk_state.py confirm-resume` e só age
+  depois do OK do autor via `resume --answer-file` (D5; supera a regra da base "retomadas
+  não perguntam de novo"). A espera por evento de processos em curso (`sk_wait.py` ou
+  notificação nativa) é a cadência normal; cron/heartbeat/watchdog de 30 min são rede de
+  segurança.
 - **Fila longa (~10+ unidades ou contexto já compactado mais de uma vez):** feche a
   unidade atual (mesclada, em QA ou `qa_queued`; nunca no meio de handoff/rodada),
   confira `state.json`, `CONTEXTO.md` e `RUN_LOG.md`, e peça ao autor para retomar numa
   sessão nova com `/skipper continuar` (`waiting_user`, `reason: other`, "troca de sessão
-  do orquestrador"); a sessão nova reconcilia e lê o `CONTEXTO.md`, sem nova confirmação
-  de perfil.
+  do orquestrador"); a sessão nova reconcilia, lê o `CONTEXTO.md`, regrava o orquestrador
+  detectado (D6) e confirma a retomada com o autor via `confirm-resume` (D5).
 - **Fim do run:** só encerre com todas as unidades entregues (`status: merged`; `delivered` é status da fonte/envelope, mapeado para `merged`; Android:
   `delivery.phase == "merged"` e recibo confirmado, nunca `merged_pending_validation`) ou
   puladas por já entregues. Gere o **relatório final** (`handoff-templates.md` §6) no chat

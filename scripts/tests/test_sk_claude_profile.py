@@ -55,6 +55,44 @@ class ClaudeProfileAgentTypeTests(unittest.TestCase):
                 self.assertEqual(spec.get("runner"), runner)
                 self.assertEqual(spec["agent_type"], agent_type)
 
+    def test_expected_for_orchestrator_and_risk_read_state_orchestrator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            run.mkdir()
+            (run / "state.json").write_text(
+                json.dumps(
+                    {
+                        "orchestrator": {
+                            "harness": "claude",
+                            "session_id": "ses",
+                            "model": "claude-sonnet-5-5",
+                            "effort": "high",
+                        },
+                        "profile": {
+                            "harness": "claude",
+                            "roles": {
+                                "orchestrator": {
+                                    "model": "claude-opus-5-5",
+                                    "effort": "medium",
+                                },
+                                "orchestrator_risk": {
+                                    "model": "claude-opus-5-5",
+                                    "effort": "xhigh",
+                                },
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for role in ("orchestrator", "orchestrator_risk"):
+                with self.subTest(role=role):
+                    spec = sk_claude_profile.expected_for(role, run)
+                    self.assertEqual(
+                        (spec["model"], spec["effort"]),
+                        ("claude-sonnet-5-5", "high"),
+                    )
+
     def test_expected_for_uses_arbiter_risk_override_with_base_agent_type(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"

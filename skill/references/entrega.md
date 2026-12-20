@@ -281,8 +281,12 @@ imutável com digest SHA-256.
   andamento, e importa uma única vez o contador legado `queue.rounds.review` para
   `delivery.correction_round`. Se há correção pendente da revisão final anterior
   (`needs_correction`), exige triagem registrada e SHA novo, e `--correction-round 2|3`
-  conforme o contador (`3` exige `--author-approved "<literal>"`; sem isso recusa
-  `review_limit`/`review_scope`). `--finish` exige o JSON de resultado identificando o
+  conforme o contador (`3` é rodada extra e exige a pergunta dedicada `review_extra`
+  respondida via `resume` — `sk_state.py ask-extra-round --run "$RUN_DIR" --unit <ID>
+  --round 3` — mais `--author-approved "<resposta literal gravada>"`, D7; sem a pergunta
+  ou com texto diferente, inclusive "continue"/resposta de `resume_confirm`, recusa
+  `review_approval_required`/`review_limit`/`review_scope`). `--finish` exige o JSON de
+  resultado identificando o
   ticket/candidato exatos: `delivery.review_id`/`candidate`, `status: completed`,
   `verification.match: true`, `git_before` e `git` com `head` igual ao `head_sha` do
   candidato, `branch` igual, `dirty_files: 0`, e `final_text` contendo `## Veredito`
@@ -293,7 +297,9 @@ imutável com digest SHA-256.
   "<evidência>"` encerra tentativa presa/incompleta (só `running`); nunca apague registros
   históricos. `--triage <review_id> --findings-file <JSON>` abaixo.
 - **Runners oficiais (S6d):** os runners externos aceitam `--final-review` (e
-  `--correction-round 2|3 [--author-approved ...]` quando há correção pendente) e registram
+  `--correction-round 2|3 [--author-approved ...]` quando há correção pendente; rodada ≥3
+  ou de extensão exige a pergunta dedicada `review_extra` daquela unidade/rodada
+  respondida via `resume` e `--author-approved` igual à resposta gravada, D7) e registram
   a tentativa antes de chamar o modelo, conferem SHA/branch/árvore antes/depois, verificam
   o perfil real e importam a prova pelo mesmo contrato de `sk_unit.py`. O registro externo
   usa arquivo próprio `<ID>-<papel>-final-<review_id>.json` em `external-agents/`; a
@@ -331,11 +337,18 @@ imutável com digest SHA-256.
 - **Orçamento de correção Android:** rodadas 1/2/3 de correção seguem `queue.on_done`/
   perfis: a revisão final não consome correção quando é só fechamento/sincronização; um
   achado aceito na triagem inicia a correção cabível (a próxima revisão exige
-  `--correction-round 2`, depois `3` só com `--author-approved`; limite/recusa vira
-  `review_limit`). Além da 3ª, só por ordem do autor: `sk_state.py fail --step review_limit`
-  → `resume --answer-file <autorização> --diagnosis-file <json>`; o diagnóstico novo abre
-  **+1** rodada (`delivery.correction_extensions`), usada com `--correction-round 4`
-  (`5`…) **e** `--author-approved "<literal>"`. O contador que vale é `delivery.correction_round`; `rounds.review`
+  `--correction-round 2`, depois `3` só com a pergunta dedicada `review_extra` daquela
+  unidade/rodada respondida via `resume` — `sk_state.py ask-extra-round --run "$RUN_DIR"
+  --unit <ID> --round 3` — e `--author-approved` igual à resposta gravada, D7;
+  limite/recusa vira `review_limit` ou `review_approval_required`). Além da 3ª, só por
+  ordem do autor: `sk_state.py fail --step review_limit` → `resume --answer-file
+  <resposta> --diagnosis-file <json>` (o diagnóstico responde à falha e abre o ciclo, não
+  aprova a rodada); o diagnóstico novo abre **+1** rodada
+  (`delivery.correction_extensions`), usada com `--correction-round 4` (`5`…) **e** a
+  pergunta dedicada `review_extra` daquela rodada respondida via `resume` mais
+  `--author-approved "<resposta literal>"` (D7). O `question_id` aprovado fica na revisão
+  gravada (`author_approval_question_id`/`question_id`). O contador que vale é
+  `delivery.correction_round`; `rounds.review`
   é apresentação/legado importado uma vez. A rodada 1 regular em unidade Android usa
   `sk_state.py review-begin/bind/complete` com chave `<ID>` (orçamento em `state.reviews`,
   sem ler nem incrementar `queue.*.rounds.review`). A revisão final e a rodada 1 no mesmo

@@ -46,10 +46,13 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   (`approved`/`changes`); `review-cancel` devolve o orçamento se a rodada ainda não tinha
   revisor vinculado e consome a rodada se já estava vinculada. Orçamento por repo em
   `delivery.review_budget` + `delivery.review_extra_with_author`: a rodada extra
-  (`budget + 1`) só existe quando `review_extra_with_author = true` e exige aprovação
-  literal do autor; faltar essa aprovação recusa sem `error` (pergunta ao autor);
-  `error` com `step = review_limit` só nasce quando o orçamento todo (inclusive a extra
-  habilitada) esgotou ou quando não há extra.
+  (`budget + 1`) só existe quando `review_extra_with_author = true` e exige pergunta
+  dedicada `review_extra` da unidade/rodada respondida via `resume --answer-file`
+  (`sk_state.py ask-extra-round`), com `--author-approved` igual à resposta gravada (D7);
+  "continue"/resposta de `resume_confirm` nunca vale. Faltar essa aprovação recusa sem
+  `error` (`review_approval_required`; pergunta ao autor); `error` com
+  `step = review_limit` só nasce quando o orçamento todo (inclusive a extra habilitada)
+  esgotou ou quando não há extra.
 - Novo ciclo só com `resume` + diagnóstico `{unit, cause, corrective_action, evidence}`;
   `evidence` aceita texto não vazio, lista não vazia ou objeto não vazio (booleano,
   número, nulo e contêiner vazio são recusados), o objeto inteiro (inclusive chaves
@@ -57,8 +60,9 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
 - `step` (bug em etapas) usa `sk_review` com a chave `UNIDADE#ETAPA`: cada etapa tem o
   próprio ciclo/orçamento lido do adaptador; `--action review` exige `--reviewer-id`,
   `--report`, `--review-result` e `--action fix` respeita o mesmo orçamento (a 3ª rodada
-  só com aprovação quando habilitada; estouro vira `error/review_limit` com diagnóstico
-  para `UNIDADE#ETAPA`).
+  só com pergunta dedicada `review_extra` daquela etapa/rodada respondida via `resume` e
+  `--author-approved` igual à resposta gravada, D7; estouro vira
+  `error/review_limit` com diagnóstico para `UNIDADE#ETAPA`).
 - Runners externos de revisor (`opencode`/`codex`/`muse`) conferem que a rodada está
   reservada e vinculável em `state["reviews"]` (`review-begin`) antes de lançar e derivam
   `--review-round`/aprovação do orçamento do adaptador; o lançamento grava `launched_at`
@@ -66,7 +70,8 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   bind é recusado (`review_relaunch`): para relançar use `review-cancel` na reserva sem
   vínculo e novo `review-begin`. `--final-review` Android continua no `sk_delivery`.
 - O fluxo Android mantém o `review_limit` próprio em `sk_delivery.py` (correção 2 + 3ª
-  com aprovação do autor). `review-*` vale também para a unidade Android regular (rodada
+  com pergunta dedicada `review_extra` respondida via `resume` + `--author-approved`
+  igual à resposta gravada, D7; extensões idem). `review-*` vale também para a unidade Android regular (rodada
   1 em paralelo à revisão final) sem ler nem incrementar `queue.*.rounds.review` — esse
   campo é semente legada do `import_budget` Android; o orçamento regular Android vive só
   em `state["reviews"]`. O orçamento de correção/final Android vive em

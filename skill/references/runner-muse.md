@@ -114,9 +114,10 @@ Sessão nova por rodada; `--review-round` é obrigatório no revisor e recusado 
 `launched_at` e usa o orçamento do adaptador). Com o orçamento default (`delivery.review_budget=2`
 e `review_extra_with_author=true`), as rodadas permitidas são 1, 2 e a extra 3: `--author-approved`
 é **recusado** nas rodadas dentro do orçamento (1 e 2; `review_scope`, saída 2), é **obrigatório**
-com o texto literal do autor na rodada extra (`budget + 1`, default 3; sem ele
-`review_approval_required`) e não existe rodada 4 (rodada acima de `budget + 1` → `review_limit`;
-com `review_extra_with_author=false` não há rodada extra):
+com a resposta literal registrada na pergunta dedicada `review_extra` (`ask-extra-round` +
+`resume --answer-file`, D7; "continue"/resposta de `resume_confirm` nunca vale) na rodada extra
+(`budget + 1`, default 3; sem ela `review_approval_required`) e não existe rodada 4 (rodada acima de
+`budget + 1` → `review_limit`; com `review_extra_with_author=false` não há rodada extra):
 
 ```bash
 python3 "$S/sk_muse_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \

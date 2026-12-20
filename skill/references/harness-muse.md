@@ -33,14 +33,21 @@ python3 "$S/sk_profiles.py" check-orchestrator --harness muse \
 ```
 
 O comando **nunca recusa** (`status: ok` ou `warn`); divergência vira aviso e siga com a
-escolha do autor. O `init` grava `orchestrator.harness = "muse"`, a sessão e o perfil
-confirmado:
+escolha do autor (a tabela traz o orquestrador **recomendado**; o efetivo é a sessão, D6).
+O `init` exige `--effort` e grava `state.orchestrator` com `harness = "muse"`, sessão,
+modelo/esforço efetivos e o perfil confirmado:
 
 ```bash
 python3 "$S/sk_state.py" init --root "$ROOT" --scope "<escopo>" --kind phase \
   --canonical "$CANONICAL" --orchestrator-session "$MUSE_SESSION_ID" \
-  --harness muse --model "muse-ember-1.1" --profile-file "$TMPD/profile.json"
+  --harness muse --model "muse-ember-1.1" --effort high \
+  --profile-file "$TMPD/profile.json"
 ```
+
+Em toda invocação manual existente (`continuar`), detecte o modelo/esforço efetivo da
+sessão (TUI/ambiente) e chame `sk_state.py orchestrator --run "$RUN_DIR" --harness muse
+--session "$MUSE_SESSION_ID" --model "<modelo efetivo>" --effort "<esforço efetivo>"`
+antes de `confirm-resume` (D5/D6).
 
 `validate_profile` aceita o perfil `agents.muse`; modelo/esforço da sessão divergente
 do recomendado só alerta (D2). O perfil gravado no run manda nos roles externos e nos

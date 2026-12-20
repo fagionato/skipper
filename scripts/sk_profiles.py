@@ -10,7 +10,9 @@ Uso:
 `resolve` devolve o perfil no formato de `sk_state.py init --profile-file`: os papéis do nível
 normal ficam com o nome do papel e os do nível complexo ganham o sufixo `_risk`. O perfil gravado
 traz `table_version`/`table_digest` para os runs antigos continuarem lendo o que gravaram.
-`check-orchestrator` (D2) nunca recusa: divergência vira `status: warn` com saída 0.
+`check-orchestrator` (D2) nunca recusa: divergência vira `status: warn` com saída 0. O
+orquestrador da tabela é o **recomendado**; o efetivo é a sessão detectada em toda invocação
+manual e gravada em `state.orchestrator` (D6).
 Falha fechado (saída 2 citando a chave) para harness/papel desconhecido, override inválido e
 família do revisor ou do árbitro igual à do implementador do mesmo nível.
 """
@@ -373,6 +375,13 @@ def state_role_spec(state: dict, role: str) -> dict:
     roles = profile.get("roles")
     if not isinstance(roles, dict):
         raise ProfileError("perfil sem roles")
+    if role in ("orchestrator", "orchestrator_risk"):
+        # D6: o orquestrador efetivo é a sessão gravada em state.orchestrator; o papel do
+        # perfil é apenas a recomendação da tabela.
+        model = str(orchestrator.get("model") or "").strip()
+        effort = str(orchestrator.get("effort") or "").strip()
+        if model and effort:
+            return {"model": model, "effort": effort}
     requested = role
     if role not in roles and role in RISK_ROLE_FALLBACKS:
         role = RISK_ROLE_FALLBACKS[role]
@@ -502,6 +511,10 @@ def show_table(harness=None, config=None) -> dict:
                 f"(esperado {', '.join(HARNESSES)})"
             )
         merged["agents"] = {harness: merged["agents"][harness]}
+    merged["orchestrator_note"] = (
+        "o orquestrador da tabela é recomendado (D2/D6); o efetivo é a sessão "
+        "detectada e gravada em state.orchestrator"
+    )
     return merged
 
 
@@ -522,7 +535,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sk_profiles.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("resolve", "show", "check-orchestrator"):
-        command = sub.add_parser(name)
+        help_text = {
+            "resolve": "resolve o perfil por papel do harness",
+            "show": "mostra a tabela (orquestrador recomendado + papéis) com overrides",
+            "check-orchestrator": "compara o orquestrador efetivo com o recomendado (D2)",
+        }[name]
+        command = sub.add_parser(name, help=help_text)
         config = command.add_mutually_exclusive_group()
         config.add_argument("--config", help="arquivo .skipper.toml com override [agents]")
         config.add_argument("--repo", help="checkout com .skipper.toml")

@@ -181,6 +181,29 @@ class Base(unittest.TestCase):
         sk_state.save_state(self.run_dir, state)
 
     # --- utilidades
+    def sk_state_cmd(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.object(sys, "argv", ["sk_state.py", *argv]):
+                return sk_state.main()
+
+    def approve_extra(self, unit="US-001", round_no=3, answer="Autorizo a rodada extra"):
+        code = self.sk_state_cmd(
+            "ask-extra-round",
+            "--run",
+            str(self.run_dir),
+            "--unit",
+            unit,
+            "--round",
+            str(round_no),
+        )
+        self.assertEqual(code, 0)
+        answer_file = self.root / f"approval-{unit}-{round_no}.txt"
+        answer_file.write_text(answer, encoding="utf-8")
+        code = self.sk_state_cmd(
+            "resume", "--run", str(self.run_dir), "--answer-file", str(answer_file)
+        )
+        self.assertEqual(code, 0)
+
     def call(self, cmd, unit="US-001", *extra):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
@@ -1002,9 +1025,111 @@ class DesignReviewTests(Base):
         self.commit(wt, "fix3.txt")
         self.ok("publish")
         self.fails("review-final", "review_limit", "US-001", "--start", "--correction-round", "3")
+        self.approve_extra("US-001", 3, "Autorizo a terceira correção")
         self.final_review(correction_round=3, author="Autorizo a terceira correção")
         self.approve()
         self.ok("merge")
+
+    def test_final_review_extra_round_requires_dedicated_question_and_continue_fails(self):
+        wt = self.android_with_pr()
+        self.final_review(verdict="MUDANÇAS NECESSÁRIAS")
+        self.commit(wt, "fix2.txt")
+        self.ok("publish")
+        self.final_review(verdict="MUDANÇAS NECESSÁRIAS", correction_round=2)
+        self.commit(wt, "fix3.txt")
+        self.ok("publish")
+        self.fails("review-final", "review_limit", "US-001", "--start", "--correction-round", "3")
+        # Texto literal isolado não vale: exige pergunta dedicada review_extra respondida via resume.
+        self.fails(
+            "review-final", "review_approval_required", "US-001",
+            "--start", "--correction-round", "3", "--author-approved", "Autorizo a terceira",
+        )
+        # Responde "continue" à pergunta dedicada: ainda não aprova a rodada 3.
+        code = self.sk_state_cmd(
+            "ask-extra-round", "--run", str(self.run_dir), "--unit", "US-001", "--round", "3"
+        )
+        self.assertEqual(code, 0)
+        answer = self.root / "continue.txt"
+        answer.write_text("continue", encoding="utf-8")
+        code = self.sk_state_cmd(
+            "resume", "--run", str(self.run_dir), "--answer-file", str(answer)
+        )
+        self.assertEqual(code, 0)
+        self.fails(
+            "review-final", "review_approval_required", "US-001",
+            "--start", "--correction-round", "3", "--author-approved", "continue",
+        )
+        # Nova pergunta dedicada com resposta explícita do autor libera a rodada 3.
+        self.approve_extra("US-001", 3, "Autorizo a terceira")
+        self.final_review(correction_round=3, author="Autorizo a terceira")
+        extra_review = [
+            review for review in self.state()["delivery"]["reviews"]
+            if review.get("correction_round") == 3
+        ][-1]
+        self.assertEqual(extra_review["author_approval"], "Autorizo a terceira")
+        self.assertTrue(extra_review["author_approval_question_id"])
+        self.assertEqual(
+            extra_review["question_id"], extra_review["author_approval_question_id"]
+        )
+        question = next(
+            q for q in sk_state.load_state(self.run_dir)["questions"]
+            if q["question_id"] == extra_review["question_id"]
+        )
+        self.assertEqual((question["status"], question["answer"]), ("answered", "Autorizo a terceira"))
+
+    def test_final_review_extension_round_also_requires_dedicated_question(self):
+        wt = self.android_with_pr()
+        self.final_review(verdict="MUDANÇAS NECESSÁRIAS")
+        self.commit(wt, "fix2.txt")
+        self.ok("publish")
+        self.final_review(verdict="MUDANÇAS NECESSÁRIAS", correction_round=2)
+        self.commit(wt, "fix3.txt")
+        self.ok("publish")
+        self.approve_extra("US-001", 3, "Autorizo a terceira")
+        self.final_review(
+            verdict="MUDANÇAS NECESSÁRIAS", correction_round=3, author="Autorizo a terceira"
+        )
+        # Diagnóstico em error/review_limit abre +1 rodada de extensão (a 4ª).
+        code = self.sk_state_cmd(
+            "fail", "--run", str(self.run_dir), "--step", "review_limit",
+            "--message", "rodada 4 necessária", "--unit", "US-001",
+        )
+        self.assertEqual(code, 0)
+        answer = self.root / "diag-answer.txt"
+        answer.write_text("segue com diagnóstico", encoding="utf-8")
+        diagnosis = self.root / "diagnosis.json"
+        diagnosis.write_text(
+            json.dumps(
+                {
+                    "unit": "US-001",
+                    "cause": "achado ainda aberto",
+                    "corrective_action": "corrigir e revisar",
+                    "evidence": "relatório da revisão final",
+                }
+            ),
+            encoding="utf-8",
+        )
+        code = self.sk_state_cmd(
+            "resume", "--run", str(self.run_dir), "--answer-file", str(answer),
+            "--diagnosis-file", str(diagnosis),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(sk_state.load_state(self.run_dir)["status"], "running")
+        self.commit(wt, "fix4.txt")
+        self.ok("publish")
+        self.fails(
+            "review-final", "review_approval_required", "US-001",
+            "--start", "--correction-round", "4", "--author-approved", "Autorizo a quarta",
+        )
+        self.approve_extra("US-001", 4, "Autorizo a quarta")
+        self.final_review(verdict="APROVAR", correction_round=4, author="Autorizo a quarta")
+        self.assertEqual(self.state()["delivery"]["correction_round"], 4)
+        extension_review = [
+            review for review in self.state()["delivery"]["reviews"]
+            if review.get("correction_round") == 4
+        ][-1]
+        self.assertTrue(extension_review["author_approval_question_id"])
+        self.assertEqual(extension_review["author_approval"], "Autorizo a quarta")
 
     def test_rejected_findings_allow_new_final_same_sha_without_reusing_design(self):
         self.ready()

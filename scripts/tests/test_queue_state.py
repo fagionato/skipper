@@ -128,6 +128,8 @@ class EnvelopeToStateTests(unittest.TestCase):
                     str(FIXTURES / "backlog_dir"),
                     "--orchestrator-session",
                     "ses-teste",
+                    "--effort",
+                    "high",
                 ]
             )
             with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -175,6 +177,8 @@ class EnvelopeToStateTests(unittest.TestCase):
                     str(FIXTURES / "backlog_dir"),
                     "--orchestrator-session",
                     "ses-teste",
+                    "--effort",
+                    "high",
                 ]
             )
             with (

@@ -86,9 +86,18 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
 - **`status`** (ou invocação sem argumento): resposta somente leitura do run ativo ou do
   último; comando no `references/state-e-retomada.md` § `status`. `status` e `continuar`
   **nunca** criam run.
-- **`continuar`**: reconcilia o run ativo contra a realidade e retoma do ponto exato
-  (`references/state-e-retomada.md` § Reconciliação). Sem run ativo, informe que não há o
-  que retomar.
+- **`continuar`** (invocação manual): detecta o modelo/esforço efetivo da sessão pela
+  referência do harness (S6d), reconcilia o run ativo contra a realidade
+  (`references/state-e-retomada.md` § Reconciliação), chama
+  `sk_state.py orchestrator --run "$RUN_DIR" --harness <H> --session <S> --model <M>
+  --effort <E>` para regravar o orquestrador efetivo (D6), e então
+  `sk_state.py confirm-resume --run "$RUN_DIR"` (D5): a confirmação mostra fila restante
+  com status de cada unidade, perfil por papel, orquestrador gravado, decisões,
+  restrições e próximo passo (checkpoint), grava `waiting` (`reason: resume_confirm`) +
+  `status: waiting_user` e só age depois do OK do autor via `resume --answer-file`. O D5
+  **supera** a regra herdada da base "retomadas não perguntam de novo"; a retomada
+  automática (`claim` por cron/heartbeat/watchdog) não pergunta nem usa `confirm-resume`.
+  Sem run ativo, informe que não há o que retomar.
 - **`abandonar`**: só com pedido explícito do autor. Registre o motivo no `RUN_LOG.md`,
   desarme a retomada com `sk_state.py disarm --run "$RUN_DIR" --reason "<pedido>"`, grave
   `status: aborted` (se o run estiver em `waiting_user`/`error`, ele não sai desses estados
@@ -133,25 +142,34 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    (§2 do runbook) e as restrições do run. Se o checador do orquestrador (item 4) indicar
    `arbiter_writes_briefings: true`, o árbitro escreve os briefings pelo template §4.3 e
    você confere antes de apresentar.
-4. **Perfil e D2 (modelo do orquestrador):** o perfil por papel vem da tabela global
+4. **Perfil e D2/D6 (modelo do orquestrador):** o perfil por papel vem da tabela global
    (`profiles/agents.toml`) com overrides `[agents.<harness>.<nível>.<papel>]` do
    adaptador. Gere o perfil no formato de `sk_state.py init --profile-file`:
    `python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness "$HARNESS" --repo
    "$CANONICAL" > "$TMPD/profile.json"` (`--config <toml>` substitui `--repo`). A tabela
    normal + complexa pode ser mostrada com `sk_profiles.py show --harness "$HARNESS"
-   --repo "$CANONICAL"`. Confira o modelo/esforço **efetivo** da sessão conforme o arquivo
-   do harness (S6d) e rode:
+   --repo "$CANONICAL"`; nela (e em `check-orchestrator`) o orquestrador é o
+   **recomendado** — o efetivo é sempre a sessão que invocou a skill (D6). Em toda
+   invocação manual (run novo e `continuar`) detecte o modelo/esforço **efetivo** da
+   sessão conforme o arquivo do harness (S6d) e rode:
    `python3 "$SKIPPER_DIR/scripts/sk_profiles.py" check-orchestrator --harness "$HARNESS"
    --model "<modelo efetivo>" --effort "<esforço efetivo>" [--queue-has-complexo] --repo
    "$CANONICAL"`. Para harness/modelo/esforço válidos o comando **nunca recusa** (sempre sai `0`): `status: warn` significa
    que a sessão difere do orquestrador recomendado — alerte o autor com a recomendação e
    **siga com a escolha dele**; `arbiter_writes_briefings` diz se o árbitro precisa
-   escrever os briefings.
+   escrever os briefings. No run novo, grave o modelo/esforço efetivos em `init`
+   (`--model`, `--effort` obrigatório; `state.orchestrator`). No `continuar`, detecte de
+   novo e chame `sk_state.py orchestrator --run ... --harness ... --session ... --model
+   ... --effort ...`, que regrava `state.orchestrator` e loga a troca (de → para). Nada
+   no motor, relatório ou métricas lê o orquestrador de outro lugar que não
+   `state.orchestrator`.
 5. **Confirmação única com o autor:** numa só mensagem, apresente a fila resolvida (ordem,
    fase/título, estado de cada unidade, dependências e gates), a tabela de modelo/esforço
    por papel para o nível normal e o complexo (e o fallback do implementador, quando houver),
    a classificação de risco, as decisões do pré-voo, as restrições do run ("algo que não
-   pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. Faça **uma
+   pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. As restrições do
+   run **nunca citam o orquestrador**: o modelo/esforço efetivo é detectado e gravado em
+   `state.orchestrator`, e a tabela só recomenda. Faça **uma
    pergunta** e **encerre o turno**, sem criar run ainda. Decisão que só aparecer durante a
    implementação segue o `waiting_user` normal. Na resposta, valide as alterações, faça
    `fetch` de novo e, se `origin/<main_branch>` avançou, resolva a fila outra vez; se a fila mudou,
@@ -200,8 +218,11 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    rejeitar blocker exige o autor). Correção continua a sessão do implementador; em bug de
    causa incerta, o handoff `implementer_bug` com `--var run.diagnostic=1` ativa o bloco de
    diagnóstico do template §1 (o template `fixer` não tem esse condicional). Rodada 2 estreita
-   só se houve blocker/major aceito; a rodada extra/3ª só com aprovação literal do autor
-   registrada; esgotar o orçamento vira `error` (`step: review_limit`), não pergunta.
+   só se houve blocker/major aceito; a rodada extra/3ª (e rodada de extensão) só depois de
+   abrir a pergunta dedicada `sk_state.py ask-extra-round --run "$RUN_DIR" --unit <ID>
+   --round <N>`, aguardar a resposta do autor via `resume --answer-file` e reservar com
+   `--author-approved "<resposta literal>"` (D7: "continue"/resposta de `resume_confirm`
+   nunca vale); esgotar o orçamento vira `error` (`step: review_limit`), não pergunta.
 7. Verifique critérios com evidência real (`sk_tests.py select`/`run`/`proven`,
    `sk_unit.py test-gate`, `sk_unit.py evidence`; Android: `test-gate` no SHA candidato).
    Em unidade de risco alto com `arbiter` no perfil, chame o árbitro de critérios antes de
@@ -231,7 +252,9 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   decisão: pare os dependentes, grave `waiting` + `status: waiting_user` (ordem e JSON em
   `references/state-e-retomada.md` § waiting_user), registre no log, deixe o timeout/
   notificação a cargo da transição (notificação automática) e **encerre o turno** com as
-  perguntas/checklist. Nunca entre em `waiting_user` com trabalho sem commit/push.
+  perguntas/checklist. `continuar` manual usa `waiting` (`reason: resume_confirm`) até o
+  OK do autor (D5); rodada extra usa `reason: review_extra` com pergunta dedicada
+  respondida por `resume` (D7). Nunca entre em `waiting_user` com trabalho sem commit/push.
 - Falha operacional/gate que não é pergunta ao autor vai para `sk_state.py fail --run
   "$RUN_DIR" --step <etapa> --message "<texto>" [--unit <ID>] [--evidence '<texto|json>']`
   → `status: error`. Retomada é sempre explícita: `sk_state.py resume --run "$RUN_DIR"
@@ -264,6 +287,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   marcação, PR/merge/QA. Toda mudança de estado passa pelos helpers (`sk_state.py`).
 - **Restrições do run** (`state.constraints`) valem como guardrail em todo passo e vão
   literais em todo prompt de coder/revisor/árbitro; mudança que as toque → `waiting_user`.
+  O orquestrador efetivo (sessão/modelo/esforço detectados) fica em `state.orchestrator` e
+  nunca é texto fixo em restrições, prompts ou relatório (D6).
 - Nunca oculte pendência nem marque critério sem evidência verificada; critério de
   verificação do autor só depois do "verde" dele (ou nunca antes da QA preparada).
 - O trailer `Co-Authored-By:` segue `[commit].trailer_template` do adaptador com o modelo

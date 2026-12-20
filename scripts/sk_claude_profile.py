@@ -111,12 +111,24 @@ def expected_for(role, run):
         return PROFILE[role] if role in PROFILE else PROFILE[base]
     state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
     profile = state.get("profile")
+    if profile is not None and profile.get("harness") != "claude":
+        raise LookupError("perfil do run não é do Claude Code")
+    if role in ("orchestrator", "orchestrator_risk"):
+        # D6: o orquestrador efetivo é a sessão detectada/regravada em state.orchestrator;
+        # o papel do perfil é só a recomendação da tabela.
+        actual = state.get("orchestrator") if isinstance(state.get("orchestrator"), dict) else {}
+        if (
+            isinstance(actual.get("model"), str) and actual["model"].strip()
+            and isinstance(actual.get("effort"), str) and actual["effort"].strip()
+        ):
+            expected = {"model": actual["model"].strip(), "effort": actual["effort"].strip()}
+            if "agent_type" in PROFILE["orchestrator"]:
+                expected["agent_type"] = PROFILE["orchestrator"]["agent_type"]
+            return expected
     if profile is None:
         if role in (*OPTIONAL_ROLES, "orchestrator_risk", "arbiter_risk"):
             raise LookupError(f"run sem perfil confirmado não tem {role}")
         return NATIVE_IMPLEMENTER if role == "implementer" else PROFILE[role]
-    if profile.get("harness") != "claude":
-        raise LookupError("perfil do run não é do Claude Code")
     roles = profile["roles"]
     if role in ("orchestrator_risk", "arbiter_risk") and role not in roles and base in roles:
         confirmed = roles[base]

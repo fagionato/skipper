@@ -322,7 +322,9 @@ depois de obter o id da sessão do revisor, vincule-o com `sk_state.py review-bi
 --unit <ID> --round <n> --reviewer-id <id-da-sessão>` e, ao concluir, registre o relatório com
 `sk_state.py review-complete`. O orçamento vem de `[delivery] review_budget` e
 `review_extra_with_author`: com `review_extra_with_author = true`, existe uma rodada extra
-(`review_budget + 1`) somente com aprovação explícita do autor; com `false`, não existe rodada extra.
+(`review_budget + 1`) somente com aprovação explícita do autor — por pergunta dedicada
+`review_extra` aberta com `sk_state.py ask-extra-round` e respondida via `resume --answer-file`
+(D7); com `false`, não existe rodada extra.
 
 <!-- role: reviewer -->
 ```text
@@ -392,9 +394,11 @@ corrigida (não só o sintoma), 2) o teste de regressão falha sem a correção,
 **Rodada 2/3 (escopo estreito).** A rodada 2 só existe quando a rodada 1 teve **blocker ou major
 aceito** (runbook §4). O orçamento do repo é `delivery.review_budget`; quando
 `delivery.review_extra_with_author = true`, existe a rodada extra (`review_budget + 1`) somente com
-aprovação explícita do autor; quando `false`, não há rodada extra. O orquestrador reserva com
-`review-begin`, vincula o id da sessão com `review-bind` e registra o relatório com
-`review-complete`. A rodada estreita usa este mesmo modo:
+aprovação explícita do autor dada por pergunta dedicada `review_extra` (`ask-extra-round` +
+`resume --answer-file`, D7; "continue"/resposta de `resume_confirm` nunca vale); quando
+`false`, não há rodada extra. O orquestrador reserva com
+`review-begin --author-approved "<resposta literal gravada>"`, vincula o id da sessão com
+`review-bind` e registra o relatório com `review-complete`. A rodada estreita usa este mesmo modo:
 
 ```text
 Esta é a rodada <n> (orçamento do adaptador; extra só com aprovação explícita do autor quando habilitada). A rodada anterior teve estes achados ACEITOS pelo orquestrador: <lista com ref>.

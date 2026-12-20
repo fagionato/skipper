@@ -77,15 +77,23 @@ class CodexTests(unittest.TestCase):
         conf.write_text(json.dumps(confirmed()))
         args = ['init', '--root', str(self.root / 'runs'), '--run-id', 'codex-test',
                 '--scope', 'US-999', '--kind', 'single', '--canonical', str(self.root),
-                '--harness', 'codex', '--orchestrator-session', PARENT, '--model', MODEL]
+                '--harness', 'codex', '--orchestrator-session', PARENT, '--model', MODEL, '--effort', 'medium']
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             parsed = sk_state.build_parser().parse_args(args)
             parsed.func(parsed)
+        # D6: a tabela só recomenda; --model efetivo diferente do perfil é aceito e gravado.
+        divergent = [part for part in args]
+        divergent[divergent.index('--model') + 1] = 'gpt-6-luna'
+        divergent[divergent.index('--effort') + 1] = 'high'
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            parsed = sk_state.build_parser().parse_args(args + ['--profile-file', str(conf)])
+            parsed = sk_state.build_parser().parse_args(divergent + ['--profile-file', str(conf)])
             parsed.func(parsed)
         state = sk_state.load_state(Path(out.getvalue().strip()))
         self.assertEqual(state['orchestrator']['harness'], 'codex')
+        self.assertEqual(
+            (state['orchestrator']['model'], state['orchestrator']['effort']),
+            ('gpt-6-luna', 'high'),
+        )
         self.assertEqual(state['profile'], confirmed())
 
     def test_runner_reads_codex_confirmed_profile_without_claude_defaults(self):

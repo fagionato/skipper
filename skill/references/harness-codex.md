@@ -20,9 +20,10 @@ O perfil resolvido com `sk_profiles.py resolve --harness codex` traz:
 | Fallback do implementador | — (não há fallback no Codex) | — |
 
 A tabela e os overrides `[agents.codex.<nível>.<papel>]` são descritos em
-[`harness-e-modelos.md`](harness-e-modelos.md). O `init --harness codex` exige `--profile-file` e
-`--model` igual ao modelo de `orchestrator` ou `orchestrator_risk` do perfil; a sessão é o UUID em
-`CODEX_THREAD_ID`. Fila mista que peça orquestradores diferentes: no Codex, o default pronto é
+[`harness-e-modelos.md`](harness-e-modelos.md). O `init --harness codex` exige `--profile-file`
+(perfil confirmado), mas `--model`/`--effort` são os efetivos da sessão — a tabela só recomenda
+(D6), e divergência vira aviso no `check-orchestrator`; a sessão é o UUID em `CODEX_THREAD_ID`.
+Fila mista que peça orquestradores diferentes: no Codex, o default pronto é
 `sk_codex_profile.py defaults --run-wide-orchestrator` (regra em `harness-e-modelos.md`
 § Orquestrador único do run).
 
@@ -38,7 +39,12 @@ A tabela e os overrides `[agents.codex.<nível>.<papel>]` são descritos em
   `match: false` (saída 1) ou erro/saída 2 é divergência de perfil: pare por § Falha de
   [`harness-e-modelos.md`](harness-e-modelos.md), sem trocar modelo. No pré-voo, rode
   `sk_profiles.py check-orchestrator --harness codex --model "<modelo efetivo>" --effort
-  "<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2.
+  "<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2 (a
+  tabela é o orquestrador **recomendado**; o efetivo é a sessão, D6). No run novo, passe o
+  modelo/esforço efetivos ao `init` (`--model` e `--effort` obrigatório); em toda invocação
+  manual existente (`continuar`), detecte de novo e chame `sk_state.py orchestrator --run
+  "$RUN_DIR" --harness codex --session "$CODEX_THREAD_ID" --model "<modelo efetivo>"
+  --effort "<esforço efetivo>"` antes de `confirm-resume` (D5).
 - **Família:** o `reviewer` usa GLM pelo OpenCode/runner; o `arbiter` e o `reviewer_risk` usam GPT
   nativo; no complexo, o implementador é GLM pelo OpenCode, o revisor é GPT nativo e o árbitro é
   GPT nativo (o revisor e o árbitro podem compartilhar família entre si; a regra é contra a família
@@ -111,8 +117,10 @@ python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit 
 Antes de chamar um revisor externo, reserve a rodada com `sk_state.py review-begin --run
 "$RUN_DIR" --unit <ID> [--author-approved "<literal>"]`; o runner confere a reserva, grava
 `launched_at` e exige `--review-round`. A rodada 3 (ou a extra habilitada por
-`delivery.review_extra_with_author`) só aceita `--author-approved` com o texto literal do autor;
-sem ela o runner recusa (saída 2) e a questão volta ao autor. Em unidade `android`, acrescente ao
+`delivery.review_extra_with_author`) só aceita `--author-approved` igual à resposta literal
+registrada na pergunta dedicada `review_extra` (`ask-extra-round` + `resume --answer-file`, D7;
+"continue"/resposta de `resume_confirm` nunca vale); sem ela o runner recusa (saída 2) e a
+questão volta ao autor. Em unidade `android`, acrescente ao
 `run` do implementador o bloco de toolchain de `handoff-templates.md` §0.2 /
 `runbook-execucao.md` §3; sem toolchain, pare e reporte.
 

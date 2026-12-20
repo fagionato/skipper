@@ -116,7 +116,7 @@ Sessão **nova** por rodada; `--session` é recusado. Reserve a rodada antes com
 ```bash
 python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
   --role reviewer --review-round <N> --prompt-file "$RUN_DIR/prompts/<ID>-review-r<N>.md"
-# rodada extra/3: somente com o texto literal da aprovação do autor
+# rodada extra/3: somente com a resposta literal da pergunta dedicada review_extra (D7)
 python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
   --role reviewer --review-round 3 --author-approved "<texto literal>" \
   --prompt-file "$RUN_DIR/prompts/<ID>-review-r3.md"
@@ -127,13 +127,15 @@ aceito para compatibilidade com perfis legados); o orçamento vem de `delivery.r
 `review_extra_with_author` via `sk_review`/`sk_delivery`. Com o orçamento default (`review_budget=2`
 e `review_extra_with_author=true`), as rodadas permitidas são 1, 2 e a extra 3: `--author-approved`
 é **recusado** nas rodadas dentro do orçamento (1 e 2; `review_scope`, saída 2), é **obrigatório**
-com o texto literal do autor na rodada extra (`budget + 1`, default 3; sem ele
-`review_approval_required`) e não existe rodada 4 (rodada acima de `budget + 1` é `review_limit`;
-com `review_extra_with_author=false` não há rodada extra). A aprovação fica registrada no resultado e
-no registro da rodada. Em Android, a revisão final (`--final-review`) é um modo separado: exige
-`--run`, papel de revisor, sessão nova e dispensa `--review-round`; usa `--correction-round 2|3`
-(opcional) e `--author-approved` quando a correção exigir autorização, e importa a prova pelo
-mesmo contrato de `sk_unit.py` (`entrega.md`).
+com a resposta literal registrada na pergunta dedicada `review_extra` (`ask-extra-round` +
+`resume --answer-file`, D7; "continue"/resposta de `resume_confirm` nunca vale) na rodada extra
+(`budget + 1`, default 3; sem ela `review_approval_required`) e não existe rodada 4 (rodada acima
+de `budget + 1` é `review_limit`; com `review_extra_with_author=false` não há rodada extra). A
+aprovação fica registrada no resultado e no registro da rodada. Em Android, a revisão final
+(`--final-review`) é um modo separado: exige `--run`, papel de revisor, sessão nova e dispensa
+`--review-round`; usa `--correction-round 2|3` (opcional) e `--author-approved` quando a correção
+exigir autorização (rodada ≥3/extensão exige a pergunta dedicada `review_extra` respondida via
+`resume`, D7), e importa a prova pelo mesmo contrato de `sk_unit.py` (`entrega.md`).
 
 ### Árbitro
 

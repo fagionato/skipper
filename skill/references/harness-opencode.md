@@ -14,7 +14,7 @@ Cada papel tem modelo para risco normal e para risco alto; o perfil resolved com
 
 | Papel (chave do perfil) | Normal | Complexo |
 |---|---|---|
-| Orquestrador (`orchestrator`) | `opencode-go/deepseek-v4.1-flash` `high` | `opencode-go/deepseek-v4.1-flash` `max` |
+| Orquestrador recomendado (`orchestrator`) | `opencode-go/deepseek-v4.1-flash` `high` | `opencode-go/deepseek-v4.1-flash` `max` |
 | Implementador/corretor (`implementer`/`implementer_risk`) | `opencode-go/deepseek-v4.1-flash` `max` (nativo) | `opencode-go/glm-5.3` `high` (nativo) |
 | Revisor (`reviewer`/`reviewer_risk`) | `opencode-go/glm-5.3-flash` `max` (nativo) | `opencode-go/deepseek-v4.1-flash` `high` (nativo) |
 | Árbitro (`arbiter`/`arbiter_risk`) | `claude-sonnet-5-5` `high` (`runner: claude`) | `claude-opus-5-5` `high` (`runner: claude`) |
@@ -22,10 +22,15 @@ Cada papel tem modelo para risco normal e para risco alto; o perfil resolved com
 
 Regras do perfil e da seleção:
 
-- **Orquestrador:** é a sessão atual; a tabela é recomendação. Rode o pré-voo com
-  `sk_profiles.py check-orchestrator --harness opencode --model "<modelo efetivo>" --effort
-  "<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2 (aviso, nunca
-  recusa). No complexo a recomendação é `max`; se o autor mantiver `high`, registre o aviso e siga.
+- **Orquestrador:** é a sessão atual com o modelo/esforço dela (D6); a tabela é o
+  **recomendado**. Rode o pré-voo com `sk_profiles.py check-orchestrator --harness opencode
+  --model "<modelo efetivo>" --effort "<esforço efetivo>" [--queue-has-complexo] --repo
+  "$CANONICAL"` e siga a decisão D2 (aviso, nunca recusa). No complexo a recomendação é
+  `max`; se o autor mantiver `high`, registre o aviso e siga. No run novo, grave
+  `--model`/`--effort` efetivos no `init`; em toda invocação manual existente (`continuar`),
+  detecte de novo e chame `sk_state.py orchestrator --run "$RUN_DIR" --harness opencode
+  --session "<sessão>" --model "<modelo efetivo>" --effort "<esforço efetivo>"` antes de
+  `confirm-resume` (D5).
   Fila mista que peça orquestradores diferentes: ver `harness-e-modelos.md` § Orquestrador único do
   run.
 - **D1:** unidade complexa (`queue[i].risk == "alto"`, `[Opus]` ou fundação Android) usa

@@ -83,9 +83,17 @@ def expected_for(role, run):
 def role_spec(role, state):
     profile = state.get("profile") or {}
     profile_harness = profile.get("harness")
-    orchestrator_harness = (state.get("orchestrator") or {}).get("harness")
+    orchestrator = state.get("orchestrator") if isinstance(state.get("orchestrator"), dict) else {}
+    orchestrator_harness = orchestrator.get("harness")
     if profile_harness not in ("codex", "dsh", "muse") or orchestrator_harness != profile_harness:
         raise LookupError("estado e perfil do run devem ser do Codex/DSH/Muse")
+    if role in ("orchestrator", "orchestrator_risk"):
+        # D6: o orquestrador efetivo é a sessão detectada/gravada em state.orchestrator;
+        # o papel do perfil é apenas o recomendado da tabela.
+        model = str(orchestrator.get("model") or "").strip()
+        effort = str(orchestrator.get("effort") or "").strip()
+        if model and effort:
+            return {"model": model, "effort": effort}
     roles = profile.get("roles") or {}
     requested = role
     if role in ("orchestrator_risk", "arbiter_risk") and role not in roles:

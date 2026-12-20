@@ -922,6 +922,8 @@ def _cmd_review_final(ctx, args):
                     sk_state.now_local(),
                     args.correction_round,
                     args.author_approved,
+                    approval_state=ctx.state,
+                    approval_unit=ctx.unit_id,
                 )
             )
 
