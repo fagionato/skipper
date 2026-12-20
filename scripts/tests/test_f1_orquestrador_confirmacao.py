@@ -337,6 +337,7 @@ class ConfirmResumeTests(unittest.TestCase):
                 "PR #12",
                 "claude-sonnet-5-5",
                 "high",
+                "orchestrator: claude-opus-5-5 (medium) (recomendado)",
                 "Usar X?",
                 "não usar rede",
                 "checkpoint",
@@ -350,6 +351,10 @@ class ConfirmResumeTests(unittest.TestCase):
                 "opencode-go/deepseek-v4.1-flash",
             )
             self.assertEqual(payload["roles"]["implementer"]["effort"], "max")
+            self.assertNotIn(
+                "implementer: opencode-go/deepseek-v4.1-flash (max) · runner opencode (recomendado)",
+                text,
+            )
             self.assertEqual(payload["orchestrator"]["model"], "claude-sonnet-5-5")
             self.assertEqual(payload["orchestrator"]["effort"], "high")
             self.assertEqual(payload["decisions"], [
@@ -642,6 +647,100 @@ class ReviewExtraQuestionTests(unittest.TestCase):
         question = next(q for q in state["questions"] if q["question_id"] == new_qid)
         self.assertEqual(question["status"], "answered")
         self.assertEqual(question["answer"], "Autorizo a rodada extra 3")
+
+    def test_extra_round_approval_is_bound_to_review_cycle(self):
+        # Pergunta/permissão do ciclo 1 respondida com texto literal.
+        first = self.ask(3)
+        self.assertEqual(first["cycle"], 1)
+        self.ok(
+            "resume",
+            "--run",
+            self.run_dir,
+            "--answer-file",
+            self.answer("Autorizo a rodada extra 3"),
+        )
+        state = self.state()
+        q1 = next(q for q in state["questions"] if q["question_id"] == first["question_id"])
+        self.assertEqual((q1["cycle"], q1["status"], q1["answer"]), (1, "answered", "Autorizo a rodada extra 3"))
+
+        # Abre o ciclo 2 de revisão via failure/diagnóstico (resume --diagnosis-file).
+        self.ok(
+            "fail",
+            "--run",
+            self.run_dir,
+            "--step",
+            "review_limit",
+            "--message",
+            "novo ciclo",
+            "--unit",
+            "US-001",
+        )
+        answer = self.answer("segue no ciclo 2")
+        diagnosis = self.root / "diagnosis-cycle2.json"
+        diagnosis.write_text(
+            json.dumps(
+                {
+                    "unit": "US-001",
+                    "cause": "achado do ciclo 1",
+                    "corrective_action": "revisar no ciclo 2",
+                    "evidence": "relatório do ciclo 1",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.ok(
+            "resume",
+            "--run",
+            self.run_dir,
+            "--answer-file",
+            answer,
+            "--diagnosis-file",
+            diagnosis,
+        )
+        state = self.state()
+        self.assertEqual(
+            [cycle["cycle"] for cycle in state["reviews"]["US-001"]["cycles"]],
+            [1, 2],
+        )
+        # Consome as duas rodadas normais do ciclo 2; a próxima é a extra (rodada 3).
+        self.exhaust(1, "rev-c2-1")
+        self.exhaust(2, "rev-c2-2")
+        # A aprovação respondida no ciclo 1 não vale no ciclo 2, mesmo com o mesmo texto.
+        proc = self.fails(
+            "review-begin",
+            "--run",
+            self.run_dir,
+            "--unit",
+            "US-001",
+            "--author-approved",
+            "Autorizo a rodada extra 3",
+        )
+        self.assertIn("review_approval_required", proc.stderr)
+        self.assertIn("ciclo 2", proc.stderr)
+
+        # Nova pergunta registra o ciclo 2 e libera a rodada 3 do ciclo 2.
+        second = self.ask(3)
+        self.assertEqual(second["cycle"], 2)
+        q2 = next(q for q in self.state()["questions"] if q["question_id"] == second["question_id"])
+        self.assertEqual((q2["cycle"], q2["status"]), (2, "waiting"))
+        self.ok(
+            "resume",
+            "--run",
+            self.run_dir,
+            "--answer-file",
+            self.answer("Autorizo a rodada extra 3"),
+        )
+        third = self.ok(
+            "review-begin",
+            "--run",
+            self.run_dir,
+            "--unit",
+            "US-001",
+            "--author-approved",
+            "Autorizo a rodada extra 3",
+        )
+        self.assertEqual((third["round"], third["cycle"], third["extra_author_round"]), (3, 2, True))
+        self.assertEqual(third["author_approval_question_id"], second["question_id"])
 
     def test_questions_are_protected_from_set_and_push(self):
         self.ask(3)
