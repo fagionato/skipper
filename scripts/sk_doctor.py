@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Doctor do Skipper: scaffold do adaptador, validação e ambiente.
+"""Doctor do Skipper: scaffold do adaptador, validação, ambiente e setup interativo.
 
 Uso:
   sk_doctor.py init  --repo <abs> [--write] [--json]
   sk_doctor.py check --repo <abs> [--json]
-  sk_doctor.py env   [--repo <abs>] [--json]
+  sk_doctor.py env   [--repo <abs>] [--probe] [--json]
+  sk_doctor.py plan  --repo <abs> [--json]
+  sk_doctor.py apply --repo <abs> --answers <json> [--write] [--replace] [--json]
 
 `init` detecta stack, fila, docs, CI e branch principal e imprime um `.skipper.toml`
 proposto com `# CONFIRMAR` onde não houve certeza; com `--write`, grava o arquivo e
@@ -15,17 +17,34 @@ em `queue.ref`, comandos de build/teste, guardrails, cobertura de `verify.map` e
 do handoff).
 
 `env` confere symlinks da skill por harness, agentes globais (hash contra o repo),
-definições locais divergentes, CLIs, hook Stop do Codex, Telegram (`notify.sh --dry-run`),
-presença/versão dos leitores de cota e apenas aponta os probes do Muse (não os executa).
+definições locais divergentes, CLIs de runner (`git`, `gh`, `opencode`, `codex`, `dsh`,
+`agy`, `muse`, `claude`, `paseo`), hook Stop do Codex, retomada/helpers, Telegram
+(`notify.sh --dry-run`), disco, `origin/HEAD`/branch principal, presença/versão dos
+leitores de cota e os probes do Muse (que só são executados com `--probe`, assim como os
+probes caros dos runners instalados).
+
+`plan` não altera nada: detecta stack/plataformas, fila/parser, comandos de verificação,
+docs canônicos e regra de divergência, CI e fluxo de git, valida o adaptador existente
+e devolve a lista de perguntas que faltam (só o não dedutível; num repo já configurado
+só o inválido/mudado). Cada pergunta traz `id`, `text`, `options`, `recommendation`,
+`field`, `fields` e `reason`. O agente faz as perguntas na conversa, uma por vez.
+
+`apply` aplica um JSON de respostas sobre a proposta do `init` (ou sobre o adaptador
+existente), mostra o TOML final e o diff contra o existente, valida com `sk_config`,
+resolve a fila, faz o pré-voo em seco (sem criar run) e só grava com `--write`:
+adaptador novo usa `O_CREAT|O_EXCL|O_NOFOLLOW`; existente exige `--replace` e grava por
+arquivo temporário + rename atômico.
 
 Saída humana: checklist com `✓`/`⚠`/`✗`; todo comando de correção usa caminho absoluto.
-Saída `--json`: `{"command", "repo", "ok", "exit_code", "counts", "items", ...}`.
-Exit: 0 sem `✗` (ok ou só avisos), 1 com `✗`.
+Saída `--json`: envelopes estáveis `{"command", "repo", "ok", "exit_code", ...}`.
+Exit: 0 sem falha (avisos e perguntas não falham), 1 com falha de diagnóstico/validação
+ou escrita recusada, 2 em erro de uso/entrada (argumentos ou JSON de respostas inválido).
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import errno
 import hashlib
 import json
@@ -35,6 +54,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import tomllib
 from pathlib import Path
 
 import sk_config
@@ -59,6 +80,50 @@ SHELL_BUILTINS = {
 }
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 PLACEHOLDER_TOKEN = re.compile(r"\{[A-Za-z0-9_.-]+\}")
+
+DOCTOR_SCHEMA = 1
+PARSERS = ("stories_md", "backlog_dir", "cc_plan")
+ON_DONE_BY_PARSER = {
+    "stories_md": "markdown_before_pr",
+    "backlog_dir": "frontmatter_before_pr",
+    "cc_plan": "post_merge_docs_branch",
+}
+ON_DONE_STRATEGIES = tuple(ON_DONE_BY_PARSER.values())
+DELIVERY_PROFILES = ("standard", "android_candidate")
+NOTIFY_EVENTS = (
+    "needs_user", "error", "unit_done", "user_story_done", "run_done",
+)
+HARNESSES = ("claude", "codex", "opencode", "dsh", "muse")
+RUNNER_CLIS = (
+    ("opencode", "opencode", "sk_opencode_runner.py"),
+    ("codex", "codex", "sk_codex_runner.py"),
+    ("dsh", "dsh", "sk_dsh_runner.py"),
+    ("antigravity", "agy", "sk_antigravity_runner.py"),
+    ("muse", "muse", "sk_muse_runner.py"),
+    ("claude", "claude", "sk_claude_runner.py"),
+)
+DISK_WARN_BYTES = 512 * 1024 * 1024
+DISK_FAIL_BYTES = 128 * 1024 * 1024
+PROBE_TIMEOUT_S = 600
+DEFAULT_DIVERGENCE_RULE = (
+    "em divergência entre a unidade e a especificação, a especificação vence"
+)
+QUESTION_ORDER = (
+    "project",
+    "git_flow",
+    "queue",
+    "platforms",
+    "verify",
+    "docs",
+    "delivery",
+    "profile",
+    "risk",
+    "commit_trailer",
+    "notifications",
+    "paths",
+)
+QUESTION_IDS = frozenset(QUESTION_ORDER)
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 # ---------------------------------------------------------------- utilidades
@@ -873,6 +938,7 @@ def cmd_init(args):
     code = _exit_code(items) if args.write or not repo_valid else 0
     payload = {
         "command": "init",
+        "schema": DOCTOR_SCHEMA,
         "repo": str(repo) if repo is not None else None,
         "path": str(target) if target is not None else None,
         "written": written,
@@ -971,7 +1037,8 @@ def _queue_selector(repo, ref, parser, options, module):
     raise ValueError(f"parser sem descoberta de seletor: {parser}")
 
 
-def _check_queue(repo, config, queue_mod):
+def _queue_candidate(repo, config, config_path=None, display_path=None):
+    """Tenta resolver a fila com o adaptador do repo ou um TOML candidato (temp)."""
     import sk_queue
 
     queue = config.get("queue") or {}
@@ -982,7 +1049,7 @@ def _check_queue(repo, config, queue_mod):
             "queue",
             "queue.parser vazio no adaptador",
             fix=f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} init --repo {shlex.quote(str(repo))}",
-        )
+        ), None
     try:
         canonical = sk_queue.normalize_parser_name(parser)
         module = sk_queue.load_parser(canonical)
@@ -990,10 +1057,12 @@ def _check_queue(repo, config, queue_mod):
         if hasattr(module, "parser_options"):
             module.parser_options(options)
         selector = _queue_selector(repo, ref, canonical, options, module)
-        envelope = sk_queue.resolve_queue(repo, selector)
+        envelope = sk_queue.resolve_queue(repo, selector, config=config_path)
     except Exception as exc:  # falha de fila vira item, nunca traceback
         message = str(exc) or exc.__class__.__name__
-        config_path = repo / ".skipper.toml"
+        config_file = Path(display_path) if display_path else (
+            Path(config_path) if config_path else repo / ".skipper.toml"
+        )
         git_probe = _git(repo, "rev-parse", "--is-inside-work-tree")
         is_git = (
             git_probe is not None
@@ -1012,10 +1081,10 @@ def _check_queue(repo, config, queue_mod):
                 fix = (
                     f"git -C {shlex.quote(str(repo))} for-each-ref "
                     f"--format='%(refname)' refs/remotes refs/heads && "
-                    f"grep -n 'ref' {shlex.quote(str(config_path))}"
+                    f"grep -n 'ref' {shlex.quote(str(config_file))}"
                 )
                 message += (
-                    f" (confira queue.ref em {config_path} e as refs listadas "
+                    f" (confira queue.ref em {config_file} e as refs listadas "
                     "por for-each-ref)"
                 )
             else:
@@ -1026,20 +1095,32 @@ def _check_queue(repo, config, queue_mod):
         else:
             fix = (
                 f"ls -la {shlex.quote(str(repo))} && "
-                f"grep -n 'queue' {shlex.quote(str(config_path))}"
+                f"grep -n 'queue' {shlex.quote(str(config_file))}"
             )
         return _fail(
             "queue",
             f"parser {parser!r} não resolveu a fila em {ref or 'diretório'}: {message}",
             fix=fix,
-        )
+        ), None
     sha = envelope.get("source_sha") or ""
     sha_note = f" @ {sha[:12]}" if sha else ""
-    return _ok(
+    item = _ok(
         "queue",
         f"parser {canonical} resolveu {len(envelope.get('units') or [])} unidade(s) "
         f"em {envelope.get('source_ref') or 'diretório'}{sha_note}",
     )
+    info = {
+        "parser": canonical,
+        "source_ref": envelope.get("source_ref"),
+        "source_sha": sha,
+        "units": len(envelope.get("units") or []),
+    }
+    return item, info
+
+
+def _check_queue(repo, config, queue_mod=None, config_path=None):
+    item, _ = _queue_candidate(repo, config, config_path=config_path)
+    return item
 
 
 def _check_doc_paths(repo, config):
@@ -1404,6 +1485,7 @@ def cmd_check(args):
     code = _exit_code(items)
     payload = {
         "command": "check",
+        "schema": DOCTOR_SCHEMA,
         "repo": str(repo) if repo is not None else None,
         "ok": code == 0,
         "exit_code": code,
@@ -1804,11 +1886,278 @@ def _check_muse_probes():
     command = f"python3 {shlex.quote(str(SCRIPTS_DIR / 'sk_muse_probe.py'))} all"
     return [_ok(
         "muse_probes",
-        f"probes Muse não executados pelo doctor; apontados para rodar manualmente: {command}",
+        f"probes Muse não executados pelo doctor; use --probe ou rode manualmente: {command}",
     )]
 
 
-def run_env(repo):
+def _format_bytes(size):
+    value = float(size)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
+    return f"{size} B"
+
+
+def _check_disk(repo):
+    target = repo if repo is not None else _home_dir()
+    try:
+        usage = shutil.disk_usage(str(target))
+    except OSError as exc:
+        return _warn(
+            "disk",
+            f"não foi possível ler o espaço em disco de {target}: {exc}",
+            fix=f"df -h {shlex.quote(str(target))}",
+        )
+    message = (
+        f"disco em {target}: {_format_bytes(usage.free)} livres de "
+        f"{_format_bytes(usage.total)}"
+    )
+    if usage.free < DISK_FAIL_BYTES:
+        return _fail(
+            "disk",
+            message + " (espaço insuficiente para runs e worktrees)",
+            fix=f"df -h {shlex.quote(str(target))}",
+        )
+    if usage.free < DISK_WARN_BYTES:
+        return _warn(
+            "disk",
+            message + " (pouco espaço livre)",
+            fix=f"df -h {shlex.quote(str(target))}",
+        )
+    return _ok("disk", message)
+
+
+def _check_resume_helpers():
+    scripts = (
+        "watchdog.sh", "sk_sentinel.py", "sk_wait.py", "sk_state.py",
+        "sk_codex_quota.py", "sk_notify_events.py",
+    )
+    missing = [name for name in scripts if not (SCRIPTS_DIR / name).is_file()]
+    if missing:
+        return _fail(
+            "harness_resume",
+            "helper(s) de retomada ausentes no checkout do Skipper: " + ", ".join(missing),
+            fix=f"ls -l {shlex.quote(str(SCRIPTS_DIR))}",
+        )
+    return _ok(
+        "harness_resume",
+        "helpers de retomada presentes (hook Stop Codex, watchdog, sentinela e espera; "
+        "Claude/Muse usam cron da sessão e DSH usa heartbeat Paseo)",
+    )
+
+
+def _check_repo_branch(repo):
+    items = []
+    if repo is None:
+        return items
+    probe = _git(repo, "rev-parse", "--is-inside-work-tree")
+    is_git = (
+        probe is not None
+        and probe.returncode == 0
+        and (probe.stdout or "").strip() == "true"
+    )
+    if not is_git:
+        items.append(_fail(
+            "repo_git",
+            f"{repo} não é um checkout Git",
+            fix=f"git -C {shlex.quote(str(repo))} init",
+        ))
+        items.append(_warn(
+            "origin_head",
+            "origin/HEAD não conferido: repositório Git ausente",
+            fix=f"git -C {shlex.quote(str(repo))} init",
+        ))
+        items.append(_warn(
+            "main_branch",
+            "branch principal não conferida: repositório Git ausente",
+            fix=f"git -C {shlex.quote(str(repo))} init",
+        ))
+        return items
+    items.append(_ok("repo_git", f"checkout Git: {repo}"))
+    head_probe = _git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    origin_head = ""
+    if head_probe is not None and head_probe.returncode == 0:
+        origin_head = (head_probe.stdout or "").strip()
+    main_branch, main_certain, source = _detect_main_branch(repo)
+    if origin_head:
+        items.append(_ok(
+            "origin_head",
+            f"origin/HEAD presente ({origin_head or 'origin/main'})",
+        ))
+    else:
+        items.append(_warn(
+            "origin_head",
+            "origin/HEAD ausente; branch principal assumida como "
+            f"{main_branch!r} (confirme no pré-voo)",
+            fix=(
+                f"git -C {shlex.quote(str(repo))} symbolic-ref "
+                "refs/remotes/origin/HEAD refs/remotes/origin/main"
+            ),
+        ))
+    try:
+        config = sk_config.try_load(repo)
+    except sk_config.ConfigError as exc:
+        items.append(_warn(
+            "main_branch",
+            f"branch principal do adaptador não conferida: adaptador inválido ({exc})",
+            fix=(
+                f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} check "
+                f"--repo {shlex.quote(str(repo))}"
+            ),
+        ))
+        return items
+    if config is None:
+        items.append(_ok(
+            "main_branch",
+            f"branch principal detectada: {main_branch} ({source}); sem adaptador",
+        ))
+        return items
+    configured = str(((config.get("project") or {}).get("main_branch")) or "main")
+    if main_certain and configured != main_branch:
+        items.append(_fail(
+            "main_branch",
+            f"project.main_branch={configured!r} difere de origin/HEAD ({main_branch!r})",
+            fix=(
+                f"grep -n 'main_branch' {shlex.quote(str(repo / '.skipper.toml'))}"
+            ),
+        ))
+    else:
+        items.append(_ok(
+            "main_branch",
+            f"branch principal: {configured} (origem: {source})",
+        ))
+    return items
+
+
+def _runner_installed(runner, cli):
+    if cli == "dsh" and os.environ.get("SKIPPER_DSH", "").strip():
+        return bool(Path(os.environ["SKIPPER_DSH"]).expanduser().is_file())
+    if cli == "agy" and os.environ.get("SKIPPER_AGY", "").strip():
+        return bool(Path(os.environ["SKIPPER_AGY"]).expanduser().is_file())
+    if shutil.which(cli):
+        return True
+    if cli == "agy":
+        local = _home_dir() / ".local" / "bin" / "agy"
+        return local.is_file()
+    return False
+
+
+def _runner_probe_command(runner, script, repo, out_dir):
+    worktree = str(repo) if repo is not None else str(out_dir)
+    base = [sys.executable, "-B", str(SCRIPTS_DIR / script), "probe"]
+    if runner == "opencode":
+        return base + [
+            "--worktree", worktree,
+            "--model", "opencode-go/deepseek-v4.1-flash",
+            "--variant", "max",
+            "--out-dir", str(out_dir),
+        ]
+    if runner == "codex":
+        return base + [
+            "--worktree", worktree,
+            "--model", "gpt-6.2-sol",
+            "--effort", "medium",
+            "--out-dir", str(out_dir),
+        ]
+    if runner == "claude":
+        return base + [
+            "--worktree", worktree,
+            "--model", "claude-sonnet-5-5",
+            "--effort", "high",
+            "--out-dir", str(out_dir),
+        ]
+    if runner == "muse":
+        return base + [
+            "--worktree", worktree,
+            "--model", "muse-ember-1.1",
+            "--effort", "high",
+            "--out-dir", str(out_dir),
+        ]
+    if runner == "antigravity":
+        return base + ["--model", "gemini-4-hydrogen", "--effort", "xhigh"]
+    if runner == "dsh":
+        return base + ["--timeout-minutes", "2"]
+    return base
+
+
+def _probe_runner(runner, script, repo, out_dir, timeout=PROBE_TIMEOUT_S):
+    """Executa o probe caro de um runner instalado; devolve item de checklist."""
+    argv = _runner_probe_command(runner, script, repo, out_dir)
+    proc = _run(argv, timeout=timeout, cwd=repo if repo is not None else None)
+    ident = f"probe_{runner}"
+    fix = " ".join(shlex.quote(str(part)) for part in argv)
+    if proc is None:
+        return _fail(
+            ident,
+            f"probe do runner {runner} não pôde ser executado",
+            fix=fix,
+        )
+    payload = None
+    text = (proc.stdout or "").strip()
+    if text:
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            for line in reversed(text.splitlines()):
+                try:
+                    payload = json.loads(line)
+                    break
+                except ValueError:
+                    continue
+    status = payload.get("status") if isinstance(payload, dict) else None
+    ok = payload.get("ok") if isinstance(payload, dict) else None
+    limit = payload.get("limit") if isinstance(payload, dict) else None
+    if proc.returncode == 10 or status == "quota_paused":
+        return _warn(
+            ident,
+            f"probe {runner}: cota em pausa; tente novamente após o reset",
+            fix=fix,
+        )
+    if proc.returncode == 4 or limit:
+        return _warn(
+            ident,
+            f"probe {runner}: limite/cota detectado ({status or 'limit'})",
+            fix=fix,
+        )
+    if proc.returncode == 0 and (ok is True or status == "ok"):
+        detail = ""
+        if isinstance(payload, dict):
+            model = payload.get("model")
+            effort = payload.get("effort")
+            if model:
+                detail = f" ({model}" + (f" {effort})" if effort else ")")
+        return _ok(ident, f"probe {runner}: ok{detail}")
+    detail = ""
+    if isinstance(payload, dict):
+        detail = str(
+            payload.get("error")
+            or payload.get("problems")
+            or payload.get("response")
+            or ""
+        ).strip()
+    if not detail:
+        detail = " ".join(((proc.stderr or "") + " " + text).split())[:200]
+    return _fail(
+        ident,
+        f"probe {runner} falhou (exit {proc.returncode})"
+        + (f": {detail}" if detail else ""),
+        fix=fix,
+    )
+
+
+def _env_probe_items(repo):
+    items = []
+    for runner, cli, script in RUNNER_CLIS:
+        if not _runner_installed(runner, cli):
+            continue
+        with tempfile.TemporaryDirectory(prefix=f"sk-doctor-{runner}-") as tmp:
+            out_dir = Path(tmp) / "evidence"
+            items.append(_probe_runner(runner, script, repo, out_dir))
+    return items
+
+
+def run_env(repo, probe=False):
     repo = Path(repo).resolve() if repo is not None else None
     items = []
     if repo is not None and not repo.is_dir():
@@ -1818,28 +2167,37 @@ def run_env(repo):
             fix=f"ls -ld {shlex.quote(str(repo))}",
         ))
         return items
+    items.append(_cli_status("git"))
     items.extend(_check_skill_links())
     items.extend(_check_global_agents())
     items.extend(_check_local_agents(repo))
     items.append(_cli_status("gh", check_auth=True))
-    for cli in ("opencode", "codex", "muse", "paseo"):
+    for cli in ("opencode", "codex", "dsh", "agy", "muse", "claude", "paseo"):
         items.append(_cli_status(cli))
     items.append(_check_stop_hook(repo))
+    items.append(_check_resume_helpers())
     items.append(_check_telegram())
     items.extend(_check_quota_readers())
+    items.append(_check_disk(repo))
+    items.extend(_check_repo_branch(repo))
+    if probe:
+        items.extend(_env_probe_items(repo))
     items.extend(_check_muse_probes())
     return items
 
 
 def cmd_env(args):
     repo = _resolve_repo(args.repo) if args.repo else None
-    items = run_env(repo)
+    probe = bool(getattr(args, "probe", False))
+    items = run_env(repo, probe=probe)
     code = _exit_code(items)
     payload = {
         "command": "env",
+        "schema": DOCTOR_SCHEMA,
         "repo": str(repo) if repo is not None else None,
         "skill_repo": str(SKIPPER_ROOT),
         "home": str(_home_dir()),
+        "probe": probe,
         "ok": code == 0,
         "exit_code": code,
         "counts": _counts(items),
@@ -1850,6 +2208,2521 @@ def cmd_env(args):
         return code
     _print_checklist(items)
     return code
+
+
+# ---------------------------------------------------------------- TOML update
+
+
+_HEADER_LINE_RE = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
+_ASSIGN_LINE_RE = re.compile(
+    r"^\s*(?P<key>[A-Za-z0-9_-]+|\"[^\"]*\")\s*="
+)
+
+
+def _toml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        entries = []
+        for key, item in value.items():
+            text = str(key)
+            rendered_key = (
+                text if re.fullmatch(r"[A-Za-z0-9_-]+", text)
+                else json.dumps(text, ensure_ascii=False)
+            )
+            entries.append(f"{rendered_key} = {_toml_value(item)}")
+        return "{ " + ", ".join(entries) + " }"
+    raise ValueError(f"valor TOML não suportado: {type(value).__name__}")
+
+
+def _header_name(line):
+    match = _HEADER_LINE_RE.match(line)
+    return match.group(1).strip() if match else None
+
+
+def _section_bounds(lines, section):
+    header = None
+    for index, line in enumerate(lines):
+        if _header_name(line) == section:
+            header = index
+            break
+    if header is None:
+        return None
+    end = len(lines)
+    for index in range(header + 1, len(lines)):
+        if _HEADER_LINE_RE.match(lines[index]):
+            end = index
+            break
+    return header, end
+
+
+def _remove_section(text, section):
+    lines = text.splitlines()
+    bounds = _section_bounds(lines, section)
+    if bounds is None:
+        return text
+    header, end = bounds
+    del lines[header:end]
+    while header < len(lines) and lines[header].strip() == "" and header > 0:
+        del lines[header]
+    return "\n".join(lines).rstrip("\n") + "\n" if lines else ""
+
+
+def _remove_table_tree(text, prefix):
+    lines = text.splitlines()
+    keep = []
+    skip = False
+    for line in lines:
+        name = _header_name(line)
+        if name is not None:
+            skip = name == prefix or name.startswith(prefix + ".")
+        if not skip:
+            keep.append(line)
+    return "\n".join(keep).rstrip("\n") + "\n" if keep else ""
+
+
+def _assignment_span(lines, start, end, key):
+    for index in range(start, end):
+        match = _ASSIGN_LINE_RE.match(lines[index])
+        if not match:
+            continue
+        found = match.group("key").strip('"')
+        if found != key:
+            continue
+        offset = match.end()
+        depth = 0
+        quote = None
+        escaped = False
+        cursor = index
+        position = offset
+        while True:
+            line = lines[cursor]
+            while position < len(line):
+                char = line[position]
+                if quote:
+                    if quote == '"' and escaped:
+                        escaped = False
+                    elif quote == '"' and char == "\\":
+                        escaped = True
+                    elif char == quote:
+                        quote = None
+                else:
+                    if char == "#":
+                        break
+                    if char in ('"', "'"):
+                        quote = char
+                    elif char in "[{":
+                        depth += 1
+                    elif char in "]}":
+                        depth = max(0, depth - 1)
+                position += 1
+            if quote is None and depth == 0:
+                return index, cursor + 1
+            cursor += 1
+            position = 0
+            if cursor >= end:
+                return index, end
+    return None
+
+
+def _toml_set(text, dotted, value):
+    """Define `dotted` no TOML preservando comentários/ordem das demais linhas."""
+    parts = [part for part in str(dotted).split(".") if part]
+    if len(parts) < 1 or len(parts) != len(str(dotted).split(".")):
+        raise ValueError(f"campo TOML inválido: {dotted!r}")
+    if isinstance(value, dict):
+        text = _remove_section(text, ".".join(parts))
+    lines = text.splitlines()
+    section = ".".join(parts[:-1])
+    key = parts[-1]
+    rendered_key = key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key, ensure_ascii=False)
+    rendered = f"{rendered_key} = {_toml_value(value)}"
+    if section:
+        bounds = _section_bounds(lines, section)
+        if bounds is None:
+            while lines and lines[-1].strip() == "":
+                lines.pop()
+            if lines:
+                lines.append("")
+            lines.append(f"[{section}]")
+            lines.append(rendered)
+        else:
+            header, end = bounds
+            span = _assignment_span(lines, header + 1, end, key)
+            if span:
+                start, stop = span
+                lines[start:stop] = [rendered]
+            else:
+                insert = end
+                while insert > header + 1 and lines[insert - 1].strip() == "":
+                    insert -= 1
+                lines.insert(insert, rendered)
+    else:
+        first_header = next(
+            (i for i, line in enumerate(lines) if _HEADER_LINE_RE.match(line)),
+            len(lines),
+        )
+        span = _assignment_span(lines, 0, first_header, key)
+        if span:
+            start, stop = span
+            lines[start:stop] = [rendered]
+        else:
+            insert = first_header
+            while insert > 0 and lines[insert - 1].strip() == "":
+                insert -= 1
+            lines.insert(insert, rendered)
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _toml_replace_section(text, section, mapping):
+    text = _remove_section(text, section)
+    if mapping is None:
+        return text
+    lines = text.splitlines()
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    if lines:
+        lines.append("")
+    lines.append(f"[{section}]")
+    for key, value in mapping.items():
+        text_key = str(key)
+        rendered_key = (
+            text_key
+            if re.fullmatch(r"[A-Za-z0-9_-]+", text_key)
+            else json.dumps(text_key, ensure_ascii=False)
+        )
+        lines.append(f"{rendered_key} = {_toml_value(value)}")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+# ---------------------------------------------------------------- detecção estendida
+
+
+def _is_git_repo(repo):
+    if repo is None:
+        return False
+    proc = _git(repo, "rev-parse", "--is-inside-work-tree")
+    return bool(
+        proc is not None
+        and proc.returncode == 0
+        and (proc.stdout or "").strip() == "true"
+    )
+
+
+def _read_text_limited(path, limit=200_000):
+    try:
+        if Path(path).stat().st_size > limit:
+            return ""
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _repo_markdown_paths(repo, docs=None):
+    found = []
+    for name in (
+        "AGENTS.md", "CLAUDE.md", "README.md", "SPEC.md", "ARCHITECTURE.md",
+        "ARQUITETURA.md", "DEVELOPMENT.md", "DESENVOLVIMENTO.md", "QUALITY.md",
+        "QUALIDADE.md",
+    ):
+        if (repo / name).is_file() and name not in found:
+            found.append(name)
+    docs_dir = repo / "docs"
+    if docs_dir.is_dir():
+        try:
+            for path in sorted(docs_dir.iterdir(), key=lambda item: item.name):
+                if path.is_file() and path.suffix.lower() == ".md":
+                    rel = f"docs/{path.name}"
+                    if rel not in found:
+                        found.append(rel)
+        except OSError:
+            pass
+    if isinstance(docs, dict):
+        for key in ("agent_rules", "spec", "architecture", "development", "quality"):
+            raw = str(docs.get(key) or "").strip()
+            if raw:
+                rel = re.split(r"[\s,]", raw, maxsplit=1)[0]
+                if rel and rel not in found and (repo / rel).is_file():
+                    found.append(rel)
+    return found
+
+
+def _detect_platforms(repo, stacks):
+    xcode_files = False
+    try:
+        xcode_files = any(
+            path.suffix.lower() in (".xcodeproj", ".xcworkspace")
+            for path in repo.iterdir()
+        )
+    except OSError:
+        pass
+    ios = (
+        "xcodegen" in stacks
+        or any((repo / name).is_file() for name in ("project.yml", "project.yaml", "Package.swift"))
+        or xcode_files
+    )
+    android = (
+        "gradle" in stacks
+        or (repo / "android").is_dir()
+        or any(
+            (repo / name).exists()
+            for name in (
+                "build.gradle", "build.gradle.kts", "settings.gradle",
+                "settings.gradle.kts", "gradlew",
+            )
+        )
+        or (repo / "android" / "AndroidManifest.xml").is_file()
+    )
+    web = (
+        (repo / "package.json").is_file()
+        or (repo / "pyproject.toml").is_file()
+        or any(
+            (repo / name).is_file()
+            for name in (
+                "index.html", "vite.config.js", "vite.config.ts", "next.config.js",
+                "tsconfig.json",
+            )
+        )
+    )
+    detected_count = sum(1 for flag in (ios, android, web) if flag)
+    if detected_count > 1:
+        kind = "mista"
+    elif ios:
+        kind = "ios"
+    elif android:
+        kind = "android"
+    elif web:
+        kind = "web"
+    else:
+        kind = "desconhecida"
+    names = [name for name, flag in (("ios", ios), ("android", android), ("web", web)) if flag]
+    return {"ios": ios, "android": android, "web": web, "kind": kind, "names": names}
+
+
+def _detect_divergence_rule(repo, docs):
+    candidates = []
+    for key in ("agent_rules", "spec", "quality", "development"):
+        raw = str((docs or {}).get(key) or "").strip()
+        if raw:
+            rel = re.split(r"[\s,]", raw, maxsplit=1)[0]
+            if rel and rel not in candidates:
+                candidates.append(rel)
+    for rel in _repo_markdown_paths(repo, docs):
+        if rel not in candidates:
+            candidates.append(rel)
+    for rel in candidates:
+        text = _read_text_limited(repo / rel)
+        for line in text.splitlines():
+            clean = line.strip()
+            if not clean or len(clean) < 10 or len(clean) > 400:
+                continue
+            low = clean.lower()
+            if (
+                ("diverg" in low or "preced" in low)
+                and any(word in low for word in ("vence", "prevalece", "precede"))
+            ):
+                return {"found": True, "text": clean, "source": rel}
+    return {"found": False, "text": DEFAULT_DIVERGENCE_RULE, "source": "default"}
+
+
+def _detect_guardrails(repo, docs):
+    heading_re = re.compile(r"^\s*#{1,6}\s+(.*)$")
+    bullet_re = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s*$")
+    wanted = re.compile(
+        r"guardrail|regras?\s+(?:inegoci|obrigat|de\s+qualidade)|non-negotiable",
+        re.IGNORECASE,
+    )
+    for rel in _repo_markdown_paths(repo, docs):
+        text = _read_text_limited(repo / rel)
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            match = heading_re.match(line)
+            if not match or not wanted.search(match.group(1)):
+                continue
+            checks = []
+            for sub in lines[index + 1:]:
+                if heading_re.match(sub):
+                    break
+                bullet = bullet_re.match(sub)
+                if not bullet:
+                    continue
+                value = bullet.group(1).strip()
+                if value and len(value) <= 300:
+                    checks.append(value)
+                if len(checks) >= 10:
+                    break
+            if checks:
+                return {"found": True, "source": rel, "reviewer_checks": checks}
+    fallback = str(
+        (docs or {}).get("agent_rules")
+        or (docs or {}).get("quality")
+        or (docs or {}).get("spec")
+        or ""
+    ).strip()
+    if fallback:
+        fallback = re.split(r"[\s,]", fallback, maxsplit=1)[0]
+    return {"found": False, "source": fallback, "reviewer_checks": []}
+
+
+def _detect_git_flow(repo, docs, proposal_dict):
+    is_git = _is_git_repo(repo)
+    main_branch, main_certain, source = _detect_main_branch(repo) if is_git else ("main", False, "sem git")
+    origin_head = None
+    if is_git:
+        proc = _git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+        if proc is not None and proc.returncode == 0:
+            value = (proc.stdout or "").strip()
+            if value:
+                origin_head = value
+    documented = []
+    keyword = re.compile(
+        r"\b(worktree|pull request|\bPR\b|merge|Co-Authored-By|git\s+flow|"
+        r"fluxo\s+de\s+git|branch)\b",
+        re.IGNORECASE,
+    )
+    for rel in _repo_markdown_paths(repo, docs)[:12]:
+        if keyword.search(_read_text_limited(repo / rel)):
+            documented.append(rel)
+    branches = proposal_dict.get("branches") if isinstance(proposal_dict, dict) else {}
+    patterns = []
+    if isinstance(branches, dict):
+        for kind in ("story", "bug", "task", "spike", "docs"):
+            value = branches.get(kind)
+            if isinstance(value, str):
+                patterns.append(value)
+    return {
+        "is_git": is_git,
+        "main_branch": main_branch,
+        "origin_head": origin_head,
+        "main_branch_confident": main_certain,
+        "main_branch_source": source,
+        "branch_patterns": patterns,
+        "documented_in": documented,
+        "has_git_flow_doc": bool(documented),
+    }
+
+
+def _detect_repo(repo):
+    proposal_text, base_detected, init_items = build_init(repo)
+    proposal_dict = tomllib.loads(proposal_text) if proposal_text else {}
+    stacks = _detect_stack(repo)
+    parser, parser_found = _detect_queue(repo)
+    docs = _detect_docs(repo)
+    ci = _detect_ci(repo)
+    platforms = _detect_platforms(repo, stacks)
+    divergence = _detect_divergence_rule(repo, docs)
+    guardrails = _detect_guardrails(repo, docs)
+    git_flow = _detect_git_flow(repo, docs, proposal_dict)
+    verify_prop = proposal_dict.get("verify") or {}
+    queue_sources = {
+        "STORIES.md": (repo / "STORIES.md").is_file(),
+        "BUG_REPORTS.md": (repo / "BUG_REPORTS.md").is_file(),
+        "docs/product/backlog": (repo / "docs" / "product" / "backlog").is_dir(),
+        "docs/execution": (repo / "docs" / "execution").is_dir(),
+        "docs/execution/plan.md": (repo / "docs" / "execution" / "plan.md").is_file(),
+        "docs/execution/units": (repo / "docs" / "execution" / "units").is_dir(),
+    }
+    docs_view = {key: docs.get(key) for key in (
+        "agent_rules", "spec", "spec_read_protocol", "canonical",
+        "quality_reuse_rule", "architecture", "development", "quality",
+        "stories", "bugs", "run_context", "reasons",
+    )}
+    docs_view["divergence_rule"] = divergence
+    docs_view["guardrails"] = guardrails
+    detected = {
+        "stack": stacks,
+        "platforms": platforms,
+        "queue": {
+            "parser": parser,
+            "found": parser_found,
+            "on_done_suggested": ON_DONE_BY_PARSER.get(parser, ""),
+            "sources": queue_sources,
+        },
+        "verify": {
+            "bootstrap": verify_prop.get("bootstrap", []),
+            "build": verify_prop.get("build", ""),
+            "focused": verify_prop.get("focused", ""),
+            "full": verify_prop.get("full", ""),
+            "docs_checks": verify_prop.get("docs_checks", []),
+            "map": verify_prop.get("map", {}),
+            "source": stacks,
+        },
+        "docs": docs_view,
+        "ci": {"dir": ".github/workflows", "workflows": ci},
+        "git": git_flow,
+        "code_dirs": base_detected.get("code_dirs", {}),
+    }
+    return {
+        "proposal_text": proposal_text,
+        "proposal_dict": proposal_dict,
+        "detected": detected,
+        "init_items": init_items,
+        "docs": docs,
+        "stacks": stacks,
+        "parser": parser,
+        "parser_found": parser_found,
+        "platforms": platforms,
+        "divergence": divergence,
+        "guardrails": guardrails,
+        "git_flow": git_flow,
+    }
+
+
+# ---------------------------------------------------------------- perguntas
+
+
+def _get_dotted(data, dotted):
+    current = data
+    for part in str(dotted).split("."):
+        if not isinstance(current, dict) or part not in current:
+            return None
+        current = current[part]
+    return current
+
+
+def _question(
+    ident, text, options, recommendation, field, fields, reason,
+    *, current=None, allow_custom=False,
+):
+    return {
+        "id": ident,
+        "text": text,
+        "options": options,
+        "recommendation": recommendation,
+        "field": field,
+        "fields": list(fields),
+        "reason": reason,
+        "allow_custom": bool(allow_custom),
+        "current": current,
+    }
+
+
+def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
+    detected = bundle["detected"]
+    proposal = bundle["proposal_dict"] or {}
+    current_source = base_dict if isinstance(base_dict, dict) else proposal
+    if raw_dict is not None and isinstance(raw_dict, dict):
+        current_source = raw_dict
+    parser = detected["queue"]["parser"]
+    if parser not in PARSERS:
+        raw_parser = _get_dotted(current_source, "queue.parser")
+        if isinstance(raw_parser, str) and raw_parser.strip() in PARSERS:
+            parser = raw_parser.strip()
+    platforms = detected["platforms"]
+    git_det = detected["git"]
+    main_branch = str(_get_dotted(current_source, "project.main_branch") or git_det["main_branch"] or "main")
+    project_name = str(
+        _get_dotted(current_source, "project.name")
+        or _title_from_slug(_slugify(repo.name))
+    )
+    project_id = str(
+        _get_dotted(current_source, "project.id")
+        or _slugify(repo.name)
+    )
+
+    if ident == "queue":
+        candidates = list(detected["queue"]["found"] or [])
+        if parser in PARSERS and parser not in candidates:
+            candidates.insert(0, parser)
+        if not candidates:
+            candidates = list(PARSERS)
+        options = []
+        descriptions = {
+            "stories_md": "STORIES.md + BUG_REPORTS.md (+ SPEC.md)",
+            "backlog_dir": "docs/product/backlog",
+            "cc_plan": "docs/execution (plan/units/spikes)",
+        }
+        for name in candidates:
+            strategy = ON_DONE_BY_PARSER[name]
+            options.append({
+                "value": f"{name}:{strategy}",
+                "label": f"{name} ({descriptions[name]}); on_done={strategy}",
+            })
+        rec = (
+            f"{parser}:{ON_DONE_BY_PARSER[parser]}"
+            if parser in PARSERS
+            else options[0]["value"]
+        )
+        reason = (
+            "mais de um formato de fila detectado; confirme parser e estratégia on_done"
+            if len(detected["queue"]["found"]) > 1
+            else (
+                "nenhum formato de fila detectado; escolha o formato e a estratégia on_done"
+                if not detected["queue"]["found"]
+                else "parser detectado, mas on_done é política do projeto e precisa de confirmação"
+            )
+        )
+        if current_source is not proposal and _get_dotted(current_source, "queue.parser"):
+            reason = "queue.parser/on_done inválido ou ausente no adaptador"
+        return _question(
+            "queue",
+            "Qual é a fonte da fila (arquivo/formato) e a estratégia queue.on_done?",
+            options, rec, "queue.parser",
+            ["queue.parser", "queue.options", "queue.on_done", "queue.ref"],
+            reason,
+            current=_get_dotted(current_source, "queue.parser"),
+            allow_custom=True,
+        )
+
+    if ident == "platforms":
+        options = [
+            {
+                "value": "standard",
+                "label": "Somente entrega standard (sem android_candidate)",
+            },
+            {
+                "value": "android_candidate",
+                "label": "Android usa android_candidate; demais plataformas standard",
+            },
+            {
+                "value": "custom",
+                "label": "Informar mapa delivery.by_platform, plataformas e comandos Android",
+            },
+        ]
+        rec = "android_candidate" if platforms["android"] else "standard"
+        if not platforms["android"] and platforms["kind"] in ("mista", "desconhecida"):
+            reason = "plataformas detectadas de forma ambígua; confirme as plataformas"
+        elif platforms["android"]:
+            reason = (
+                "Android detectado; a entrega android_candidate e os comandos "
+                "delivery.android não são dedutíveis"
+            )
+        else:
+            reason = "plataformas/entrega precisam de confirmação"
+        return _question(
+            "platforms",
+            "Quais plataformas o repositório entrega e há entrega android_candidate?",
+            options, rec, "delivery.by_platform",
+            [
+                "delivery.by_platform", "delivery.android",
+                "queue.options.platforms", "queue.options.default_platform",
+            ],
+            reason,
+            current=_get_dotted(current_source, "delivery.by_platform"),
+            allow_custom=True,
+        )
+
+    if ident == "verify":
+        verify = detected["verify"]
+        summary = "; ".join([
+            f"bootstrap={verify.get('bootstrap') or '[]'}",
+            f"build={verify.get('build') or '<vazio>'}",
+            f"focused={verify.get('focused') or '<vazio>'}",
+            f"full={verify.get('full') or '<vazio>'}",
+        ])
+        options = [
+            {"value": "detected", "label": f"Usar comandos detectados ({summary})"},
+            {"value": "custom", "label": "Informar comandos por nível em objeto (bootstrap/build/focused/full/gate/map)"},
+        ]
+        complete = bool(
+            verify.get("build") and verify.get("focused") and verify.get("full")
+        )
+        rec = "detected" if complete else "custom"
+        reason = (
+            "comandos heurísticos/múltiplas stacks: confirme os comandos por nível"
+            if complete
+            else "comandos de build/teste ausentes na detecção"
+        )
+        return _question(
+            "verify",
+            "Quais são os comandos de verificação por nível (rápido, completo e gate)?",
+            options, rec, "verify.focused",
+            [
+                "verify.bootstrap", "verify.build", "verify.focused",
+                "verify.full", "verify.docs_checks", "verify.map",
+                "verify.full_when", "verify.focused_join", "verify.unmapped",
+            ],
+            reason,
+            current=_get_dotted(current_source, "verify.focused"),
+            allow_custom=True,
+        )
+
+    if ident == "docs":
+        docs = detected["docs"]
+        guardrails = docs["guardrails"]
+        divergence = docs["divergence_rule"]
+        found_docs = ", ".join(
+            item for item in (
+                docs.get("agent_rules"), docs.get("spec"),
+                *(docs.get("canonical") or []),
+            ) if item
+        ) or "<nenhum>"
+        options = [
+            {
+                "value": "detected",
+                "label": f"Usar docs detectados ({found_docs}) e guardrails de "
+                         f"{guardrails.get('source') or '<fonte>'}"
+                         f" ({len(guardrails.get('reviewer_checks') or [])} checagem(ns))",
+            },
+            {
+                "value": "custom",
+                "label": "Informar documentos, regra de divergência e guardrails em objeto",
+            },
+        ]
+        detected_ok = bool(
+            docs.get("agent_rules")
+            and docs.get("spec")
+            and docs.get("canonical")
+            and guardrails.get("source")
+            and guardrails.get("reviewer_checks")
+        )
+        rec = "detected" if detected_ok else "custom"
+        reason = (
+            "confirme os docs canônicos, a regra de divergência e os guardrails não vazios"
+            if detected_ok
+            else "documentos/guardrails obrigatórios ausentes ou não detectados"
+        )
+        return _question(
+            "docs",
+            "Quais documentos o agente deve ler, qual a regra de divergência "
+            "(docs.spec_read_protocol) e quais guardrails/checagens do revisor?",
+            options, rec, "docs.canonical",
+            [
+                "docs.agent_rules", "docs.spec", "docs.spec_read_protocol",
+                "docs.canonical", "docs.quality_reuse_rule", "docs.architecture",
+                "docs.development", "docs.quality", "docs.stories", "docs.bugs",
+                "docs.run_context", "guardrails.source", "guardrails.reviewer_checks",
+            ],
+            reason,
+            current=_get_dotted(current_source, "docs.canonical"),
+            allow_custom=True,
+        )
+
+    if ident == "delivery":
+        options = [
+            {"value": "auto_merge", "label": "Merge automático quando PR/CI verde"},
+            {"value": "qa", "label": "QA do autor antes do merge (sem merge automático)"},
+            {"value": "ok_only", "label": "Merge só com OK explícito do autor"},
+        ]
+        return _question(
+            "delivery",
+            "Como a entrega deve fechar: merge automático, QA do autor ou merge só com OK?",
+            options, "auto_merge", "delivery.auto_merge",
+            [
+                "delivery.auto_merge", "delivery.merge", "delivery.merge_label",
+                "delivery.ci", "delivery.ci_timeout_min", "delivery.review_budget",
+                "delivery.review_extra_with_author",
+            ],
+            "política de entrega não é dedutível do repositório",
+            current=_get_dotted(current_source, "delivery.auto_merge"),
+        )
+
+    if ident == "profile":
+        options = [
+            {"value": "global", "label": "Usar a tabela global de perfis (sem override por repo)"},
+            {"value": "override", "label": "Definir override por papel em [agents.<harness>.<nível>.<papel>]"},
+        ]
+        return _question(
+            "profile",
+            "O perfil por papel usa a tabela global ou override no adaptador? "
+            "Há fallback do implementador diferente da tabela?",
+            options, "global", "agents",
+            ["agents"],
+            "preferência de perfil por papel e fallback não é dedutível",
+            current=_get_dotted(current_source, "agents"),
+            allow_custom=True,
+        )
+
+    if ident == "risk":
+        options = [
+            {
+                "value": "parser-markers",
+                "label": "Rótulos do parser ([Opus]/[fundação] da spec §16; stories_md)",
+            },
+            {
+                "value": "pre_voo",
+                "label": "Orquestrador classifica a unidade como complexa no pré-voo",
+            },
+        ]
+        rec = "parser-markers" if parser == "stories_md" else "pre_voo"
+        return _question(
+            "risk",
+            "Quais rótulos/estratégia marcam uma unidade complexa ou de risco?",
+            options, rec, "risk.seed",
+            ["risk.levels", "risk.seed", "risk.complexo_when"],
+            "estratégia de complexidade/risco precisa ser confirmada",
+            current=_get_dotted(current_source, "risk.seed"),
+            allow_custom=True,
+        )
+
+    if ident == "commit_trailer":
+        template = _get_dotted(current_source, "commit.trailer_template")
+        if not isinstance(template, str) or "{model}" not in template:
+            template = "Co-Authored-By: {model} <noreply@example.test>"
+        options = [
+            {
+                "value": template,
+                "label": f"Trailer com {{model}}: {template} (troque o e-mail se necessário)",
+            },
+        ]
+        return _question(
+            "commit_trailer",
+            "Qual é o trailer de commit (com {model}) e o idioma dos commits?",
+            options, template, "commit.trailer_template",
+            ["commit.lang", "commit.trailer_template"],
+            "trailer/e-mail do projeto não é dedutível",
+            current=_get_dotted(current_source, "commit.trailer_template"),
+            allow_custom=True,
+        )
+
+    if ident == "notifications":
+        options = [
+            {"value": "default", "label": "Usar configuração global do notify.sh (Telegram se configurado)"},
+            {"value": "telegram", "label": "Telegram com tópico/chat informado (informe o chat em objeto)"},
+            {"value": "off", "label": "Sem notificações do projeto (notify.events = [])"},
+        ]
+        return _question(
+            "notifications",
+            "O projeto usa Telegram/notificações? Qual chat/tópico?",
+            options, "default", "notify.events",
+            ["notify.project_label", "notify.telegram_thread_id", "notify.events"],
+            "notificação/chat é escolha do autor",
+            current=_get_dotted(current_source, "notify.events"),
+            allow_custom=True,
+        )
+
+    if ident == "paths":
+        options = [
+            {
+                "value": "default",
+                "label": "Usar padrões sugeridos (state_root em ~/Library/Developer/skipper/runs/<id>; worktree em {repo_parent}/{repo}-worktrees/{run_id})",
+            },
+            {"value": "custom", "label": "Informar state_root/worktree_root/legacy_state_roots em objeto"},
+        ]
+        return _question(
+            "paths",
+            "Quais caminhos de worktrees e de estado persistido do run?",
+            options, "default", "paths.worktree_root",
+            ["paths.state_root", "paths.worktree_root", "paths.legacy_state_roots"],
+            "caminhos podem seguir o padrão sugerido ou ser personalizados",
+            current=_get_dotted(current_source, "paths.worktree_root"),
+            allow_custom=True,
+        )
+
+    if ident == "git_flow":
+        detected_main = git_det["main_branch"] or "main"
+        candidates = []
+        for name in (detected_main, main_branch, "main", "master"):
+            if name and name not in candidates:
+                candidates.append(name)
+        options = [
+            {
+                "value": name,
+                "label": f"Branch principal {name} (fluxo documentado em "
+                         f"{', '.join(git_det['documented_in'][:3]) or 'nenhum doc'})",
+            }
+            for name in candidates
+        ]
+        options.append({"value": "custom", "label": "Informar branch principal e padrões de branch em objeto"})
+        rec = detected_main if git_det["main_branch_confident"] else main_branch
+        reason = (
+            "origin/HEAD ausente ou divergente: branch principal e padrões de branch a confirmar"
+            if not git_det["main_branch_confident"]
+            else "branch principal/padrões de branch inválidos ou mudaram"
+        )
+        return _question(
+            "git_flow",
+            "Qual é a branch principal e os padrões de branch do repositório?",
+            options, rec, "project.main_branch",
+            ["project.main_branch", "branches.story", "branches.bug", "branches.task",
+             "branches.spike", "branches.docs"],
+            reason,
+            current=main_branch,
+            allow_custom=True,
+        )
+
+    if ident == "project":
+        options = [
+            {
+                "value": "detected",
+                "label": f"Usar project.id={_slugify(repo.name)!r} e "
+                         f"project.name={_title_from_slug(_slugify(repo.name))!r}",
+            },
+            {"value": "custom", "label": "Informar project.id/name/main_branch em objeto"},
+        ]
+        return _question(
+            "project",
+            "Qual é o project.id, project.name e a branch principal do adaptador?",
+            options, "detected", "project.id",
+            ["project.id", "project.name", "project.main_branch"],
+            "bloco [project] ausente ou inválido no adaptador",
+            current=_get_dotted(current_source, "project.id"),
+            allow_custom=True,
+        )
+
+    return None
+
+
+def _risk_raw_issue(value):
+    if value is None:
+        return False
+    if not isinstance(value, dict):
+        return True
+    seed = value.get("seed")
+    if seed is not None and seed not in ("parser-markers", "pre_voo"):
+        return True
+    levels = value.get("levels")
+    if levels is not None and (
+        not isinstance(levels, list)
+        or not levels
+        or not all(isinstance(item, str) and item.strip() for item in levels)
+    ):
+        return True
+    complexo_when = value.get("complexo_when")
+    if complexo_when is not None and (
+        not isinstance(complexo_when, list)
+        or not all(isinstance(item, str) and item.strip() for item in complexo_when)
+    ):
+        return True
+    return False
+
+
+def _validate_handoff_fields(repo, config):
+    import sk_handoff
+
+    roles = [
+        "implementer", "implementer_bug", "reviewer", "reviewer_round", "fixer",
+        "arbiter_triage", "arbiter_criteria", "arbiter_briefing", "pr_body",
+        "run_report",
+    ]
+    if _has_android_candidate(config):
+        roles.append("final_review")
+    missing = set()
+    for role in roles:
+        try:
+            sk_handoff.render_handoff(config, role, repo=repo)
+        except sk_handoff.HandoffError as exc:
+            message = str(exc)
+            marker = "chaves obrigatórias ausentes/vazias:"
+            if marker in message:
+                tail = message.split(marker, 1)[1]
+                for part in tail.split(","):
+                    key = part.strip().split(" ", 1)[0]
+                    if re.fullmatch(r"[A-Za-z0-9_.\[\]-]+", key):
+                        missing.add(key)
+            else:
+                missing.add("handoff:" + message[:120])
+    return sorted(missing)
+
+
+def _needed_from_error(message):
+    needed = set()
+    low = str(message).lower()
+    if "queue.options.platforms" in low:
+        needed.add("platforms")
+    if "delivery.by_platform" in low or "delivery.android" in low:
+        needed.add("platforms")
+    cleaned = (
+        low.replace("queue.options.platforms", "")
+        .replace("delivery.by_platform", "")
+        .replace("delivery.android", "")
+    )
+    if "queue." in cleaned or "[queue" in cleaned or " queue " in cleaned or "queue.parser" in cleaned:
+        needed.add("queue")
+    if "verify." in cleaned or "[verify" in cleaned:
+        needed.add("verify")
+    if (
+        "docs." in cleaned
+        or "guardrails." in cleaned
+        or "[docs" in cleaned
+        or "[guardrails" in cleaned
+    ):
+        needed.add("docs")
+    if "commit." in cleaned or "[commit" in cleaned:
+        needed.add("commit_trailer")
+    if "delivery." in cleaned or "[delivery" in cleaned:
+        needed.add("delivery")
+    if "agents." in cleaned or "[agents" in cleaned or "tabela de agentes" in cleaned or "override" in cleaned:
+        needed.add("profile")
+    if "notify." in cleaned or "[notify" in cleaned:
+        needed.add("notifications")
+    if "paths." in cleaned or "[paths" in cleaned:
+        needed.add("paths")
+    if "branches." in cleaned or "[branches" in cleaned or "project.main_branch" in cleaned:
+        needed.add("git_flow")
+    cleaned_project = cleaned.replace("project.main_branch", "")
+    if "project." in cleaned_project or "[project" in cleaned_project:
+        needed.add("project")
+    if "risk" in cleaned and "risco" not in cleaned:
+        needed.add("risk")
+    return needed
+
+
+def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_items, config_error):
+    needed = set()
+    for item in check_items:
+        if item.get("status") != "fail":
+            continue
+        ident = item.get("id")
+        if ident == "queue":
+            needed.add("queue")
+            message = str(item.get("message") or "").lower()
+            if "platforms" in message or "queue.options" in message:
+                if "platforms" in message:
+                    needed.add("platforms")
+        elif ident == "paths":
+            needed.add("docs")
+        elif ident == "guardrails":
+            needed.add("docs")
+        elif ident == "branches":
+            needed.add("git_flow")
+        elif ident == "verify_commands":
+            needed.add("verify")
+        elif ident == "handoff_golden":
+            if config is not None:
+                missing = _validate_handoff_fields(repo, config)
+                for key in missing:
+                    if key.startswith(("docs.", "guardrails.")):
+                        needed.add("docs")
+                    elif key.startswith("verify."):
+                        needed.add("verify")
+                    elif key.startswith("commit."):
+                        needed.add("commit_trailer")
+                    elif key.startswith("branches."):
+                        needed.add("git_flow")
+                    elif key.startswith("delivery.android.") or key.startswith("delivery.by_platform"):
+                        needed.add("platforms")
+                    elif key.startswith("delivery."):
+                        needed.add("delivery")
+                    elif key.startswith("project.main_branch"):
+                        needed.add("git_flow")
+                    elif key.startswith("project."):
+                        needed.add("project")
+                    elif key.startswith("queue."):
+                        needed.add("queue")
+                    elif key.startswith("agents"):
+                        needed.add("profile")
+                    elif key.startswith("notify."):
+                        needed.add("notifications")
+                    elif key.startswith("paths."):
+                        needed.add("paths")
+                    elif key.startswith("risk"):
+                        needed.add("risk")
+                    elif key.startswith("handoff:"):
+                        message = str(item.get("message") or "")
+                        if "trailer" in message:
+                            needed.add("commit_trailer")
+                        elif "docs" in message or "guardrail" in message:
+                            needed.add("docs")
+                        elif "verify" in message:
+                            needed.add("verify")
+        elif ident == "adapter":
+            needed |= _needed_from_error(item.get("message") or "")
+    if config_error:
+        needed |= _needed_from_error(config_error)
+    if isinstance(raw_dict, dict):
+        if "risk" in raw_dict and _risk_raw_issue(raw_dict.get("risk")):
+            needed.add("risk")
+        if config is not None:
+            try:
+                sk_config.worktrees_base(config, repo, "doctor-preview")
+            except sk_config.ConfigError:
+                needed.add("paths")
+            git_det = bundle["detected"]["git"]
+            origin_head = git_det.get("origin_head")
+            if origin_head:
+                branch = (
+                    origin_head[len("origin/"):]
+                    if origin_head.startswith("origin/")
+                    else origin_head
+                )
+                configured_main = str(
+                    (config.get("project") or {}).get("main_branch") or "main"
+                )
+                if branch and configured_main != branch:
+                    needed.add("git_flow")
+            if "docs" in raw_dict and not isinstance(raw_dict.get("docs"), dict):
+                needed.add("docs")
+            if "queue" in raw_dict and not isinstance(raw_dict.get("queue"), dict):
+                needed.add("queue")
+            if "notify" in raw_dict and not isinstance(raw_dict.get("notify"), dict):
+                needed.add("notifications")
+            if "paths" in raw_dict and not isinstance(raw_dict.get("paths"), dict):
+                needed.add("paths")
+            if "delivery" in raw_dict and not isinstance(raw_dict.get("delivery"), dict):
+                needed.add("delivery")
+            if "agents" in raw_dict and not isinstance(raw_dict.get("agents"), dict):
+                needed.add("profile")
+    order = {ident: index for index, ident in enumerate(QUESTION_ORDER)}
+    questions = []
+    for ident in sorted(needed, key=lambda value: order.get(value, 99)):
+        question = _build_question(ident, repo, bundle, raw_dict or bundle["proposal_dict"], raw_dict)
+        if question:
+            questions.append(question)
+    return questions
+
+
+def _questions_for_new(repo, bundle):
+    detected = bundle["detected"]
+    parser = detected["queue"]["parser"]
+    platforms = detected["platforms"]
+    proposal_text = bundle["proposal_text"]
+    proposal_dict = bundle["proposal_dict"]
+    include = ["queue", "docs", "delivery", "profile", "risk", "commit_trailer",
+               "notifications", "paths"]
+    if (
+        platforms["android"]
+        or platforms["kind"] in ("mista", "desconhecida")
+        or parser == "stories_md"
+    ):
+        include.append("platforms")
+    verify = detected["verify"]
+    verify_uncertain = (
+        not (verify.get("build") and verify.get("focused") and verify.get("full"))
+        or len(detected["stack"]) > 1
+        or any(
+            "# CONFIRMAR" in line
+            for line in proposal_text.splitlines()
+            if line.lstrip().startswith(("bootstrap", "build", "focused", "full"))
+            and "=" in line
+        )
+    )
+    if verify_uncertain:
+        include.append("verify")
+    if not detected["git"]["main_branch_confident"]:
+        include.append("git_flow")
+    questions = []
+    for ident in QUESTION_ORDER:
+        if ident not in include:
+            continue
+        question = _build_question(ident, repo, bundle, proposal_dict, None)
+        if question:
+            questions.append(question)
+    return questions
+
+
+# ---------------------------------------------------------------- apply
+
+
+class InputError(ValueError):
+    """Erro de uso/entrada do plan/apply (saída 2)."""
+
+
+def _answers_mapping(payload):
+    if not isinstance(payload, dict):
+        raise InputError("ANSWERS.json deve ser um objeto JSON")
+    if "answers" in payload:
+        extra = set(payload) - {"answers", "schema"}
+        if extra:
+            raise InputError(
+                "ANSWERS.json tem chave(s) desconhecida(s): " + ", ".join(sorted(extra))
+            )
+        if "schema" in payload and payload["schema"] != DOCTOR_SCHEMA:
+            raise InputError("ANSWERS.json com schema inválido (esperado 1)")
+        answers = payload["answers"]
+        if not isinstance(answers, dict):
+            raise InputError("ANSWERS.json.answers deve ser um objeto {id: resposta}")
+        return answers
+    return payload
+
+
+def _load_answers(path):
+    try:
+        text = Path(path).expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InputError(f"não foi possível ler ANSWERS.json: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise InputError(f"ANSWERS.json não é JSON válido: {exc}") from exc
+    return _answers_mapping(payload)
+
+
+def _queue_default_options(parser, repo, bundle):
+    docs = bundle["docs"]
+    if parser == "stories_md":
+        return {
+            "stories_file": "STORIES.md",
+            "bugs_file": "BUG_REPORTS.md",
+            "spec_file": docs.get("spec") or "SPEC.md",
+            "phase_section": "16",
+            "default_platform": "ios",
+            "platforms": ["ios", "android"],
+            "include_phase_bugs": True,
+        }
+    if parser == "backlog_dir":
+        return {"root": "docs/product/backlog"}
+    if parser == "cc_plan":
+        prefix, _ = _detect_cc_prefix(repo)
+        return {
+            "execution_dir": "docs/execution",
+            "plan_file": "docs/execution/plan.md",
+            "units_dir": "docs/execution/units",
+            "spikes_dir": "docs/execution/spikes",
+            "id_prefix": prefix,
+            "order_policy": "plan-order-v1",
+        }
+    raise InputError(f"parser desconhecido: {parser!r}")
+
+
+def _require_object(ident, value):
+    if not isinstance(value, dict):
+        raise InputError(f"resposta de {ident} deve ser um objeto")
+    return value
+
+
+def _check_object_keys(ident, value, allowed):
+    unknown = sorted(set(value) - set(allowed))
+    if unknown:
+        raise InputError(
+            f"resposta de {ident} tem chave(s) desconhecida(s): " + ", ".join(unknown)
+        )
+
+
+def _as_string_list(value, label):
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise InputError(f"{label} deve ser texto ou lista de textos")
+    return list(value)
+
+
+def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, configured):
+    """Aplica uma resposta; devolve texto TOML atualizado."""
+    proposal = bundle["proposal_dict"] or {}
+    detected = bundle["detected"]
+    current = base_dict if isinstance(base_dict, dict) else {}
+    parser_current = _get_dotted(current, "queue.parser")
+    if not isinstance(parser_current, str) or not parser_current.strip():
+        parser_current = detected["queue"]["parser"]
+    if parser_current not in PARSERS:
+        parser_current = None
+
+    if ident == "queue":
+        if isinstance(answer, str):
+            if answer == "custom":
+                raise InputError("resposta de queue 'custom' exige objeto {parser, on_done, ...}")
+            if ":" in answer:
+                parser, _, on_done = answer.partition(":")
+            else:
+                parser, on_done = answer, ""
+            parser = parser.strip()
+            on_done = on_done.strip()
+            if parser not in PARSERS:
+                raise InputError(f"queue: parser inválido {parser!r}")
+            if not on_done:
+                on_done = ON_DONE_BY_PARSER[parser]
+            if on_done not in ON_DONE_STRATEGIES:
+                raise InputError(f"queue: on_done inválido {on_done!r}")
+            options = None
+            ref = None
+        elif isinstance(answer, dict):
+            allowed = {
+                "parser", "on_done", "options", "ref", "on_done_sections",
+                "on_done_edit",
+                "stories_file", "bugs_file", "spec_file", "phase_section",
+                "default_platform", "platforms", "include_phase_bugs", "root",
+                "execution_dir", "plan_file", "units_dir", "spikes_dir",
+                "id_prefix", "order_policy",
+            }
+            _check_object_keys("queue", answer, allowed)
+            parser = str(answer.get("parser") or parser_current or "").strip()
+            if parser not in PARSERS:
+                raise InputError(
+                    "queue: informe parser válido (stories_md, backlog_dir ou cc_plan)"
+                )
+            on_done = str(
+                answer.get("on_done")
+                or (
+                    _get_dotted(current, "queue.on_done")
+                    if parser == parser_current else ""
+                )
+                or ON_DONE_BY_PARSER[parser]
+            ).strip()
+            if on_done not in ON_DONE_STRATEGIES:
+                raise InputError(f"queue: on_done inválido {on_done!r}")
+            options = answer.get("options")
+            if options is not None and not isinstance(options, dict):
+                raise InputError("queue.options deve ser um objeto")
+            ref = answer.get("ref")
+            if ref is not None and (
+                not isinstance(ref, str) or not ref.strip() or re.search(r"\s", ref)
+            ):
+                raise InputError("queue.ref deve ser texto não vazio sem espaços")
+        else:
+            raise InputError("resposta de queue deve ser texto ou objeto")
+        existing_options = _get_dotted(current, "queue.options")
+        if parser == parser_current and isinstance(existing_options, dict):
+            merged_options = dict(existing_options)
+        else:
+            merged_options = _queue_default_options(parser, repo, bundle)
+        if isinstance(answer, dict):
+            if isinstance(options, dict):
+                merged_options.update(options)
+            for key in (
+                "stories_file", "bugs_file", "spec_file", "phase_section",
+                "default_platform", "platforms", "include_phase_bugs", "root",
+                "execution_dir", "plan_file", "units_dir", "spikes_dir",
+                "id_prefix", "order_policy",
+            ):
+                if key in answer:
+                    merged_options[key] = answer[key]
+        import sk_queue
+
+        try:
+            module = sk_queue.load_parser(parser)
+            if hasattr(module, "parser_options"):
+                module.parser_options(merged_options)
+        except Exception as exc:
+            raise InputError(f"queue.options inválidas para {parser}: {exc}") from exc
+        text = _toml_set(text, "queue.parser", parser)
+        text = _toml_set(text, "queue.on_done", on_done)
+        if existing_options != merged_options:
+            text = _toml_replace_section(text, "queue.options", merged_options)
+        if isinstance(answer, dict) and "on_done_sections" in answer:
+            sections = answer["on_done_sections"]
+            if not isinstance(sections, dict):
+                raise InputError("queue.on_done_sections deve ser um objeto")
+            text = _toml_set(text, "queue.on_done_sections", sections)
+        if isinstance(answer, dict) and "on_done_edit" in answer:
+            edit = answer["on_done_edit"]
+            if not isinstance(edit, dict) or set(edit) - {"command"}:
+                raise InputError("queue.on_done_edit deve ser {command: ...}")
+            text = _toml_set(text, "queue.on_done_edit", edit)
+        if isinstance(answer, dict) and ref:
+            text = _toml_set(text, "queue.ref", ref.strip())
+        elif not isinstance(_get_dotted(current, "queue.ref"), str):
+            main = str(_get_dotted(current, "project.main_branch") or "main")
+            text = _toml_set(text, "queue.ref", f"origin/{main}")
+        return text
+
+    if ident == "platforms":
+        by_platform = None
+        platforms_list = None
+        default_platform = None
+        android = None
+        if isinstance(answer, str):
+            if answer == "standard":
+                by_platform = {
+                    "ios": "standard", "android": "standard",
+                    "web": "standard", "": "standard",
+                }
+            elif answer == "android_candidate":
+                by_platform = {
+                    "ios": "standard", "android": "android_candidate",
+                    "web": "standard", "": "standard",
+                }
+            elif answer == "custom":
+                raise InputError("resposta de platforms 'custom' exige objeto")
+            else:
+                raise InputError(f"platforms: opção inválida {answer!r}")
+        elif isinstance(answer, dict):
+            allowed = {
+                "platforms", "default_platform", "by_platform",
+                "android_candidate", "android",
+            }
+            _check_object_keys("platforms", answer, allowed)
+            if "platforms" in answer:
+                platforms_list = _as_string_list(answer["platforms"], "platforms.platforms")
+            if "default_platform" in answer:
+                if not isinstance(answer["default_platform"], str) or not answer["default_platform"].strip():
+                    raise InputError("platforms.default_platform deve ser texto não vazio")
+                default_platform = answer["default_platform"].strip()
+            if "by_platform" in answer:
+                if not isinstance(answer["by_platform"], dict):
+                    raise InputError("platforms.by_platform deve ser um objeto")
+                by_platform = answer["by_platform"]
+            if "android_candidate" in answer:
+                if not isinstance(answer["android_candidate"], bool):
+                    raise InputError("platforms.android_candidate deve ser booleano")
+                if answer["android_candidate"]:
+                    by_platform = {
+                        "ios": "standard", "android": "android_candidate",
+                        "web": "standard", "": "standard",
+                    }
+                elif by_platform is None:
+                    by_platform = {
+                        "ios": "standard", "android": "standard",
+                        "web": "standard", "": "standard",
+                    }
+            if "android" in answer:
+                if not isinstance(answer["android"], dict):
+                    raise InputError("platforms.android deve ser um objeto")
+                android = answer["android"]
+        else:
+            raise InputError("resposta de platforms deve ser texto ou objeto")
+        if by_platform is not None:
+            if not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in by_platform.items()
+            ):
+                raise InputError("delivery.by_platform deve mapear texto para texto")
+            for platform_name, profile_name in by_platform.items():
+                if profile_name not in DELIVERY_PROFILES:
+                    raise InputError(
+                        f"delivery.by_platform.{platform_name}: perfil desconhecido {profile_name!r}"
+                    )
+            text = _toml_set(text, "delivery.by_platform", by_platform)
+        if platforms_list is not None:
+            if parser_current == "stories_md" or _get_dotted(current, "queue.parser") == "stories_md":
+                text = _toml_set(text, "queue.options.platforms", platforms_list)
+            elif not all(item.strip() in ("ios", "android", "") for item in platforms_list):
+                raise InputError("platforms.platforms contém plataforma inválida")
+        if default_platform is not None:
+            if parser_current == "stories_md" or _get_dotted(current, "queue.parser") == "stories_md":
+                text = _toml_set(text, "queue.options.default_platform", default_platform)
+        if android is not None:
+            allowed_android = {
+                "each_sha", "candidate", "integration", "device",
+                "device_lock_script", "build", "candidate_timeout_s",
+                "brief_max_tokens", "gradlew_path", "gradle_stop_timeout_s",
+                "integration_branch_prefix", "integration_worktree_pattern",
+            }
+            _check_object_keys("platforms.android", android, allowed_android)
+            for key, value in android.items():
+                if key in ("each_sha", "candidate", "integration"):
+                    value = _as_string_list(value, f"delivery.android.{key}")
+                elif key in ("device", "device_lock_script", "build", "gradlew_path",
+                             "integration_branch_prefix", "integration_worktree_pattern"):
+                    if not isinstance(value, str):
+                        raise InputError(f"delivery.android.{key} deve ser texto")
+                elif key in ("candidate_timeout_s", "brief_max_tokens", "gradle_stop_timeout_s"):
+                    if type(value) is not int or value <= 0:
+                        raise InputError(f"delivery.android.{key} deve ser inteiro positivo")
+                text = _toml_set(text, f"delivery.android.{key}", value)
+        if by_platform is None and android is None and platforms_list is None and default_platform is None:
+            raise InputError("resposta de platforms não informou nenhuma alteração")
+        return text
+
+    if ident == "verify":
+        verify_prop = detected["verify"]
+        updates = {}
+        if isinstance(answer, str):
+            if answer == "detected":
+                updates = {
+                    "bootstrap": list(verify_prop.get("bootstrap") or []),
+                    "build": str(verify_prop.get("build") or ""),
+                    "focused": str(verify_prop.get("focused") or ""),
+                    "full": str(verify_prop.get("full") or ""),
+                }
+            elif answer == "custom":
+                raise InputError("resposta de verify 'custom' exige objeto com comandos")
+            else:
+                raise InputError(f"verify: opção inválida {answer!r}")
+        elif isinstance(answer, dict):
+            allowed = {
+                "bootstrap", "build", "focused", "full", "docs_checks", "gate",
+                "map", "full_when", "focused_join", "unmapped",
+            }
+            _check_object_keys("verify", answer, allowed)
+            if "bootstrap" in answer:
+                updates["bootstrap"] = _as_string_list(answer["bootstrap"], "verify.bootstrap")
+            for key in ("build", "focused", "full"):
+                if key in answer:
+                    if not isinstance(answer[key], str):
+                        raise InputError(f"verify.{key} deve ser texto")
+                    updates[key] = answer[key].strip()
+            if "docs_checks" in answer or "gate" in answer:
+                value = answer.get("docs_checks", answer.get("gate"))
+                updates["docs_checks"] = _as_string_list(value, "verify.docs_checks")
+            if "map" in answer:
+                mapping = answer["map"]
+                if not isinstance(mapping, dict) or not all(
+                    isinstance(key, str) and isinstance(value, list)
+                    and all(isinstance(item, str) for item in value)
+                    for key, value in mapping.items()
+                ):
+                    raise InputError("verify.map deve ser {glob: [alvos]}")
+                updates["map"] = mapping
+            if "full_when" in answer:
+                updates["full_when"] = _as_string_list(answer["full_when"], "verify.full_when")
+            if "focused_join" in answer:
+                if not isinstance(answer["focused_join"], str):
+                    raise InputError("verify.focused_join deve ser texto")
+                updates["focused_join"] = answer["focused_join"]
+            if "unmapped" in answer:
+                if answer["unmapped"] not in ("full", "none_warn"):
+                    raise InputError("verify.unmapped deve ser full ou none_warn")
+                updates["unmapped"] = answer["unmapped"]
+        else:
+            raise InputError("resposta de verify deve ser texto ou objeto")
+        if not updates:
+            raise InputError("resposta de verify não informou comandos")
+        for key, value in updates.items():
+            if key == "map":
+                text = _toml_replace_section(text, "verify.map", {
+                    glob: targets for glob, targets in value.items()
+                })
+                if not value:
+                    text = _toml_replace_section(text, "verify.map", {})
+            else:
+                text = _toml_set(text, f"verify.{key}", value)
+        return text
+
+    if ident == "docs":
+        docs_detected = detected["docs"]
+        if isinstance(answer, str):
+            if answer == "detected":
+                proposal_docs = proposal.get("docs") or {}
+                divergence = docs_detected["divergence_rule"]
+                protocol = str(proposal_docs.get("spec_read_protocol") or "").strip()
+                rule_text = divergence.get("text") or DEFAULT_DIVERGENCE_RULE
+                if not protocol:
+                    protocol = f"Leia o índice e só as seções indicadas. Regra de divergência: {rule_text}."
+                elif "diverg" not in protocol.lower():
+                    protocol = protocol.rstrip(". ") + f". Regra de divergência: {rule_text}"
+                    if not protocol.endswith("."):
+                        protocol += "."
+                updates = {
+                    "agent_rules": docs_detected.get("agent_rules") or "",
+                    "spec": docs_detected.get("spec") or "",
+                    "spec_read_protocol": protocol,
+                    "canonical": list(docs_detected.get("canonical") or []),
+                    "quality_reuse_rule": str(proposal_docs.get("quality_reuse_rule") or ""),
+                    "architecture": docs_detected.get("architecture") or "",
+                    "development": docs_detected.get("development") or "",
+                    "quality": docs_detected.get("quality") or "",
+                    "stories": docs_detected.get("stories") or str(proposal_docs.get("stories") or ""),
+                    "bugs": docs_detected.get("bugs") or str(proposal_docs.get("bugs") or ""),
+                    "run_context": str(proposal_docs.get("run_context") or ""),
+                }
+                guardrails = docs_detected["guardrails"]
+                g_source = guardrails.get("source") or updates["agent_rules"] or updates["spec"]
+                g_checks = list(guardrails.get("reviewer_checks") or [])
+            elif answer == "custom":
+                raise InputError("resposta de docs 'custom' exige objeto com documentos/guardrails")
+            else:
+                raise InputError(f"docs: opção inválida {answer!r}")
+        elif isinstance(answer, dict):
+            allowed = {
+                "agent_rules", "spec", "spec_read_protocol", "divergence_rule",
+                "canonical", "quality_reuse_rule", "architecture", "development",
+                "quality", "run_context", "stories", "bugs",
+                "guardrails_source", "source", "reviewer_checks", "guardrails",
+            }
+            _check_object_keys("docs", answer, allowed)
+            updates = {}
+            for key in (
+                "agent_rules", "spec", "quality_reuse_rule", "architecture",
+                "development", "quality", "run_context", "stories", "bugs",
+            ):
+                if key in answer:
+                    if not isinstance(answer[key], str):
+                        raise InputError(f"docs.{key} deve ser texto")
+                    updates[key] = answer[key].strip()
+            if "spec_read_protocol" in answer or "divergence_rule" in answer:
+                value = answer.get("spec_read_protocol", answer.get("divergence_rule"))
+                if not isinstance(value, str):
+                    raise InputError("docs.spec_read_protocol deve ser texto")
+                updates["spec_read_protocol"] = value.strip()
+            if "canonical" in answer:
+                updates["canonical"] = _as_string_list(answer["canonical"], "docs.canonical")
+            guardrail_patch = {}
+            if "guardrails" in answer:
+                nested = answer["guardrails"]
+                if not isinstance(nested, dict):
+                    raise InputError("docs.guardrails deve ser objeto {source, reviewer_checks}")
+                _check_object_keys("docs.guardrails", nested, {"source", "reviewer_checks"})
+                guardrail_patch.update(nested)
+            if "guardrails_source" in answer:
+                guardrail_patch["source"] = answer["guardrails_source"]
+            if "source" in answer:
+                guardrail_patch["source"] = answer["source"]
+            if "reviewer_checks" in answer:
+                guardrail_patch["reviewer_checks"] = answer["reviewer_checks"]
+            g_source = None
+            g_checks = None
+            if "source" in guardrail_patch:
+                if not isinstance(guardrail_patch["source"], str):
+                    raise InputError("guardrails.source deve ser texto")
+                g_source = guardrail_patch["source"].strip()
+            if "reviewer_checks" in guardrail_patch:
+                g_checks = _as_string_list(
+                    guardrail_patch["reviewer_checks"], "guardrails.reviewer_checks"
+                )
+        else:
+            raise InputError("resposta de docs deve ser texto ou objeto")
+        if not updates and g_source is None and g_checks is None:
+            raise InputError("resposta de docs não informou nenhuma alteração")
+        for key, value in updates.items():
+            text = _toml_set(text, f"docs.{key}", value)
+        if g_source is not None:
+            text = _toml_set(text, "guardrails.source", g_source)
+        if g_checks is not None:
+            text = _toml_set(text, "guardrails.reviewer_checks", g_checks)
+        return text
+
+    if ident == "delivery":
+        if isinstance(answer, str):
+            if answer not in ("auto_merge", "qa", "ok_only"):
+                raise InputError(f"delivery: opção inválida {answer!r}")
+            updates = {"auto_merge": answer == "auto_merge"}
+        elif isinstance(answer, dict):
+            allowed = {
+                "mode", "auto_merge", "merge", "merge_label", "ci",
+                "ci_timeout_min", "review_budget", "review_extra_with_author",
+            }
+            _check_object_keys("delivery", answer, allowed)
+            updates = {}
+            if "mode" in answer:
+                if answer["mode"] not in ("auto_merge", "qa", "ok_only"):
+                    raise InputError("delivery.mode deve ser auto_merge, qa ou ok_only")
+                updates["auto_merge"] = answer["mode"] == "auto_merge"
+            if "auto_merge" in answer:
+                if type(answer["auto_merge"]) is not bool:
+                    raise InputError("delivery.auto_merge deve ser booleano")
+                updates["auto_merge"] = answer["auto_merge"]
+            if "merge" in answer:
+                if answer["merge"] not in ("gh", "label"):
+                    raise InputError("delivery.merge deve ser gh ou label")
+                updates["merge"] = answer["merge"]
+            if "merge_label" in answer:
+                if not isinstance(answer["merge_label"], str) or not answer["merge_label"].strip():
+                    raise InputError("delivery.merge_label deve ser texto não vazio")
+                updates["merge_label"] = answer["merge_label"].strip()
+            if "ci" in answer:
+                if answer["ci"] not in ("watch", "reconcile"):
+                    raise InputError("delivery.ci deve ser watch ou reconcile")
+                updates["ci"] = answer["ci"]
+            for key in ("ci_timeout_min", "review_budget"):
+                if key in answer:
+                    if type(answer[key]) is not int or answer[key] <= 0:
+                        raise InputError(f"delivery.{key} deve ser inteiro positivo")
+                    updates[key] = answer[key]
+            if "review_extra_with_author" in answer:
+                if type(answer["review_extra_with_author"]) is not bool:
+                    raise InputError("delivery.review_extra_with_author deve ser booleano")
+                updates["review_extra_with_author"] = answer["review_extra_with_author"]
+        else:
+            raise InputError("resposta de delivery deve ser texto ou objeto")
+        if not updates:
+            raise InputError("resposta de delivery não informou nenhuma alteração")
+        for key, value in updates.items():
+            text = _toml_set(text, f"delivery.{key}", value)
+        return text
+
+    if ident == "profile":
+        if isinstance(answer, str):
+            if answer == "global":
+                text = _remove_table_tree(text, "agents")
+                return text
+            if answer == "override":
+                raise InputError(
+                    "resposta de profile 'override' exige objeto com overrides/harness"
+                )
+            raise InputError(f"profile: opção inválida {answer!r}")
+        if not isinstance(answer, dict):
+            raise InputError("resposta de profile deve ser texto ou objeto")
+        allowed = {
+            "overrides", "harness", "level", "role", "model", "effort",
+            "runner", "fallback",
+        }
+        _check_object_keys("profile", answer, allowed)
+        import sk_profiles
+
+        entries = []
+
+        def add_spec(harness, level, role, spec, label):
+            if harness not in HARNESSES:
+                raise InputError(f"{label}: harness inválido {harness!r}")
+            if level not in ("normal", "complexo"):
+                raise InputError(f"{label}: nível inválido {level!r}")
+            if role not in sk_profiles.ROLES:
+                raise InputError(f"{label}: papel inválido {role!r}")
+            if not isinstance(spec, dict):
+                raise InputError(f"{label}: spec deve ser objeto")
+            _check_object_keys(label, spec, {"model", "effort", "runner"})
+            if not isinstance(spec.get("model"), str) or not spec["model"].strip():
+                raise InputError(f"{label}: model obrigatório")
+            if not isinstance(spec.get("effort"), str) or not spec["effort"].strip():
+                raise InputError(f"{label}: effort obrigatório")
+            if "runner" in spec and (
+                not isinstance(spec["runner"], str) or not spec["runner"].strip()
+            ):
+                raise InputError(f"{label}: runner deve ser texto não vazio")
+            entries.append((harness, level, role, {
+                key: spec[key].strip() for key in ("model", "effort", "runner") if key in spec
+            }))
+
+        if "overrides" in answer:
+            raw = answer["overrides"]
+            if not isinstance(raw, dict):
+                raise InputError("profile.overrides deve ser objeto {harness: {nível: {papel: spec}}}")
+            for harness, levels in raw.items():
+                if not isinstance(levels, dict):
+                    raise InputError(f"profile.overrides.{harness} deve ser objeto")
+                for level, roles in levels.items():
+                    if not isinstance(roles, dict):
+                        raise InputError(f"profile.overrides.{harness}.{level} deve ser objeto")
+                    for role, spec in roles.items():
+                        add_spec(harness, level, role, spec, f"profile.overrides.{harness}.{level}.{role}")
+        if any(key in answer for key in ("harness", "level", "role", "model", "effort", "runner")):
+            harness = answer.get("harness")
+            level = answer.get("level")
+            role = answer.get("role")
+            spec = {
+                key: answer[key]
+                for key in ("model", "effort", "runner")
+                if key in answer
+            }
+            add_spec(harness, level, role, spec, "profile")
+        if "fallback" in answer:
+            fallback = answer["fallback"]
+            if not isinstance(fallback, dict):
+                raise InputError("profile.fallback deve ser objeto")
+            _check_object_keys("profile.fallback", fallback, {"harness", "level", "model", "effort", "runner"})
+            harness = fallback.get("harness") or answer.get("harness")
+            level = fallback.get("level") or answer.get("level") or "normal"
+            spec = {key: fallback[key] for key in ("model", "effort", "runner") if key in fallback}
+            add_spec(harness, level, "implementer_fallback", spec, "profile.fallback")
+        if not entries:
+            raise InputError("resposta de profile não informou overrides")
+        for harness, level, role, spec in entries:
+            for key, value in spec.items():
+                text = _toml_set(text, f"agents.{harness}.{level}.{role}.{key}", value)
+        return text
+
+    if ident == "risk":
+        if isinstance(answer, str):
+            if answer not in ("parser-markers", "pre_voo"):
+                raise InputError(f"risk: opção inválida {answer!r}")
+            seed = answer
+            complexo_when = (
+                ["marker:[Opus]", "android_foundation", "pre_voo"]
+                if answer == "parser-markers" else ["pre_voo"]
+            )
+            levels = ["normal", "complexo"]
+        elif isinstance(answer, dict):
+            allowed = {"seed", "levels", "complexo_when", "labels"}
+            _check_object_keys("risk", answer, allowed)
+            seed = str(answer.get("seed") or _get_dotted(current, "risk.seed") or "pre_voo")
+            if seed not in ("parser-markers", "pre_voo"):
+                raise InputError(f"risk.seed inválido: {seed!r}")
+            levels = answer.get(
+                "levels",
+                _get_dotted(current, "risk.levels") or ["normal", "complexo"],
+            )
+            if not isinstance(levels, list) or not levels or not all(
+                isinstance(item, str) and item.strip() for item in levels
+            ):
+                raise InputError("risk.levels deve ser lista não vazia de textos")
+            if "complexo_when" in answer or "labels" in answer:
+                complexo_when = answer.get("complexo_when", answer.get("labels"))
+                if not isinstance(complexo_when, list) or not all(
+                    isinstance(item, str) and item.strip() for item in complexo_when
+                ):
+                    raise InputError("risk.complexo_when deve ser lista de textos")
+            elif "complexo_when" in (_get_dotted(current, "risk") or {}):
+                complexo_when = _get_dotted(current, "risk.complexo_when")
+            else:
+                complexo_when = None
+        else:
+            raise InputError("resposta de risk deve ser texto ou objeto")
+        text = _toml_set(text, "risk.levels", list(levels))
+        text = _toml_set(text, "risk.seed", seed)
+        if complexo_when is not None:
+            text = _toml_set(text, "risk.complexo_when", list(complexo_when))
+        return text
+
+    if ident == "commit_trailer":
+        if isinstance(answer, str):
+            if not answer.strip() or "{model}" not in answer:
+                raise InputError("commit.trailer_template deve conter {model}")
+            return _toml_set(text, "commit.trailer_template", answer.strip())
+        if not isinstance(answer, dict):
+            raise InputError("resposta de commit_trailer deve ser texto ou objeto")
+        _check_object_keys("commit_trailer", answer, {"lang", "trailer_template", "template"})
+        updates = {}
+        if "lang" in answer:
+            if not isinstance(answer["lang"], str) or not answer["lang"].strip():
+                raise InputError("commit.lang deve ser texto não vazio")
+            updates["lang"] = answer["lang"].strip()
+        template = answer.get("trailer_template", answer.get("template"))
+        if template is not None:
+            if not isinstance(template, str) or not template.strip() or "{model}" not in template:
+                raise InputError("commit.trailer_template deve ser texto com {model}")
+            updates["trailer_template"] = template.strip()
+        if not updates:
+            raise InputError("resposta de commit_trailer não informou trailer")
+        for key, value in updates.items():
+            text = _toml_set(text, f"commit.{key}", value)
+        return text
+
+    if ident == "notifications":
+        project_name = str(
+            _get_dotted(current, "project.name")
+            or (proposal.get("project") or {}).get("name")
+            or _title_from_slug(_slugify(repo.name))
+        )
+        updates = {}
+        if isinstance(answer, str):
+            if answer == "default":
+                updates["project_label"] = project_name
+            elif answer == "off":
+                updates["events"] = []
+            elif answer == "telegram":
+                raise InputError(
+                    "resposta de notifications 'telegram' exige objeto com telegram_thread_id/chat"
+                )
+            else:
+                raise InputError(f"notifications: opção inválida {answer!r}")
+        elif isinstance(answer, dict):
+            allowed = {
+                "mode", "project_label", "telegram_thread_id", "chat", "events",
+            }
+            _check_object_keys("notifications", answer, allowed)
+            mode = answer.get("mode")
+            if mode == "default":
+                updates["project_label"] = project_name
+            elif mode == "off":
+                updates["events"] = []
+            elif mode == "telegram" and "telegram_thread_id" not in answer and "chat" not in answer:
+                raise InputError("notifications telegram exige telegram_thread_id/chat")
+            if "project_label" in answer:
+                if not isinstance(answer["project_label"], str) or not answer["project_label"].strip():
+                    raise InputError("notify.project_label deve ser texto não vazio")
+                updates["project_label"] = answer["project_label"].strip()
+            raw_thread = answer.get("telegram_thread_id", answer.get("chat"))
+            if raw_thread is not None:
+                if isinstance(raw_thread, str) and raw_thread.strip().isdigit():
+                    raw_thread = int(raw_thread.strip())
+                if type(raw_thread) is not int or raw_thread <= 0:
+                    raise InputError("notify.telegram_thread_id deve ser inteiro positivo")
+                updates["telegram_thread_id"] = raw_thread
+            if "events" in answer:
+                events = _as_string_list(answer["events"], "notify.events")
+                if any(event not in NOTIFY_EVENTS for event in events):
+                    raise InputError(
+                        "notify.events contém evento desconhecido (esperado: "
+                        + ", ".join(NOTIFY_EVENTS) + ")"
+                    )
+                updates["events"] = events
+        else:
+            raise InputError("resposta de notifications deve ser texto ou objeto")
+        if not updates:
+            raise InputError("resposta de notifications não informou alteração")
+        for key, value in updates.items():
+            text = _toml_set(text, f"notify.{key}", value)
+        return text
+
+    if ident == "paths":
+        if isinstance(answer, str):
+            if answer != "default":
+                if answer == "custom":
+                    raise InputError("resposta de paths 'custom' exige objeto")
+                raise InputError(f"paths: opção inválida {answer!r}")
+            project_id = str(
+                _get_dotted(current, "project.id")
+                or (proposal.get("project") or {}).get("id")
+                or _slugify(repo.name)
+            )
+            updates = {
+                "state_root": f"~/Library/Developer/skipper/runs/{project_id}",
+                "worktree_root": "{repo_parent}/{repo}-worktrees/{run_id}",
+            }
+        elif isinstance(answer, dict):
+            _check_object_keys(
+                "paths", answer, {"state_root", "worktree_root", "legacy_state_roots"}
+            )
+            updates = {}
+            for key in ("state_root", "worktree_root"):
+                if key in answer:
+                    if not isinstance(answer[key], str) or not answer[key].strip():
+                        raise InputError(f"paths.{key} deve ser texto não vazio")
+                    updates[key] = answer[key].strip()
+            if "legacy_state_roots" in answer:
+                updates["legacy_state_roots"] = _as_string_list(
+                    answer["legacy_state_roots"], "paths.legacy_state_roots"
+                )
+        else:
+            raise InputError("resposta de paths deve ser texto ou objeto")
+        if not updates:
+            raise InputError("resposta de paths não informou alteração")
+        for key, value in updates.items():
+            text = _toml_set(text, f"paths.{key}", value)
+        return text
+
+    if ident == "git_flow":
+        if isinstance(answer, str):
+            if answer == "custom":
+                raise InputError("resposta de git_flow 'custom' exige objeto")
+            if not answer.strip() or re.search(r"\s", answer):
+                raise InputError(f"git_flow: branch inválida {answer!r}")
+            old_main = str(_get_dotted(current, "project.main_branch") or "main")
+            text = _toml_set(text, "project.main_branch", answer.strip())
+            old_ref = _get_dotted(current, "queue.ref")
+            if not isinstance(old_ref, str) or not old_ref.strip() or old_ref.strip() == f"origin/{old_main}":
+                text = _toml_set(text, "queue.ref", f"origin/{answer.strip()}")
+            return text
+        if not isinstance(answer, dict):
+            raise InputError("resposta de git_flow deve ser texto ou objeto")
+        _check_object_keys("git_flow", answer, {"main_branch", "branches"})
+        updates = {}
+        if "main_branch" in answer:
+            if not isinstance(answer["main_branch"], str) or not answer["main_branch"].strip() or re.search(r"\s", answer["main_branch"]):
+                raise InputError("git_flow.main_branch inválido")
+            updates["project.main_branch"] = answer["main_branch"].strip()
+            old_main = str(_get_dotted(current, "project.main_branch") or "main")
+            old_ref = _get_dotted(current, "queue.ref")
+            if not isinstance(old_ref, str) or not old_ref.strip() or old_ref.strip() == f"origin/{old_main}":
+                updates["queue.ref"] = f"origin/{answer['main_branch'].strip()}"
+        if "branches" in answer:
+            branches = answer["branches"]
+            if not isinstance(branches, dict):
+                raise InputError("git_flow.branches deve ser objeto")
+            _check_object_keys("git_flow.branches", branches, {"story", "bug", "task", "spike", "docs"})
+            for kind, pattern in branches.items():
+                if not isinstance(pattern, str):
+                    raise InputError(f"branches.{kind} deve ser texto")
+                updates[f"branches.{kind}"] = pattern
+        if not updates:
+            raise InputError("resposta de git_flow não informou alteração")
+        for key, value in updates.items():
+            text = _toml_set(text, key, value)
+        return text
+
+    if ident == "project":
+        if isinstance(answer, str):
+            if answer != "detected":
+                if answer == "custom":
+                    raise InputError("resposta de project 'custom' exige objeto")
+                raise InputError(f"project: opção inválida {answer!r}")
+            updates = {
+                "id": _slugify(repo.name),
+                "name": _title_from_slug(_slugify(repo.name)),
+            }
+        elif isinstance(answer, dict):
+            _check_object_keys("project", answer, {"id", "name", "main_branch"})
+            updates = {}
+            for key in ("id", "name", "main_branch"):
+                if key in answer:
+                    if not isinstance(answer[key], str) or not answer[key].strip():
+                        raise InputError(f"project.{key} deve ser texto não vazio")
+                    updates[key] = answer[key].strip()
+        else:
+            raise InputError("resposta de project deve ser texto ou objeto")
+        if not updates:
+            raise InputError("resposta de project não informou alteração")
+        for key, value in updates.items():
+            text = _toml_set(text, f"project.{key}", value)
+        return text
+
+    raise InputError(f"pergunta desconhecida: {ident!r}")
+
+
+def _apply_answers(text, answers, repo, bundle, base_dict, configured):
+    applied = []
+    fields = []
+    for ident in QUESTION_ORDER:
+        if ident not in answers:
+            continue
+        if ident not in QUESTION_IDS:
+            continue
+        answer = answers[ident]
+        before = text
+        text = _apply_answer(
+            ident, answer, text, repo, bundle, base_dict, text, configured
+        )
+        applied.append(ident)
+        if text != before:
+            fields.append(ident)
+    try:
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise InputError(f"respostas geraram TOML inválido: {exc}") from exc
+    return text, applied, fields
+
+
+# ---------------------------------------------------------------- validação/pré-voo
+
+
+def _check_candidate_extra(repo, config):
+    items = []
+    try:
+        sk_config.worktrees_base(config, repo, "doctor-preview")
+        items.append(_ok("worktree_root", "paths.worktree_root expande sem erro"))
+    except sk_config.ConfigError as exc:
+        items.append(_fail(
+            "worktree_root",
+            f"paths.worktree_root inválido: {exc}",
+            fix=f"grep -n 'worktree_root' {shlex.quote(str(repo / '.skipper.toml'))}",
+        ))
+    by_platform = (config.get("delivery") or {}).get("by_platform") or {}
+    uses_android = any(name == "android_candidate" for name in by_platform.values())
+    if uses_android and not _has_android_candidate(config):
+        items.append(_warn(
+            "delivery_android",
+            "entrega android_candidate configurada sem comandos delivery.android.* "
+            "(each_sha/candidate/integration/device); informe-os no adaptador",
+            fix=f"grep -n 'android' {shlex.quote(str(repo / '.skipper.toml'))}",
+        ))
+    else:
+        items.append(_ok("delivery_android", "configuração android_candidate compatível"))
+    return items
+
+
+def _active_runs(repo, config):
+    try:
+        state_root = Path((config.get("paths") or {}).get("state_root") or "").expanduser()
+    except (TypeError, ValueError):
+        return []
+    if not str(state_root) or not state_root.is_dir():
+        return []
+    active = []
+    for child in sorted(state_root.iterdir()):
+        state_path = child / "state.json"
+        if not state_path.is_file():
+            continue
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("status") in ("running", "waiting_user", "error"):
+            active.append(str(child.resolve()))
+    return active
+
+
+def _validate_candidate(repo, candidate_path, config):
+    """Roda os checks do adaptador e o pré-voo em seco sobre o TOML candidato."""
+    validation_items = [_ok(
+        "adapter",
+        f"schema do adaptador válido (proposta para {repo / '.skipper.toml'})",
+    )]
+    queue_info = None
+    queue_item, queue_info = _queue_candidate(
+        repo, config, config_path=candidate_path,
+        display_path=repo / ".skipper.toml",
+    )
+    validation_items.append(queue_item)
+    validation_items.append(_check_doc_paths(repo, config))
+    validation_items.append(_check_verify_commands(repo, config))
+    validation_items.append(_check_branches(repo, config))
+    validation_items.append(_check_guardrails(repo, config))
+    validation_items.append(_check_verify_map(repo, config))
+    validation_items.append(_check_handoff(repo, config))
+    validation_items.extend(_check_candidate_extra(repo, config))
+    preflight_items = [
+        _ok(
+            "queue_dry_run",
+            (
+                f"dry-run do pré-voo: fila resolveu {queue_info['units']} unidade(s) "
+                f"em {queue_info.get('source_ref') or 'diretório'}; nenhum run criado"
+                if queue_info
+                else "dry-run do pré-voo: fila não resolvida; nenhum run criado"
+            ),
+        )
+    ]
+    active = _active_runs(repo, config)
+    if active:
+        preflight_items.append(_warn(
+            "run_ativo",
+            "run ativo no projeto (o doctor não cria nem altera runs): " + ", ".join(active),
+            fix=(
+                f"python3 {shlex.quote(str(SCRIPTS_DIR / 'sk_state.py'))} find "
+                f"--repo {shlex.quote(str(repo))}"
+            ),
+        ))
+    else:
+        preflight_items.append(_ok(
+            "run_ativo",
+            "nenhum run ativo detectado; o doctor não cria run",
+        ))
+    preflight_items.append(_ok(
+        "dry_run",
+        "pré-voo seco concluído sem criar run",
+    ))
+    return validation_items, preflight_items, queue_info
+
+
+def _input_error_payload(command, repo, message):
+    return {
+        "command": command,
+        "schema": DOCTOR_SCHEMA,
+        "repo": str(repo) if repo is not None else None,
+        "ok": False,
+        "exit_code": 2,
+        "error": message,
+        "counts": {"ok": 0, "warn": 0, "fail": 0},
+        "items": [],
+    }
+
+
+# ---------------------------------------------------------------- plan
+
+
+def build_plan(repo):
+    repo = Path(repo).resolve()
+    bundle = _detect_repo(repo)
+    adapter_path = repo / ".skipper.toml"
+    configured = os.path.lexists(adapter_path)
+    raw_text = ""
+    raw_dict = {}
+    raw_error = None
+    config = None
+    check_items = []
+    if configured:
+        try:
+            raw_text = adapter_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raw_error = f"não foi possível ler {adapter_path}: {exc}"
+        if raw_text:
+            try:
+                parsed = tomllib.loads(raw_text)
+                raw_dict = parsed if isinstance(parsed, dict) else {}
+            except tomllib.TOMLDecodeError as exc:
+                raw_error = f"{adapter_path} não é um TOML válido: {exc}"
+        if raw_error is None and raw_text:
+            try:
+                config = sk_config.load_config(repo)
+            except sk_config.ConfigError as exc:
+                raw_error = str(exc)
+            check_items = run_check(repo)
+            for item in check_items:
+                if item["id"] == "adapter" and item["status"] == "fail":
+                    raw_error = item["message"]
+        if raw_error is not None and not check_items:
+            check_items = [_fail(
+                "adapter",
+                f"adaptador inválido: {raw_error}",
+                fix=(
+                    f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} init "
+                    f"--repo {shlex.quote(str(repo))}"
+                ),
+            )]
+    if configured:
+        items = list(check_items)
+        if config is not None:
+            items.extend(_check_candidate_extra(repo, config))
+            git_det = bundle["detected"]["git"]
+            origin_head = git_det.get("origin_head")
+            configured_main = str(
+                (config.get("project") or {}).get("main_branch") or "main"
+            )
+            if origin_head:
+                branch = origin_head[len("origin/"):] if origin_head.startswith("origin/") else origin_head
+                if branch and branch != configured_main:
+                    items.append(_fail(
+                        "main_branch",
+                        f"project.main_branch={configured_main!r} difere de origin/HEAD ({branch!r})",
+                        fix=f"grep -n 'main_branch' {shlex.quote(str(adapter_path))}",
+                    ))
+                else:
+                    items.append(_ok("main_branch", f"project.main_branch={configured_main} confere com origin/HEAD"))
+            else:
+                items.append(_warn(
+                    "main_branch",
+                    f"origin/HEAD ausente; project.main_branch={configured_main} assumido",
+                    fix=(
+                        f"git -C {shlex.quote(str(repo))} symbolic-ref "
+                        f"refs/remotes/origin/HEAD refs/remotes/origin/{configured_main}"
+                    ),
+                ))
+        else:
+            items.append(_warn(
+                "not_checked",
+                "demais checagens puladas enquanto o adaptador não for válido",
+                fix=f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} check --repo {shlex.quote(str(repo))}",
+            ))
+        questions = _questions_for_configured(
+            repo, bundle, raw_text, raw_dict, config, items, raw_error
+        )
+        toml_text = raw_text
+    else:
+        items = [
+            _ok("repo", f"repositório: {repo}"),
+            _warn(
+                "adapter",
+                f"adaptador ausente em {adapter_path}; proposta do init pronta para apply",
+                fix=(
+                    f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} init "
+                    f"--repo {shlex.quote(str(repo))}"
+                ),
+            ),
+        ]
+        questions = _questions_for_new(repo, bundle)
+        toml_text = bundle["proposal_text"]
+    return {
+        "command": "plan",
+        "schema": DOCTOR_SCHEMA,
+        "repo": str(repo),
+        "error": None,
+        "configured": configured,
+        "adapter": {
+            "path": str(adapter_path),
+            "exists": configured,
+            "valid": bool(config is not None) if configured else None,
+            "error": raw_error,
+        },
+        "detected": bundle["detected"],
+        "items": items,
+        "questions": questions,
+        "toml": toml_text,
+    }
+
+
+def cmd_plan(args):
+    repo = _resolve_repo(args.repo)
+    if repo is None or not repo.is_dir():
+        message = f"repositório não existe ou não é diretório: {repo}"
+        payload = _input_error_payload("plan", repo, message)
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"sk_doctor: {message}", file=sys.stderr)
+        return 2
+    payload = build_plan(repo)
+    items = payload["items"]
+    code = _exit_code(items)
+    payload.update({
+        "ok": code == 0,
+        "exit_code": code,
+        "counts": {**_counts(items), "questions": len(payload["questions"])},
+    })
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return code
+    print(f"repo: {payload['repo']}")
+    print(f"configurado: {'sim' if payload['configured'] else 'não'}")
+    detected = payload["detected"]
+    print(
+        "detecção: stack=" + (", ".join(detected["stack"]) or "nenhuma")
+        + f" · plataformas={detected['platforms']['kind']}"
+        + f" · fila={detected['queue']['parser'] or 'nenhuma'}"
+        + f" · CI={len(detected['ci']['workflows'])} workflow(s)"
+        + f" · main={detected['git']['main_branch']}"
+    )
+    _print_checklist(items)
+    print(f"perguntas: {len(payload['questions'])}")
+    for question in payload["questions"]:
+        print(f"- {question['id']}: {question['text']}")
+        print(
+            f"  campo: {question['field']} ({', '.join(question['fields'])}) · "
+            f"recomendação: {question['recommendation']}"
+        )
+        for option in question["options"]:
+            print(f"  · {option['value']} — {option['label']}")
+    return code
+
+
+# ---------------------------------------------------------------- apply
+
+
+def cmd_apply(args):
+    repo = _resolve_repo(args.repo)
+    if repo is None or not repo.is_dir():
+        message = f"repositório não existe ou não é diretório: {repo}"
+        payload = _input_error_payload("apply", repo, message)
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"sk_doctor: {message}", file=sys.stderr)
+        return 2
+    if args.replace and not args.write:
+        message = "--replace exige --write"
+        payload = _input_error_payload("apply", repo, message)
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"sk_doctor: {message}", file=sys.stderr)
+        return 2
+    try:
+        answers = _load_answers(args.answers)
+        unknown = sorted(set(answers) - QUESTION_IDS)
+        if unknown:
+            raise InputError(
+                "ANSWERS.json contém pergunta(s) desconhecida(s): " + ", ".join(unknown)
+            )
+    except InputError as exc:
+        payload = _input_error_payload("apply", repo, str(exc))
+        payload["answers_path"] = str(Path(args.answers).expanduser().resolve())
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"sk_doctor: {exc}", file=sys.stderr)
+        return 2
+    adapter_path = repo / ".skipper.toml"
+    configured_before = os.path.lexists(adapter_path)
+    existing_text = None
+    existing_dict = {}
+    if configured_before:
+        if adapter_path.is_dir():
+            payload = {
+                "command": "apply",
+                "schema": DOCTOR_SCHEMA,
+                "repo": str(repo),
+                "path": str(adapter_path),
+                "ok": False,
+                "exit_code": 1,
+                "error": f"{adapter_path} existe e é diretório",
+                "counts": {"ok": 0, "warn": 0, "fail": 1},
+                "items": [_fail(
+                    "arquivo",
+                    f"{adapter_path} existe e é diretório",
+                    fix=f"ls -ld {shlex.quote(str(adapter_path))}",
+                )],
+            }
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                _print_checklist(payload["items"])
+            return 1
+        try:
+            existing_text = adapter_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            payload = {
+                "command": "apply",
+                "schema": DOCTOR_SCHEMA,
+                "repo": str(repo),
+                "path": str(adapter_path),
+                "ok": False,
+                "exit_code": 1,
+                "error": f"não foi possível ler {adapter_path}: {exc}",
+                "counts": {"ok": 0, "warn": 0, "fail": 1},
+                "items": [_fail(
+                    "arquivo",
+                    f"não foi possível ler {adapter_path}: {exc}",
+                    fix=f"ls -ld {shlex.quote(str(adapter_path))}",
+                )],
+            }
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                _print_checklist(payload["items"])
+            return 1
+        try:
+            existing_dict = tomllib.loads(existing_text)
+        except tomllib.TOMLDecodeError as exc:
+            payload = {
+                "command": "apply",
+                "schema": DOCTOR_SCHEMA,
+                "repo": str(repo),
+                "path": str(adapter_path),
+                "ok": False,
+                "exit_code": 1,
+                "error": f"{adapter_path} existente não é TOML válido: {exc}",
+                "counts": {"ok": 0, "warn": 0, "fail": 1},
+                "items": [_fail(
+                    "adapter",
+                    f"{adapter_path} existente não é TOML válido: {exc}",
+                    fix=f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} check --repo {shlex.quote(str(repo))}",
+                )],
+            }
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                _print_checklist(payload["items"])
+            return 1
+        if not isinstance(existing_dict, dict):
+            existing_dict = {}
+    bundle = _detect_repo(repo)
+    base_text = existing_text if configured_before else bundle["proposal_text"]
+    base_dict = existing_dict if configured_before else bundle["proposal_dict"]
+    try:
+        final_text, applied, changed_fields = _apply_answers(
+            base_text, answers, repo, bundle, base_dict, configured_before
+        )
+    except InputError as exc:
+        payload = _input_error_payload("apply", repo, str(exc))
+        payload["answers_path"] = str(Path(args.answers).expanduser().resolve())
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"sk_doctor: {exc}", file=sys.stderr)
+        return 2
+
+    if configured_before:
+        changed = existing_text != final_text
+        diff_text = "".join(difflib.unified_diff(
+            existing_text.splitlines(keepends=True),
+            final_text.splitlines(keepends=True),
+            fromfile=f"a/{adapter_path}",
+            tofile=f"b/{adapter_path}",
+            n=3,
+        ))
+    else:
+        changed = True
+        diff_text = None
+    if not final_text.endswith("\n"):
+        final_text += "\n"
+
+    validation_items = []
+    preflight_items = []
+    queue_info = None
+    config = None
+    with tempfile.TemporaryDirectory(prefix="sk-doctor-apply-") as tmp:
+        candidate_path = Path(tmp) / ".skipper.toml"
+        candidate_path.write_text(final_text, encoding="utf-8")
+        try:
+            config = sk_config.load_config(repo, config=candidate_path)
+        except sk_config.ConfigError as exc:
+            validation_items = [_fail(
+                "adapter",
+                f"adaptador inválido: {exc}",
+                fix=(
+                    f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} apply "
+                    f"--repo {shlex.quote(str(repo))} --answers "
+                    f"{shlex.quote(str(Path(args.answers).expanduser().resolve()))}"
+                ),
+            )]
+        else:
+            validation_items, preflight_items, queue_info = _validate_candidate(
+                repo, candidate_path, config
+            )
+    validation_ok = not any(item["status"] == "fail" for item in validation_items)
+    preflight_ok = validation_ok and not any(
+        item["status"] == "fail" for item in preflight_items
+    )
+    write_items = []
+    written = False
+    replaced = False
+    write_code = 0
+    if validation_ok:
+        if not args.write:
+            write_items.append(_ok(
+                "arquivo",
+                f"modo somente impressão; use --write para gravar {adapter_path}"
+                + (" (existente exige --replace após revisar o diff)" if configured_before else ""),
+            ))
+        elif configured_before:
+            if not changed:
+                write_items.append(_ok("arquivo", f"sem alterações; {adapter_path} preservado"))
+            elif not args.replace:
+                write_items.append(_fail(
+                    "arquivo",
+                    f"{adapter_path} já existe; --write recusa sobrescrever sem --replace",
+                    fix=(
+                        f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} apply "
+                        f"--repo {shlex.quote(str(repo))} --answers "
+                        f"{shlex.quote(str(Path(args.answers).expanduser().resolve()))} "
+                        "--write --replace"
+                    ),
+                ))
+                write_code = 1
+            else:
+                tmp_path = None
+                try:
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=".skipper.toml.", dir=str(repo)
+                    )
+                    tmp_path = Path(tmp_name)
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        handle.write(final_text)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.chmod(tmp_path, 0o644)
+                    os.replace(tmp_path, adapter_path)
+                    tmp_path = None
+                    written = True
+                    replaced = True
+                    write_items.append(_ok(
+                        "arquivo",
+                        f"adaptador substituído atomicamente em {adapter_path}",
+                    ))
+                except OSError as exc:
+                    if tmp_path is not None:
+                        try:
+                            tmp_path.unlink()
+                        except OSError:
+                            pass
+                    write_items.append(_fail(
+                        "arquivo",
+                        f"não foi possível substituir {adapter_path}: {exc}",
+                        fix=f"ls -ld {shlex.quote(str(repo))}",
+                    ))
+                    write_code = 1
+        else:
+            flags = (
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+            )
+            fd = None
+            try:
+                fd = os.open(adapter_path, flags, 0o644)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    fd = None
+                    handle.write(final_text)
+                written = True
+                write_items.append(_ok("arquivo", f"adaptador escrito em {adapter_path}"))
+            except (FileExistsError, OSError) as exc:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                exists = isinstance(exc, FileExistsError) or getattr(exc, "errno", None) in (
+                    errno.EEXIST, errno.ELOOP,
+                )
+                write_items.append(_fail(
+                    "arquivo",
+                    (
+                        f"{adapter_path} já existe; --write recusa sobrescrever"
+                        if exists
+                        else f"não foi possível escrever {adapter_path}: {exc}"
+                    ),
+                    fix=(
+                        f"mv {shlex.quote(str(adapter_path))} "
+                        f"{shlex.quote(str(adapter_path) + '.bak')}"
+                        if exists else f"ls -ld {shlex.quote(str(repo))}"
+                    ),
+                ))
+                write_code = 1
+    # Em falha de validação o arquivo não é tocado; o resto do payload ainda mostra diff/toml.
+    all_items = list(validation_items)
+    if preflight_items:
+        all_items.extend(preflight_items)
+    all_items.extend(write_items)
+    if not validation_ok:
+        code = 1
+    elif write_code:
+        code = write_code
+    else:
+        code = 0
+    payload = {
+        "command": "apply",
+        "schema": DOCTOR_SCHEMA,
+        "repo": str(repo),
+        "path": str(adapter_path),
+        "answers_path": str(Path(args.answers).expanduser().resolve()),
+        "configured_before": configured_before,
+        "ok": code == 0,
+        "exit_code": code,
+        "error": None,
+        "changed": changed,
+        "written": written,
+        "replaced": replaced,
+        "counts": _counts(all_items),
+        "answers": {
+            "provided": sorted(answers),
+            "applied": applied,
+            "changed": changed_fields,
+        },
+        "toml": final_text,
+        "diff": diff_text,
+        "validation": {
+            "ok": validation_ok,
+            "items": validation_items,
+            "queue": queue_info,
+        },
+        "preflight": {
+            "ok": preflight_ok,
+            "dry_run": True,
+            "run_created": False,
+            "items": preflight_items,
+        },
+        "items": all_items,
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return code
+    if not args.write:
+        sys.stdout.write(final_text)
+        if diff_text:
+            sys.stderr.write(diff_text)
+        _print_checklist(all_items, stream=sys.stderr)
+    else:
+        if diff_text:
+            sys.stdout.write(diff_text)
+        _print_checklist(all_items)
+    return code
+
 
 
 # ---------------------------------------------------------------- CLI
@@ -1867,7 +4740,35 @@ def build_parser():
     p_check.add_argument("--json", action="store_true", help="saída JSON")
     p_env = sub.add_parser("env", help="confere ambiente, instalação e CLIs")
     p_env.add_argument("--repo", help="raiz absoluta do repositório do projeto (opcional)")
+    p_env.add_argument(
+        "--probe",
+        action="store_true",
+        help="executa os probes caros dos runners instalados (por padrão só confere presença/versão)",
+    )
     p_env.add_argument("--json", action="store_true", help="saída JSON")
+    p_plan = sub.add_parser(
+        "plan",
+        help="detecta o repositório e lista as perguntas não dedutíveis (só o que falta/inválido)",
+    )
+    p_plan.add_argument("--repo", required=True, help="raiz absoluta do repositório do projeto")
+    p_plan.add_argument("--json", action="store_true", help="saída JSON")
+    p_apply = sub.add_parser(
+        "apply",
+        help="aplica respostas ao TOML proposto, mostra diff e valida (sem criar run)",
+    )
+    p_apply.add_argument("--repo", required=True, help="raiz absoluta do repositório do projeto")
+    p_apply.add_argument("--answers", required=True, help="JSON com as respostas das perguntas")
+    p_apply.add_argument(
+        "--write",
+        action="store_true",
+        help="grava .skipper.toml (novo usa O_EXCL; existente exige --replace)",
+    )
+    p_apply.add_argument(
+        "--replace",
+        action="store_true",
+        help="permite substituir adaptador existente via arquivo temporário + rename (exige --write)",
+    )
+    p_apply.add_argument("--json", action="store_true", help="saída JSON")
     return parser
 
 
@@ -1879,6 +4780,10 @@ def main(argv=None):
         return cmd_check(args)
     if args.command == "env":
         return cmd_env(args)
+    if args.command == "plan":
+        return cmd_plan(args)
+    if args.command == "apply":
+        return cmd_apply(args)
     return 2
 
 
