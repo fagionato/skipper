@@ -609,7 +609,7 @@ def parse_dsh_events(lines):
         if not isinstance(usage, dict) or ("inputTokens" not in usage and "outputTokens" not in usage):
             continue
         key = (
-            turn, step,
+            entry.get("seq"), parse_ts(entry.get("time")), turn, step,
             _int(usage.get("inputTokens")), _int(usage.get("outputTokens")),
             _int(usage.get("cacheReadTokens")), _int(usage.get("cacheWriteTokens")),
         )
@@ -758,7 +758,11 @@ def find_dsh_sessions(worktree, home=None):
 
 
 def find_dsh_evidence_files(session, run_dir):
-    """Arquivos `.jsonl` de `dsh --json` no run cujo evento `session` traz o `session-<uuid>`."""
+    """Arquivos `.jsonl` de `dsh --json` no run cujo evento `session` traz o `session-<uuid>`.
+
+    Aceita `sessionId` (evento do `dsh --json`) ou `id` (log de sessão) e procura no arquivo
+    inteiro, não só nas primeiras linhas, para não perder o cabeçalho de sessão.
+    """
     session = str(session or "")
     if not DSH_SESSION_RE.match(session):
         return []
@@ -769,16 +773,16 @@ def find_dsh_evidence_files(session, run_dir):
     for path in sorted(root.rglob("*.jsonl")):
         try:
             with path.open("r", encoding="utf-8", errors="replace") as handle:
-                for _ in range(8):
-                    line = handle.readline()
-                    if not line:
-                        break
+                for line in handle:
+                    if '"session"' not in line:
+                        continue
                     try:
                         entry = json.loads(line)
                     except ValueError:
                         continue
                     if (isinstance(entry, dict) and entry.get("type") == "session"
-                            and entry.get("sessionId") == session):
+                            and (entry.get("sessionId") == session
+                                 or entry.get("id") == session)):
                         found.append(path)
                         break
         except OSError:
@@ -969,7 +973,7 @@ class Sources:
         """
         def load():
             paths = find_dsh_evidence_files(session, self.run_dir)
-            samples, used, seen = [], [], set()
+            samples, used = [], []
             for path in paths:
                 try:
                     part = parse_dsh_events(read_lines(path))
@@ -978,13 +982,9 @@ class Sources:
                 if not part:
                     continue
                 used.append(path)
-                for sample in part:
-                    key = sample.get("key")
-                    if key is not None and key in seen:
-                        continue
-                    if key is not None:
-                        seen.add(key)
-                    samples.append(sample)
+                # Cada arquivo é uma execução/processo: turnos podem reiniciar em 1, então a
+                # dedupe é só dentro do arquivo (parse_dsh_events), nunca entre arquivos.
+                samples.extend(part)
             if samples:
                 extra = f" +{len(used) - 1}" if len(used) > 1 else ""
                 return samples, f"evidence/{used[0].name}{extra}"
@@ -1154,15 +1154,19 @@ def unit_rounds(state, item):
     Revisão: rodadas concluídas em `state.reviews` (chaves `<ID>` e `<ID>#<etapa>`, incluindo
     `legacy_rounds` importados) mais revisões finais concluídas em `delivery.reviews`
     (`status: completed`). Tentativas canceladas/em andamento/falhas não contam como rodada.
-    Correção: no Android, `delivery.correction_round` (contador corrente do orçamento, que
-    começa em 1 na importação); sem delivery, soma de `rounds.fix` das etapas do plano de bug
-    e do contador legado `queue[i].rounds.fix`. Unidade antiga sem `state.reviews` nem
-    `delivery` usa `queue[i].rounds` integralmente.
+    Correção: rodada de revisão concluída que pediu mudanças e foi seguida de correção — em
+    `state.reviews`, uma rodada regular não aprovada com rodada posterior; em `delivery.reviews`,
+    uma revisão final concluída não `APROVAR` seguida de tentativa com `correction_round` maior
+    (>= 2) ou `correction_of` apontando para ela. Revisão não aprovada sem correção posterior
+    não conta, e `delivery.correction_round` cru nunca é o valor de `fix` (ele começa em 1 e
+    conta orçamento, não correções executadas). Sem `delivery`, soma-se o contador legado
+    `rounds.fix` e o `rounds.fix` das etapas do plano de bug; unidade antiga sem dados válidos
+    devolve `review` e `fix` ambos `None` (n/d).
     """
     reviews = state.get("reviews") if isinstance(state, dict) else None
     unit_id = str(item.get("id") or "") if isinstance(item, dict) else ""
     review = 0
-    fix = 0
+    regular_corrections = 0
     found = False
     if isinstance(reviews, dict) and unit_id:
         for key, entry in reviews.items():
@@ -1172,6 +1176,7 @@ def unit_rounds(state, item):
             if not isinstance(entry, dict):
                 continue
             found = True
+            ordered = []
             for cycle in entry.get("cycles") or []:
                 if not isinstance(cycle, dict):
                     continue
@@ -1179,44 +1184,75 @@ def unit_rounds(state, item):
                 if legacy:
                     review += legacy
                 for record in cycle.get("rounds") or []:
-                    if isinstance(record, dict) and record.get("status") == "completed":
-                        review += 1
+                    if isinstance(record, dict):
+                        ordered.append(record)
+                        if record.get("status") == "completed":
+                            review += 1
+            for pos, record in enumerate(ordered):
+                if record.get("status") != "completed":
+                    continue
+                result = str(record.get("result") or "").strip().lower()
+                if result and result != "approved" and pos + 1 < len(ordered):
+                    regular_corrections += 1
+
     delivery = item.get("delivery") if isinstance(item, dict) else None
+    delivery_corrections = 0
     if isinstance(delivery, dict):
         found = True
-        for record in delivery.get("reviews") or []:
-            if isinstance(record, dict) and record.get("status") == "completed":
+        records = [r for r in delivery.get("reviews") or [] if isinstance(r, dict)]
+        for record in records:
+            if record.get("status") == "completed":
                 review += 1
-        correction = _round_count(delivery.get("correction_round"))
-        if correction is not None:
-            fix = correction
-        else:
-            fix = sum(
-                1 for record in delivery.get("reviews") or []
-                if isinstance(record, dict)
-                and record.get("status") == "completed"
-                and str(record.get("verdict") or "").strip().upper() != "APROVAR"
-            )
+        for pos, record in enumerate(records):
+            if record.get("status") != "completed":
+                continue
+            verdict = str(record.get("verdict") or "").strip().upper()
+            if not verdict or verdict == "APROVAR":
+                continue
+            current = _round_count(record.get("correction_round"))
+            review_id = record.get("id")
+            for later in records[pos + 1:]:
+                later_round = _round_count(later.get("correction_round"))
+                if review_id and later.get("correction_of") == review_id:
+                    delivery_corrections += 1
+                    break
+                if (later_round is not None and later_round >= 2
+                        and (current is None or later_round > current)):
+                    delivery_corrections += 1
+                    break
+
     legacy = item.get("rounds") if isinstance(item, dict) else None
+    legacy_review = _round_count(legacy.get("review")) if isinstance(legacy, dict) else None
+    legacy_fix = _round_count(legacy.get("fix")) if isinstance(legacy, dict) else None
+    plan_fix = None
+    plan = item.get("execution_plan") if isinstance(item, dict) else None
+    if isinstance(plan, dict):
+        total = 0
+        has_plan_rounds = False
+        for step in plan.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            step_rounds = step.get("rounds") if isinstance(step.get("rounds"), dict) else {}
+            value = _round_count(step_rounds.get("fix"))
+            if value is not None:
+                has_plan_rounds = True
+                total += value
+        if has_plan_rounds:
+            plan_fix = total
+
     if not found:
-        review = _round_count(legacy.get("review")) if isinstance(legacy, dict) else None
-        fix = _round_count(legacy.get("fix")) if isinstance(legacy, dict) else None
-    if not isinstance(delivery, dict):
-        if fix is None:
-            fix = 0
-        if found:
-            legacy_fix = _round_count(legacy.get("fix")) if isinstance(legacy, dict) else None
-            if legacy_fix:
-                fix += legacy_fix
-        plan = item.get("execution_plan") if isinstance(item, dict) else None
-        if isinstance(plan, dict):
-            for step in plan.get("steps") or []:
-                if not isinstance(step, dict):
-                    continue
-                step_rounds = step.get("rounds") if isinstance(step.get("rounds"), dict) else {}
-                value = _round_count(step_rounds.get("fix"))
-                if value:
-                    fix += value
+        if legacy_review is None and legacy_fix is None and plan_fix is None:
+            return {"review": None, "fix": None}
+        if legacy_fix is None and plan_fix is None:
+            fix = None
+        else:
+            fix = (legacy_fix or 0) + (plan_fix or 0)
+        return {"review": legacy_review, "fix": fix}
+
+    if isinstance(delivery, dict):
+        fix = regular_corrections + delivery_corrections
+    else:
+        fix = regular_corrections + (legacy_fix or 0) + (plan_fix or 0)
     return {"review": review, "fix": fix}
 
 
@@ -1627,19 +1663,116 @@ def _derived_review_agent(record, run_dir):
     return agent
 
 
+def _review_candidate(record, run_dir, regular=False):
+    result = _read_run_json(record.get("result_file"), run_dir) or {}
+    verification = result.get("verification") if isinstance(result.get("verification"), dict) else {}
+    record_verification = record.get("verification") if isinstance(record.get("verification"), dict) else {}
+    ids = set()
+    for value in (record.get("id"), record.get("review_id"), record.get("reviewer_id"), record.get("call")):
+        if value is not None and str(value).strip():
+            ids.add(str(value))
+    delivery_info = result.get("delivery") if isinstance(result.get("delivery"), dict) else {}
+    if delivery_info.get("review_id"):
+        ids.add(str(delivery_info["review_id"]))
+    sessions = set()
+    for value in (
+        record.get("session"), record_verification.get("session"), record.get("agent_id"),
+        result.get("session"), verification.get("session"),
+    ):
+        if value is not None and str(value).strip():
+            sessions.add(str(value))
+    transcripts = set()
+    for value in (
+        record.get("transcript"), record_verification.get("transcript"),
+        result.get("transcript"), verification.get("transcript"),
+    ):
+        if value is not None and str(value).strip():
+            transcripts.add(str(value))
+            path = Path(str(value)).expanduser()
+            if not path.is_absolute():
+                path = Path(run_dir) / path
+            transcripts.add(str(path))
+    result_files = set()
+    if record.get("result_file"):
+        raw = str(record["result_file"])
+        result_files.add(raw)
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = Path(run_dir) / path
+        result_files.add(str(path))
+    return {
+        "record": record,
+        "regular": regular,
+        "ids": ids,
+        "round": _round_count(record.get("round")) if regular else None,
+        "sessions": sessions,
+        "transcripts": transcripts,
+        "result_files": result_files,
+        "result": result,
+        "run_dir": Path(run_dir),
+    }
+
+
+def _agent_matches_candidate(agent, candidate):
+    if not isinstance(agent, dict):
+        return False
+    call = agent.get("call") or agent.get("review_id") or agent.get("reviewer_id")
+    if call is not None and str(call) in candidate["ids"]:
+        return True
+    mission = agent.get("mission")
+    if mission and any(ident and len(ident) >= 4 and ident in str(mission)
+                       for ident in candidate["ids"]):
+        return True
+    if candidate["round"] is not None:
+        agent_round = agent.get("review_round")
+        if _round_count(agent_round) == candidate["round"]:
+            return True
+    session = agent.get("session")
+    if session is not None and str(session) in candidate["sessions"]:
+        return True
+    verification = agent.get("verification") if isinstance(agent.get("verification"), dict) else {}
+    transcript = agent.get("transcript") or verification.get("transcript")
+    if transcript is not None:
+        text = str(transcript)
+        if text in candidate["transcripts"]:
+            return True
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = candidate["run_dir"] / path
+        if str(path) in candidate["transcripts"]:
+            return True
+    result_file = agent.get("result_file")
+    if result_file is not None:
+        text = str(result_file)
+        if text in candidate["result_files"]:
+            return True
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = candidate["run_dir"] / path
+        if str(path) in candidate["result_files"]:
+            return True
+    return False
+
+
+def _overlap(a_start, a_end, c_start, c_end):
+    if None in (a_start, a_end, c_start, c_end):
+        return False
+    return a_start < c_end and c_start < a_end
+
+
 def derived_review_agents(state, item, run_dir):
-    """Revisores das rodadas concluídas quando `queue[i].agents` não registra o papel.
+    """Revisores das rodadas concluídas que faltam em `queue[i].agents`.
 
     Cobre rodadas regulares (`state.reviews`, chaves `<ID>`/`<ID>#etapa`) e revisões finais
-    (`delivery.reviews`) concluídas. Se a unidade já tem qualquer agente de revisor no estado,
-    nada é sintetizado para não duplicar consumo.
+    (`delivery.reviews`) concluídas. Revisores já registrados são reconhecidos por
+    `call`/`review_id`/`reviewer_id`, `review_round`, `mission`, `session`, `transcript` ou
+    `result_file` (e, por último, sobreposição de horário); só as rodadas sem entrada
+    registrada são sintetizadas, sem duplicar as já existentes.
     """
     if not isinstance(item, dict):
         return []
-    existing = item.get("agents") if isinstance(item.get("agents"), list) else []
-    if any(_is_reviewer_agent(agent) for agent in existing):
-        return []
-    agents = []
+    existing_agents = [a for a in (item.get("agents") or []) if _is_reviewer_agent(a)]
+    candidates = []
     unit_id = str(item.get("id") or "")
     reviews = state.get("reviews") if isinstance(state, dict) else None
     if isinstance(reviews, dict) and unit_id:
@@ -1654,13 +1787,50 @@ def derived_review_agents(state, item, run_dir):
                     continue
                 for record in cycle.get("rounds") or []:
                     if isinstance(record, dict) and record.get("status") == "completed":
-                        agents.append(_derived_review_agent(record, run_dir))
+                        candidates.append(_review_candidate(record, run_dir, regular=True))
     delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else None
     if isinstance(delivery, dict):
         for record in delivery.get("reviews") or []:
             if isinstance(record, dict) and record.get("status") == "completed":
-                agents.append(_derived_review_agent(record, run_dir))
-    return agents
+                candidates.append(_review_candidate(record, run_dir, regular=False))
+
+    matched = set()
+    for agent in existing_agents:
+        for index, candidate in enumerate(candidates):
+            if index in matched:
+                continue
+            if _agent_matches_candidate(agent, candidate):
+                matched.add(index)
+                break
+    # Fallback por horário: apenas para revisores sem correspondência explícita.
+    for agent in existing_agents:
+        if any(_agent_matches_candidate(agent, candidates[i]) for i in matched):
+            continue
+        a_start = parse_ts(agent.get("started_at"))
+        a_end = parse_ts(agent.get("ended_at") or agent.get("finished_at"))
+        if a_start is None or a_end is None:
+            continue
+        options = []
+        for index, candidate in enumerate(candidates):
+            if index in matched:
+                continue
+            record = candidate["record"]
+            if candidate["regular"]:
+                c_start = parse_ts(record.get("reserved_at") or record.get("started_at"))
+                c_end = parse_ts(record.get("completed_at") or record.get("ended_at"))
+            else:
+                c_start = parse_ts(record.get("started_at"))
+                c_end = parse_ts(record.get("ended_at"))
+            if _overlap(a_start, a_end, c_start, c_end):
+                options.append(index)
+        if len(options) == 1:
+            matched.add(options[0])
+
+    derived = []
+    for index, candidate in enumerate(candidates):
+        if index not in matched:
+            derived.append(_derived_review_agent(candidate["record"], run_dir))
+    return derived
 
 
 def collect_unit(run_dir, unit, since=None, until=None, sources=None, transcript_override=None):

@@ -561,11 +561,11 @@ class F6MetricsTests(unittest.TestCase):
         state = {
             "reviews": {
                 "US-1": {"cycles": [{"legacy_rounds": 1, "rounds": [
-                    {"round": 2, "status": "completed"},
+                    {"round": 2, "status": "completed", "result": "changes"},
                     {"round": 3, "status": "cancelled"},
                 ]}]},
                 "US-1#etapa": {"cycles": [{"legacy_rounds": 0, "rounds": [
-                    {"round": 1, "status": "completed"},
+                    {"round": 1, "status": "completed", "result": "approved"},
                     {"round": 2, "status": "reserved"},
                 ]}]},
             }
@@ -574,7 +574,9 @@ class F6MetricsTests(unittest.TestCase):
             "id": "US-1",
             "rounds": {"review": 0, "fix": 0},
             "delivery": {"correction_round": 2, "reviews": [
-                {"status": "completed"}, {"status": "completed"}, {"status": "cancelled"},
+                {"id": "r1", "status": "completed", "verdict": "MUDANÇAS NECESSÁRIAS"},
+                {"id": "r2", "status": "completed", "verdict": "APROVAR", "correction_round": 2},
+                {"id": "r3", "status": "cancelled"},
             ]},
         }
         self.assertEqual(m.unit_rounds(state, item), {"review": 5, "fix": 2})
@@ -590,6 +592,38 @@ class F6MetricsTests(unittest.TestCase):
             ]},
         }
         self.assertEqual(m.unit_rounds({}, plan_item), {"review": 0, "fix": 1})
+
+    def test_android_approved_first_try_has_zero_corrections(self):
+        item = {
+            "id": "US-1",
+            "platform": "android",
+            "rounds": {"review": 0, "fix": 0},
+            "delivery": {"correction_round": 1, "reviews": [
+                {"id": "r1", "status": "completed", "verdict": "APROVAR"},
+            ]},
+        }
+        self.assertEqual(m.unit_rounds({}, item), {"review": 1, "fix": 0})
+
+    def test_unit_rounds_invalid_old_data_is_none_and_unapproved_needs_correction(self):
+        self.assertEqual(m.unit_rounds({}, {"id": "US-1"}), {"review": None, "fix": None})
+        self.assertEqual(
+            m.unit_rounds({}, {"id": "US-1", "rounds": {"review": "x", "fix": False}}),
+            {"review": None, "fix": None},
+        )
+        lone_final = {
+            "id": "US-1",
+            "delivery": {"correction_round": 3, "reviews": [
+                {"id": "r1", "status": "completed", "verdict": "MUDANÇAS NECESSÁRIAS",
+                 "correction_round": 3},
+            ]},
+        }
+        self.assertEqual(m.unit_rounds({}, lone_final), {"review": 1, "fix": 0})
+        lone_regular = {
+            "reviews": {"US-1": {"cycles": [{"rounds": [
+                {"round": 1, "status": "completed", "result": "changes"},
+            ]}]}}
+        }
+        self.assertEqual(m.unit_rounds(lone_regular, {"id": "US-1"}), {"review": 1, "fix": 0})
 
     def test_dsh_events_parse_step_end_and_dedupe(self):
         usage = {"inputTokens": 100, "outputTokens": 20, "cacheReadTokens": 300,
@@ -694,6 +728,84 @@ class F6MetricsTests(unittest.TestCase):
         self.assertIsNone(second["tokens"])
         self.assertTrue(any("sessão compartilhada" in w for w in data["warnings"]))
         self.assertEqual(data["by_role"]["implementador"]["tokens"]["input"], 10)
+
+    def test_dsh_evidence_counts_restarted_turns_across_files_and_dedupes_within_file(self):
+        usage = {"inputTokens": 10, "outputTokens": 2, "cacheReadTokens": 30}
+        run = self.make_run(self._state_with_coder(self.DSH_SID), evidence={
+            "dsh-impl.jsonl": "\n".join(jl(
+                {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+            )),
+            "dsh-fix-1.jsonl": "\n".join(jl(
+                {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+            )),
+        })
+        data = m.collect_unit(run, "US-1", sources=self.sources(run))
+        coder = data["agents"][1]
+        self.assertEqual((coder["tokens"]["input"], coder["tokens"]["output"],
+                          coder["tokens"]["cache_read"], coder["turns"]),
+                         (20, 4, 60, 2))
+
+    def test_find_dsh_evidence_files_accepts_id_and_late_session_event(self):
+        run = self.root / "late-run"
+        evidence = run / "evidence"
+        evidence.mkdir(parents=True)
+        late = evidence / "late.jsonl"
+        padding = [{"type": "status", "phase": "step_start", "turn": 1, "step": i}
+                   for i in range(12)]
+        late.write_text("\n".join(jl(
+            *padding,
+            {"type": "session", "id": self.DSH_SID, "cwd": "/demo"},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 1,
+             "usage": {"inputTokens": 1, "outputTokens": 1}},
+        )), encoding="utf-8")
+        early = evidence / "early.jsonl"
+        early.write_text("\n".join(jl(
+            {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 1,
+             "usage": {"inputTokens": 1, "outputTokens": 1}},
+        )), encoding="utf-8")
+        other = evidence / "other.jsonl"
+        other.write_text(json.dumps({"type": "session", "sessionId": "session-00000000-0000-0000-0000-000000000000"}) + "\n",
+                         encoding="utf-8")
+        self.assertEqual(m.find_dsh_evidence_files(self.DSH_SID, run), [early, late])
+        self.assertEqual(m.origin_kind(late), "dsh")
+
+    def test_derived_review_agents_synthesizes_only_missing_rounds(self):
+        state = {
+            "reviews": {"US-1": {"cycles": [{"rounds": [
+                {"round": 1, "status": "completed", "reviewer_id": "rev-r1", "result": "changes"},
+                {"round": 2, "status": "completed", "reviewer_id": "rev-r2", "result": "approved"},
+            ]}]}},
+            "queue": [{
+                "id": "US-1",
+                "agents": [
+                    {"role": "coder", "runner": "codex"},
+                    {"role": "reviewer", "call": "rev-r1"},
+                    {"role": "reviewer", "call": "final-2"},
+                ],
+                "delivery": {"reviews": [
+                    {"id": "final-1", "status": "completed", "verdict": "APROVAR"},
+                    {"id": "final-2", "status": "completed", "verdict": "APROVAR"},
+                ]},
+            }],
+        }
+        item = state["queue"][0]
+        derived = m.derived_review_agents(state, item, self.root)
+        self.assertEqual([agent["call"] for agent in derived], ["rev-r2", "final-1"])
+        self.assertEqual(len(item["agents"]), 3)
+        # correspondência por review_round também evita duplicar a rodada registrada
+        item2 = {
+            "id": "US-1",
+            "agents": [{"role": "reviewer", "review_round": 1}],
+            "delivery": {"reviews": [
+                {"id": "final-1", "status": "completed", "verdict": "APROVAR"},
+            ]},
+        }
+        derived2 = m.derived_review_agents(state, item2, self.root)
+        self.assertEqual([agent["call"] for agent in derived2], ["rev-r2", "final-1"])
 
     def test_fixture_android_run_counts_rounds_dsh_and_native_reviewer(self):
         run = self.copy_fixture()
