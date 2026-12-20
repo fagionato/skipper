@@ -345,9 +345,9 @@ implementador da unidade.
 | | Árbitro | Sonnet 5.5 `high` (runner Claude) | Opus 5.5 `high` (runner Claude) |
 | | Fallback do implementador | GLM-5.3 Flash `max` (provider `opencode`) | — (`waiting_user`) |
 | **DSH** | Orquestrador (recomendado) | DeepSeek V4.1 Flash `max` | DeepSeek V4.1 Flash `max` |
-| | Implementador | Muse Ember 1.1 `max` | GPT-6.2 Sol `medium` (Codex) |
-| | Revisor | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
-| | Árbitro | GPT-6.2 Sol `high` (Codex) | GLM-5.3 `high` |
+| | Implementador | DeepSeek V4.1 Flash `max` (DSH) | Gemini Helium `xhigh` (Antigravity) |
+| | Revisor | Gemini Helium `high` (Antigravity) | DeepSeek V4.1 Flash `max` (DSH) |
+| | Árbitro | Opus 5.5 `medium` (Antigravity) | Opus 5.5 `medium` (Antigravity) |
 | **Muse** (novo) | Orquestrador (recomendado) | Muse Ember 1.1 `high` | Muse Ember 1.1 `max` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
 | | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |

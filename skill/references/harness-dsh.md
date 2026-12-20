@@ -13,9 +13,9 @@ O perfil resolved com `sk_profiles.py resolve --harness dsh` vem da tabela globa
 | Papel | Normal | Complexo |
 |---|---|---|
 | Orquestrador recomendado | `opencode-go/deepseek-v4.1-flash` `max` | `opencode-go/deepseek-v4.1-flash` `max` |
-| Implementador/corretor | `muse-ember-1.1` `max` (harness Muse headless) | `gpt-6.2-sol` `medium` (`runner: codex`) |
-| Revisor | `opencode-go/deepseek-v4.1-flash` `max` (DSH/Paseo) | `opencode-go/glm-5.3` `high` (DSH/Paseo) |
-| Árbitro | `gpt-6.2-sol` `high` (`runner: codex`) | `opencode-go/glm-5.3` `high` (DSH/Paseo) |
+| Implementador/corretor | `opencode-go/deepseek-v4.1-flash` `max` (`runner: dsh`) | `gemini-helium` `xhigh` (`runner: antigravity`) |
+| Revisor | `gemini-helium` `high` (`runner: antigravity`) | `opencode-go/deepseek-v4.1-flash` `max` (`runner: dsh`) |
+| Árbitro | `claude-opus-5-5` `medium` (`runner: antigravity`) | `claude-opus-5-5` `medium` (`runner: antigravity`) |
 | Fallback do implementador | — (não há fallback no DSH) | — |
 
 Regras:
@@ -37,153 +37,138 @@ Regras:
 - **Seleção por unidade (D1):** use `sk_codex_profile.py roles --run "$RUN_DIR" --unit <ID>`; o
   helper aceita perfil DSH e devolve `implementation_role`, `review_role`, `arbiter_role` e as
   specs selecionadas. Unidade complexa (`risco alto`, `[Opus]` ou fundação Android) usa
-  `implementer_risk` (Sol `medium` pelo runner Codex), `reviewer_risk` (GLM `high`) e
-  `arbiter_risk` (GLM `high`); normal usa `implementer` (Muse `max`), `reviewer` (DeepSeek `max`) e
-  `arbiter` (Sol `high` pelo runner Codex). A tabela **não** tem fallback no DSH: falha de capacidade,
-  modelo/esforço divergente ou ferramenta indisponível → `waiting_user` (`other`) com o
-  diagnóstico e a evidência, sem troca silenciosa. Fila mista que peça orquestradores diferentes:
-  ver `harness-e-modelos.md` § Orquestrador único do run.
+  `implementer_risk` (`gemini-helium` `xhigh` pelo runner Antigravity), `reviewer_risk`
+  (`opencode-go/deepseek-v4.1-flash` `max` pelo runner DSH) e `arbiter_risk`
+  (`claude-opus-5-5` `medium` pelo runner Antigravity); normal usa `implementer` (DeepSeek
+  V4.1 Flash `max` pelo runner DSH), `reviewer` (`gemini-helium` `high` pelo runner
+  Antigravity) e `arbiter` (`claude-opus-5-5` `medium` pelo runner Antigravity). A tabela
+  **não** tem fallback no DSH: falha de capacidade, modelo/esforço divergente ou ferramenta
+  indisponível → `waiting_user` (`other`) com o diagnóstico e a evidência, sem troca silenciosa.
+  Fila mista que peça orquestradores diferentes: ver `harness-e-modelos.md` § Orquestrador único
+  do run.
 - Overrides `[agents.dsh.<normal|complexo>.<papel>]` valem como nos demais harnesses (ver
-  `harness-e-modelos.md`); o validador aceita `runner: codex`, `runner: opencode` e `runner: dsh`
-  (este último com modelo `provider/model` do DSH e esforço válido; ver
-  [`runner-dsh.md`](runner-dsh.md)) em papéis que não sejam orquestrador, mas **não** aceita
-  `runner: muse` no DSH (o runner Muse é só dos harnesses Codex e Claude Code). O implementador
-  Muse normal é lançado direto no harness headless, não pelo
-  `sk_muse_runner.py` (que exige `runner: muse` no Codex ou no Claude Code e esforço `high`/`max`).
+  `harness-e-modelos.md`); o validador aceita os runners externos (`dsh`, `antigravity`, `codex`,
+  `opencode` e os demais permitidos por [`runner-*.md`](harness-e-modelos.md)) em papéis que não
+  sejam orquestrador. O runner `muse` continua restrito aos harnesses Codex e Claude Code.
 
 ### Probes antes do `init`
 
 Rode um probe por combinação externa realmente usada pela fila, sem criar run:
 
 ```bash
-# Codex implementador de risco: Sol medium (probe do runner codex, com contexto de escrita)
-python3 "$S/sk_codex_runner.py" probe --worktree "$CANONICAL" \
-  --role implementer_risk --model gpt-6.2-sol --effort medium
-# Codex árbitro: Sol high (somente leitura)
-python3 "$S/sk_codex_runner.py" probe --worktree "$CANONICAL" \
-  --role arbiter --model gpt-6.2-sol --effort high
-# Muse implementador normal: Ember max em execução headless mínima no workspace
-muse exec --model muse-ember-1.1 --reasoning-effort max --approval-mode never \
-  --workspace "$CANONICAL" --prompt-file <probe.md> --json \
-  --session-id "$(uuidgen | tr '[:upper:]' '[:lower:]')" --max-model-steps 8 \
-  > /tmp/skipper-muse-probe.jsonl
+# Antigravity: Helium/Opus (somente leitura no probe)
+python3 "$S/sk_antigravity_runner.py" probe --model gemini-helium --effort high
+python3 "$S/sk_antigravity_runner.py" probe --model gemini-helium --effort xhigh
+python3 "$S/sk_antigravity_runner.py" probe --model claude-opus-5-5 --effort medium
+
+# DSH headless: DeepSeek V4.1 Flash max (requer overlay --patch do modelo/provider)
+python3 "$S/sk_dsh_runner.py" probe --model opencode-go/deepseek-v4.1-flash --effort max \
+  --patch "$PATCH"
 ```
 
-Para os papéis nativos DSH/Paseo (revisor, revisor de risco, árbitro de risco), crie um agente
-Paseo de contexto frio no workspace da worktree com o modelo/esforço do papel em modo plano e
-acesso somente leitura e peça uma resposta curta de probe; guarde o `agentId` e confira
-`paseo inspect <agent-id> --json` (modelo, esforço/thinking, modo e diretório). `ok: false`,
-modelo/esforço indisponível ou perfil divergente → pergunte ao autor antes do `init`; nunca
-substitua em silêncio.
+O `PATCH` é um YAML de overlay do `dsh` com `provider/model/reasoningEffort` e a rota do provider.
+Exemplo para o default DSH (`opencode-go/deepseek-v4.1-flash` `max`; guarde o arquivo no run, nunca
+como caminho fixo no repositório do Skipper):
+
+```yaml
+# patches/dsh-deepseek-max.patch.yml
+- id: credentials
+  disabled: false
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      opencode-go:
+        apiKeyEnv: OPENCODE_GO_API_KEY
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: opencode-go
+    model: deepseek-v4.1-flash
+    reasoningEffort: max
+```
+
+O overlay reabilita o store de credenciais do DSH no headless; onde a credencial não estiver no
+store, exporte `OPENCODE_GO_API_KEY`. `ok: false`, modelo/esforço indisponível ou perfil divergente
+→ pergunte ao autor antes do `init`; nunca substitua em silêncio.
 
 ## Lançamento dos agentes
 
-### Implementador normal: Muse headless (escrita)
+Com o perfil default DSH, todos os papéis de unidade usam runner externo — não há papéis nativos
+Paseo nem Muse/Codex como default. Os runners não injetam preâmbulo: monte o prompt do template do
+papel (`handoff-templates.md` §1/§2/§4) e prependa o preâmbulo indicado por
+`sk_preamble.py show --config "$CANONICAL/.skipper.toml" --role <papel> --harness dsh --model
+"<modelo>"`, além do caminho absoluto da worktree, do briefing (campos 1–8), das restrições do run
+e do trecho pertinente do `CONTEXTO.md`. Em Android, cole o brief da unidade (§0.3/§2.1).
 
-O Muse é executado pelo harness headless, fora do plugin Paseo de chat (o plugin cancela turnos que
-usam ferramentas). Monte o prompt do template Coder/Fixer (com o preâmbulo de
-`sk_preamble.py show --config "$CANONICAL/.skipper.toml" --role implementer --harness dsh --model
-"$modelo"` já que o harness não tem definição própria de agente) num arquivo fora do repositório:
-
-```bash
-WT="<worktree da unidade>"
-UNIT="<ID>"
-SESSION="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-muse exec --model muse-ember-1.1 --reasoning-effort max --approval-mode never \
-  --workspace "$WT" --prompt-file "$RUN_DIR/prompts/$UNIT-coder.md" --json \
-  --session-id "$SESSION" --max-model-steps 100 \
-  > "$RUN_DIR/evidence/muse-$UNIT-events.jsonl" \
-  2> "$RUN_DIR/evidence/muse-$UNIT-stderr.log"
-```
-
-- Rode em primeiro plano (ou em segundo plano supervisionado) e aguarde o processo terminar por
-  evento (`sk_wait.py --run "$RUN_DIR" --pid <PID>` — primeiro plano no DSH; ver abaixo); não
-  inicie outro implementador na mesma worktree.
-- **Sandbox:** o default do Muse é o sandbox interno ativo com `--approval-mode never`; não passe
-  `--yolo`, `--trust-workspace` nem `--disable-sandbox` por conta própria. Desligar o sandbox só
-  com autorização explícita do autor registrada no `RUN_LOG.md` (por exemplo quando o toolchain
-  Android negar loopback/socket com `approval-mode never`); mesmo autorizado, o prompt proíbe
-  tocar no checkout principal, em outras worktrees e branches alheias, e o orquestrador confere
-  branch/`git status`/commits/diff antes de publicar. Nunca aponte o Muse para a `main` ou para
-  worktree de outro escopo.
-- Capture o texto final do evento de conclusão (`run.terminal.completed`), confira árvore limpa,
-  commits e o cabeçalho `## Relatório final` com corpo; caso contrário trate como entrega
-  incompleta e abra sessão nova do mesmo papel com o estado real da worktree (o Muse headless não
-  retoma por `--session`). Correções usam nova execução do mesmo papel com o template Fixer e os
-  achados aceitos.
-- Verifique a sessão com `muse export --session "$SESSION" --out <arquivo>`: modelo observado
-  `muse-ember-1.1`, sessão esperada e todos os workspaces iguais à worktree; o esforço principal é
-  provado pelo argv validado (`--reasoning-effort max`) — o `high` de campos de goal-reminder não
-  é prova do implementador. Registre `queue[i].agents` com `role: coder`, `runner: muse`,
-  `session: "$SESSION"`, `model`, `effort`, `started_at`, `ended_at`, `result_file`; com o UUID
-  gravado as métricas resolvem direto o `session.jsonl` do Muse; sem UUID elas usam o fim do agente
-  para atribuir a sessão.
-- O Muse não faz push: o orquestrador publica a branch com `sk_unit.py publish`.
-
-### Implementador de risco (complexo): runner Codex (escrita)
-
-Use o runner oficial, que impõe o `sandbox-exec` da skill e confere a transcrição:
+### Runner DSH (implementador normal e revisor complexo)
 
 ```bash
-python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
-  --role implementer_risk --prompt-file "$RUN_DIR/prompts/$UNIT-coder.md"
-# correção: mesma sessão UUID devolvida pelo runner
-python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
-  --role implementer_risk --session <UUID> --prompt-file "$RUN_DIR/prompts/$UNIT-fixer.md"
+# implementador (escrita); correção continua a mesma sessão
+python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role implementer --unit <ID> \
+  --worktree "$WT" --prompt-file "$RUN_DIR/prompts/<ID>-coder.md" \
+  --patch "$PATCH" --out-dir "$RUN_DIR/evidence"
+python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role implementer --unit <ID> \
+  --worktree "$WT" --session-id <sessionId> \
+  --prompt-file "$RUN_DIR/prompts/<ID>-fixer.md" --patch "$PATCH" \
+  --out-dir "$RUN_DIR/evidence"
+
+# revisor complexo (somente leitura, sessão nova)
+python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role reviewer_risk --unit <ID> \
+  --worktree "$WT" --prompt-file "$RUN_DIR/prompts/<ID>-review-r1.md" \
+  --patch "$PATCH" --out-dir "$RUN_DIR/evidence"
 ```
 
-O runner injeta o preâmbulo comum automaticamente. Em `android`, acrescente ao `run` do
-implementador o bloco de toolchain de `handoff-templates.md` §0.2 /
-`runbook-execucao.md` §3; sem toolchain, pare e reporte.
-Detalhes de sandbox, flags e entrega em [`runner-codex.md`](runner-codex.md).
+- `--role` deve bater com o papel selecionado no perfil do run (`implementer` normal,
+  `reviewer_risk` complexo etc.); o runner recusa sessão em papel somente leitura.
+- O `--patch` é obrigatório em todas as chamadas e deve corresponder ao modelo/esforço do
+  papel (o runner valida o pedido contra o perfil; o stream não informa o modelo efetivo).
+- Em papel de escrita, o runner adiciona o `git-common-dir` automaticamente; em Android,
+  acrescente `--add-dir`/`--env` do toolchain conforme `runner-dsh.md` e o bloco §0.2.
 
-### Revisores e árbitros
+### Runner Antigravity (implementador complexo, revisor normal e árbitros)
 
-- **Papel com `runner: codex` (default: `arbiter` normal) ou `runner: opencode` por override:**
-  lance pelo runner do papel conforme [`runner-codex.md`](runner-codex.md)/[`runner-opencode.md`](runner-opencode.md).
-  O árbitro Sol normal usa:
+```bash
+# implementador complexo (escrita); correção continua com --conversation
+python3 "$S/sk_antigravity_runner.py" run --run "$RUN_DIR" --role implementer_risk --unit <ID> \
+  --worktree "$WT" --prompt-file "$RUN_DIR/prompts/<ID>-coder.md" \
+  --out-dir "$RUN_DIR/evidence"
+python3 "$S/sk_antigravity_runner.py" run --run "$RUN_DIR" --role implementer_risk --unit <ID> \
+  --worktree "$WT" --conversation <conversation_id> \
+  --prompt-file "$RUN_DIR/prompts/<ID>-fixer.md" --out-dir "$RUN_DIR/evidence"
 
-  ```bash
-  python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
-    --role arbiter --call criterios --prompt-file "$RUN_DIR/prompts/$UNIT-arbiter.md"
-  ```
+# revisor normal e árbitro (somente leitura, --mode plan, sessão nova)
+python3 "$S/sk_antigravity_runner.py" run --run "$RUN_DIR" --role reviewer --unit <ID> \
+  --worktree "$WT" --prompt-file "$RUN_DIR/prompts/<ID>-review-r1.md" \
+  --out-dir "$RUN_DIR/evidence"
+python3 "$S/sk_antigravity_runner.py" run --run "$RUN_DIR" --role arbiter --unit <ID> \
+  --worktree "$WT" --prompt-file "$RUN_DIR/prompts/<ID>-arbiter.md" \
+  --out-dir "$RUN_DIR/evidence"
+```
 
-  Use rótulo novo por consulta (`triagem-r1`, `criterios`, `criterios-2`, `prevoo`), nova sessão a
-  cada chamada; rótulo já concluído não relança. O revisor externo tem rodada reservada
-  (`sk_state.py review-begin`) e `--review-round`; a 3ª/extra exige pergunta dedicada
-  `review_extra` respondida via `resume` e `--author-approved` igual à resposta gravada (D7).
-- **Papéis DSH/Paseo sem runner (default: `reviewer`, `reviewer_risk`, `arbiter_risk`):** crie um
-  workspace Paseo local apontando para a worktree e um agente novo por rodada/chamada via Paseo
-  (`create_workspace`/`create_agent` no MCP ou equivalente), sem herdar sessão de outro papel:
-  provider `deepseek-harness-native`, `model` do perfil, `thinkingOptionId` igual ao esforço do
-  perfil, `mode: "plan"` e `features: {permission: "read-only", preset: "minimal"}`. O prompt é o
-  template do papel (`handoff-templates.md` §2/§4) com o caminho absoluto da worktree e o preâmbulo
-  de `sk_preamble.py show --config "$CANONICAL/.skipper.toml" --role "<reviewer|arbiter>" --harness
-  dsh --model "<modelo>"`. Grave a última resposta e audite com:
+- Para o árbitro, use `--role arbiter` (normal) ou `arbiter_risk` (complexo), `--mode plan`
+  automático e worktree inalterada como prova de leitura.
+- Revisão final Android: `--delivery-file` com `{review_id, candidate}` da tentativa aberta.
+- `agy` não informa o modelo efetivo; a evidência registra o modelo/esforço pedidos e o
+  `status: SUCCESS`. O árbitro Opus do DSH é este caminho (`claude-opus-5-5` `medium` pelo
+  `agy`), não o runner `claude` do OpenCode.
 
-  ```bash
-  paseo logs "$AGENT_ID" --json --filter text --tail 1 | jq -r '.items[-1].text' \
-    > "$RUN_DIR/evidence/$UNIT-$ROLE-r$ROUND.md"
-  paseo inspect "$AGENT_ID" --json
-  ```
+### Espera, registro e papéis nativos de override
 
-  Confira `Model`, `Thinking`, `Mode` e `Cwd` iguais ao papel/worktree; confira que a worktree
-  ficou inalterada (`git -C "$WT" status --short` e `HEAD` iguais antes/depois). Qualquer alteração
-  na worktree ou perfil divergente invalida o resultado: pare por § Falha de
-  `harness-e-modelos.md` (`waiting_user`), nunca aceite o parecer. O revisor GLM de risco também é
-  o árbitro de risco nas unidades implementadas pelo Sol; a separação de família é intencional e
-  vale mesmo com sessões independentes. Correções voltam ao implementador, nunca ao revisor.
-- **Espera por evento:** agente Paseo termina via notificação (`notifyOnFinish`) ou é aguardado em
-  primeiro plano por `sk_wait.py`; processos locais usam `--pid`:
-
-  ```bash
-  python3 "$S/sk_wait.py" --run "$RUN_DIR" --paseo-agent <agent-id> [--timeout 540] [--interval 5]
-  python3 "$S/sk_wait.py" --run "$RUN_DIR" --pid <PID> [--timeout 540] [--interval 5]
-  ```
-
-  Saída `0` = algum alvo terminou (veja `finished`/`running`); `3` = teto da chamada, chame de
-  novo; `20` = run deixou de estar `running`; `2` = uso/ambiente (inclui `paseo` indisponível após
-  tolerância). O heartbeat de 30 min abaixo é só rede de segurança contra queda da conversa.
+- Todo processo local pode rodar em segundo plano supervisionado e ser aguardado por
+  `python3 "$S/sk_wait.py" --run "$RUN_DIR" --pid <PID>"` (ou em primeiro plano no DSH); não
+  inicie dois implementadores na mesma worktree. Saída `0` = terminou; `3` = teto, chame de
+  novo; `20` = run parou; `2` = uso/ambiente.
+- Registre cada agente em `queue[i].agents` com `role`, `runner` (`dsh` ou `antigravity`),
+  `model`, `effort`, `session`/`conversation_id`, `started_at`, `ended_at`, `result_file` e
+  `call` quando houver; métricas leem a evidência do runner.
+- Overrides que escolham `runner: codex`, `runner: opencode`, `runner: claude`, `runner: muse` ou
+  papel nativo Paseo seguem as referências próprias (`runner-codex.md`, `runner-opencode.md`,
+  `runner-claude.md`, `runner-muse.md`) e a regra de perfil de `harness-e-modelos.md`.
 
 ## Heartbeat Paseo, retomada e pausa
 

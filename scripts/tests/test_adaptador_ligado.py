@@ -20,8 +20,10 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import sk_antigravity_runner
 import sk_codex_runner
 import sk_done
+import sk_dsh_runner
 import sk_metrics
 import sk_opencode_runner
 import sk_profiles
@@ -393,9 +395,25 @@ class ProfileRunnerResolutionTests(unittest.TestCase):
                     )
                     self.assertEqual((model, variant), (spec["model"], spec["effort"]))
                     seen.append((harness, "opencode", role))
+                elif runner == "antigravity":
+                    model, effort = sk_antigravity_runner.resolve_profile(
+                        SimpleNamespace(run=str(run), model=None, role=role)
+                    )
+                    self.assertEqual((model, effort), (spec["model"], spec["effort"]))
+                    seen.append((harness, "antigravity", role))
+                elif runner == "dsh":
+                    model, effort = sk_dsh_runner.resolve_profile(
+                        SimpleNamespace(run=str(run), model=None, effort=None, role=role)
+                    )
+                    self.assertEqual((model, effort), (spec["model"], spec["effort"]))
+                    seen.append((harness, "dsh", role))
         for expected in (
-            ("dsh", "codex", "implementer_risk"),
-            ("dsh", "codex", "arbiter"),
+            ("dsh", "dsh", "implementer"),
+            ("dsh", "antigravity", "reviewer"),
+            ("dsh", "antigravity", "arbiter"),
+            ("dsh", "antigravity", "implementer_risk"),
+            ("dsh", "dsh", "reviewer_risk"),
+            ("dsh", "antigravity", "arbiter_risk"),
             ("muse", "codex", "implementer_risk"),
             ("muse", "codex", "arbiter"),
             ("muse", "opencode", "implementer"),
@@ -422,7 +440,11 @@ class ProfileRunnerResolutionTests(unittest.TestCase):
         for harness in ("dsh", "muse"):
             with self.subTest(harness=harness):
                 config = {"agents": {harness: {"normal": {
-                    "reviewer": {"runner": "opencode"},
+                    "reviewer": {
+                        "model": "opencode-go/glm-5.3-flash",
+                        "effort": "max",
+                        "runner": "opencode",
+                    },
                 }}}}
                 profile = sk_profiles.resolve(harness, config)
                 spec = profile["roles"]["reviewer"]
