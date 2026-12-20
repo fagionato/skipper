@@ -99,6 +99,11 @@ def arbiter_expected(run):
     return spec
 
 
+def check_model(model, effort):
+    if not MODEL_ID.fullmatch(str(model or "")) or effort not in EFFORTS:
+        raise Usage(f"modelo Codex sem provider (ex.: gpt-6.1-sol) e esforço em {', '.join(EFFORTS)}")
+
+
 def resolve_profile(args):
     role = getattr(args, "role", ROLE)
     if bool(args.run) == bool(args.model):
@@ -110,8 +115,7 @@ def resolve_profile(args):
         model, effort = expected.get("model") or "", expected.get("effort") or ""
     else:
         model, effort = args.model, args.effort or ""
-    if not MODEL_ID.fullmatch(model) or effort not in EFFORTS:
-        raise Usage(f"modelo Codex sem provider (ex.: gpt-6.1-sol) e esforço em {', '.join(EFFORTS)}")
+    check_model(model, effort)
     return model, effort
 
 

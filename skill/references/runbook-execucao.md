@@ -107,6 +107,25 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    python3 "$S/sk_profiles.py" show --harness "<harness>" --repo "$CANONICAL"
    ```
 
+   **Override por papel só neste run** (pedido do autor fora da tabela/adaptador, inclusive
+   modelo de família que o motor ainda não conhece): acrescente a `resolve` um ou mais
+   `--override "role=<papel>,model=<m>,effort=<e>[,runner=<r>]"` (repetível) e/ou
+   `--override-file <json>`, com `--override-reason "<pedido literal do autor>"` (motivo
+   explícito obrigatório; sem motivo o override falha fechado); use as mesmas opções em
+   `show` para montar a tabela da confirmação. `orchestrator`/`orchestrator_risk` não
+   aceitam override (D2/D6: orquestrador é a sessão que invocou a skill). O override vale só
+   para este run, nunca altera `profiles/agents.toml` nem `.skipper.toml`, é revalidado por
+   a validação de perfil (`validate_profile`) e pela validação de modelo/esforço do
+   runner declarado (`check_model`; no OpenCode o esforço é `low|medium|high|xhigh|max`), e
+   grava no papel `override: true`, `override_reason` e (quando o modelo é de família
+   desconhecida e o runner validou) `family: "unknown:<prefixo>"`. No harness `opencode`,
+   o override nativo (sem `runner`) de família desconhecida é validado pelo `check_model`
+   do OpenCode; `runner: opencode` continua recusado nesse harness. Fora desse caso,
+   família desconhecida sem runner declarado é recusada; `unknown:<prefixo>` nunca é igual
+   a família conhecida, mas dois papéis com o mesmo `unknown:<prefixo>` são iguais (a regra
+   revisor/árbitro ≠ implementador continua). Detalhes e formato do JSON em
+   `harness-e-modelos.md` § Override por papel só no run.
+
    A tabela (`sk_profiles.py show`/`check-orchestrator`) traz o orquestrador
    **recomendado**; o efetivo é sempre a sessão que invocou a skill, detectado pela
    referência do harness (S6d) em toda invocação manual (run novo e `continuar`). Confira
@@ -138,13 +157,16 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 5. **Confirmação única com o autor** (uma mensagem, sem criar run): fila resolvida em
    ordem (fase/título, dependências, estado, risco, QA necessária), tabela de modelo/
    esforço por papel normal e complexo, fallback (se houver), decisões do pré-voo e
-   restrições do run; **faça uma pergunta e encerre o turno**. As restrições do run nunca
+   restrições do run; **faça uma pergunta e encerre o turno**. Cada papel com
+   `override: true` no perfil resolvido aparece marcado `(só neste run)` com o
+   `override_reason` (o `overrides` de `sk_profiles.py show` já traz marcador e motivo);
+   não omita o motivo. As restrições do run nunca
    citam o orquestrador (o orquestrador efetivo é a sessão detectada e fica em
    `state.orchestrator`, não em `constraints`). Decisão que só surgir na
    implementação vai ao `waiting_user` normal. Na resposta, valide as escolhas, faça
    `fetch` de novo; se `origin/<main_branch>` avançou, re-resolva a fila e reapresente se mudou.
-   Grave o perfil aceito em `$TMPD/profile.json` (formato `resolve`) e as decisões/
-   restrições literais para gravar logo após o `init`.
+   Grave o perfil aceito em `$TMPD/profile.json` (formato `resolve`, já com os overrides
+   pontuais) e as decisões/restrições literais para gravar logo após o `init`.
 
 6. **Crie o run:**
 
@@ -178,8 +200,14 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      `--orchestrator-session`) e grava o orquestrador efetivo da sessão em
      `state.orchestrator`; a tabela só recomenda. Se `--harness codex`, exige
      `--profile-file` (perfil confirmado), e `--model`/`--effort` gravados são os efetivos
-     da sessão (divergência do recomendado vira aviso no `check-orchestrator`). `--harness
-     dsh` grava `dsh` real (não é mais shim do Codex).
+     da sessão (divergência do recomendado vira aviso no `check-orchestrator`). **Override
+     nunca deixa o run sem perfil:** com `--profile-file` (já resolvido com override) ou
+     com `--override`/`--override-file`/`--override-reason` (e também quando o adaptador
+     tem override do harness), o `init` grava sempre o perfil efetivo em `state.profile`
+     (`override: true`/`override_reason` incluídos; `codex` exige perfil confirmado). Run
+     legado sem perfil continua legível, inclusive no `confirm-resume`; override inválido
+     falha antes de criar o run. `--harness dsh` grava `dsh` real (não é mais shim do
+     Codex).
    - `constraints` e `decisions` são listas JSON; use os valores literais do autor.
 
 7. **Registre no log** com `sk_state.py log --run "$RUN_DIR" --tag init "<texto>"` (ou

@@ -10,7 +10,8 @@ Uso principal:
   sk_state.py init --root R --scope "fase 12" --kind phase --queue-file q.json \
       --canonical <dir> [--worktrees-base <dir>] --orchestrator-session ses_... \
       [--harness opencode|claude|codex|dsh|muse] [--model M] --effort E \
-      [--profile-file perfil.json]
+      [--profile-file perfil.json] [--override role=...,model=...,effort=...[,runner=...]]... \
+      [--override-file JSON] [--override-reason TEXTO]
   sk_state.py orchestrator --run D --harness H --session S --model M --effort E
   sk_state.py confirm-resume --run D
   sk_state.py ask-extra-round --run D --unit ID --round N [--step ETAPA] [--question TEXTO]
@@ -931,6 +932,22 @@ def validate_profile(
                 isinstance(spec.get(k), str) and spec[k].strip() for k in ("model", "effort")
             ):
                 raise ValueError(f"perfil Codex sem modelo/esforço em {role}")
+    for role, spec in roles.items():
+        if not isinstance(spec, dict):
+            continue
+        if "override" in spec:
+            if role in ("orchestrator", "orchestrator_risk"):
+                raise ValueError(
+                    f"{role}: override recusado (D2/D6): o orquestrador é sempre a sessão "
+                    "que invocou a skill, detectado em state.orchestrator; a tabela só recomenda"
+                )
+            if spec.get("override") is not True:
+                raise ValueError(f"{role}: override deve ser true")
+            reason = spec.get("override_reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"{role}: override exige override_reason não vazio")
+        elif "override_reason" in spec:
+            raise ValueError(f"{role}: override_reason exige override: true")
     # Orquestrador único do run (harness-e-modelos.md § Orquestrador único do run): a fila pedia mais
     # de um orquestrador e o autor confirmou o mais forte para o run inteiro, sem troca por unidade.
     if "orchestrator_scope" in profile:
@@ -960,8 +977,13 @@ def validate_profile(
         isinstance(spec, dict) and spec.get("runner") == "muse"
         for spec in roles.values()
     )
+    has_override = any(
+        isinstance(spec, dict) and spec.get("override") is True
+        for spec in roles.values()
+    )
     if strict_family is True or (
-        strict_family is None and ("table_version" in profile or has_muse_runner)
+        strict_family is None
+        and ("table_version" in profile or has_muse_runner or has_override)
     ):
         try:
             import sk_profiles
@@ -970,6 +992,17 @@ def validate_profile(
             raise ValueError(str(exc)) from exc
     for role, spec in roles.items():
         model = str((spec or {}).get("model"))
+        if (spec or {}).get("override") is True and (
+            (spec or {}).get("runner") or harness == "opencode"
+        ):
+            runner = (spec or {}).get("runner") or "opencode"
+            try:
+                import sk_profiles
+                sk_profiles.validate_runner_model(
+                    runner, model, spec.get("effort"), role=role
+                )
+            except sk_profiles.ProfileError as exc:
+                raise ValueError(str(exc)) from exc
         if (harness == "opencode" and "runner" not in (spec or {})
                 and OPENAI_MODEL.fullmatch(model)):
             raise ValueError(
@@ -1216,6 +1249,69 @@ def cmd_init(args) -> int:
     ) or normalize_project_name(canonical_name)
     if not project.get("id"):
         project["id"] = slugify(project["name"])
+
+    profile = None
+    override_specs = list(getattr(args, "override", None) or [])
+    override_file = getattr(args, "override_file", None)
+    override_reason = getattr(args, "override_reason", None)
+    has_overrides = bool(override_specs or override_file)
+    if override_reason is not None and not has_overrides:
+        die("--override-reason exige --override ou --override-file")
+    config_agents = (
+        loaded_config.get("agents") if isinstance(loaded_config, dict) else None
+    )
+    harness_config_overrides = (
+        config_agents.get(args.harness)
+        if isinstance(config_agents, dict) and isinstance(config_agents.get(args.harness), dict)
+        else None
+    )
+    import sk_profiles
+
+    if args.profile_file:
+        try:
+            profile = json.loads(Path(args.profile_file).read_text(encoding="utf-8"))
+        except OSError as exc:
+            die(f"perfil inválido: não foi possível ler {args.profile_file}: {exc}")
+        except (ValueError, UnicodeDecodeError) as exc:
+            die(f"perfil inválido: {exc}")
+        if not isinstance(profile, dict) or profile.get("harness") != args.harness or not isinstance(
+            profile.get("roles"), dict
+        ):
+            die("perfil inválido: harness diferente de --harness ou sem roles")
+        if has_overrides:
+            try:
+                profile = sk_profiles.apply_overrides_to_profile(
+                    profile,
+                    override_specs,
+                    override_file=override_file,
+                    reason=override_reason,
+                )
+            except sk_profiles.ProfileError as exc:
+                die(f"perfil inválido: {exc}")
+        try:
+            validate_profile(profile)
+        except ValueError as exc:
+            die(f"perfil inválido: {exc}")
+    elif has_overrides or harness_config_overrides:
+        # Override (pontual do run ou do adaptador) nunca deixa o run sem perfil: o perfil
+        # efetivo (com override: true e override_reason) é resolvido e gravado em state.profile.
+        try:
+            profile = sk_profiles.resolve(
+                args.harness,
+                loaded_config or {},
+                overrides=override_specs if has_overrides else None,
+                reason=override_reason,
+                override_file=override_file,
+            )
+        except sk_profiles.ProfileError as exc:
+            die(f"perfil inválido: {exc}")
+        try:
+            validate_profile(profile)
+        except ValueError as exc:
+            die(f"perfil inválido: {exc}")
+    if args.harness == "codex" and profile is None:
+        die("Codex exige perfil confirmado (--profile-file)")
+
     scope = args.scope.strip()
     base_id = args.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{slugify(scope)}"
     run_id = base_id
@@ -1231,20 +1327,6 @@ def cmd_init(args) -> int:
         else:
             die(f"não consegui um run-id livre a partir de {base_id}", 3)
     run_dir.mkdir(parents=True, exist_ok=True)
-
-    profile = None
-    if args.profile_file:
-        profile = json.loads(Path(args.profile_file).read_text(encoding="utf-8"))
-        if profile.get("harness") != args.harness or not isinstance(
-            profile.get("roles"), dict
-        ):
-            die("perfil inválido: harness diferente de --harness ou sem roles")
-        try:
-            validate_profile(profile)
-        except ValueError as exc:
-            die(f"perfil inválido: {exc}")
-    if args.harness == "codex" and profile is None:
-        die("Codex exige perfil confirmado (--profile-file)")
 
     queue = []
     queue_source = None
@@ -1757,7 +1839,9 @@ def resume_confirmation(state: dict) -> dict:
             if isinstance(spec, dict):
                 roles[role] = {
                     key: spec[key]
-                    for key in ("model", "effort", "runner")
+                    for key in (
+                        "model", "effort", "runner", "override", "override_reason", "family"
+                    )
                     if key in spec
                 }
     orchestrator = state.get("orchestrator")
@@ -1789,9 +1873,15 @@ def resume_confirmation(state: dict) -> dict:
             recommended = (
                 " (recomendado)" if role in ("orchestrator", "orchestrator_risk") else ""
             )
+            override = ""
+            if spec.get("override") is True:
+                override = " (só neste run)"
+                reason = str(spec.get("override_reason") or "").strip()
+                if reason:
+                    override += f" — motivo: {reason}"
             text_lines.append(
                 f"- {role}: {spec.get('model', '?')} ({spec.get('effort', '?')})"
-                f"{runner}{recommended}"
+                f"{runner}{recommended}{override}"
             )
     else:
         text_lines.append("- (run sem perfil confirmado)")
@@ -1817,6 +1907,18 @@ def resume_confirmation(state: dict) -> dict:
     else:
         text_lines.append("Restrições do run: nenhuma registrada")
     text_lines.append(f"Próximo passo (checkpoint): {checkpoint.get('summary')}")
+    overrides_payload = [
+        {
+            "role": role,
+            **{
+                key: roles[role][key]
+                for key in ("model", "effort", "runner", "override_reason", "family")
+                if key in roles[role]
+            },
+        }
+        for role in sorted(roles)
+        if roles[role].get("override") is True
+    ]
     payload = {
         "action": "confirm-resume",
         "run_id": state.get("run_id"),
@@ -1826,6 +1928,7 @@ def resume_confirmation(state: dict) -> dict:
         "queue": remaining,
         "profile": profile,
         "roles": roles,
+        "overrides": overrides_payload,
         "orchestrator": orchestrator,
         "decisions": decisions,
         "constraints": constraints,
@@ -2982,6 +3085,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_init.add_argument(
         "--profile-file", help="JSON do perfil por papel confirmado pelo autor"
+    )
+    p_init.add_argument(
+        "--override",
+        action="append",
+        metavar="role=...,model=...,effort=...[,runner=...]",
+        help="override pontual de papel só neste run (repetível)",
+    )
+    p_init.add_argument(
+        "--override-file",
+        help="JSON com overrides pontuais do run (lista ou {overrides, reason})",
+    )
+    p_init.add_argument(
+        "--override-reason",
+        help="motivo do autor para o override (só neste run)",
     )
     p_init.add_argument("--origin-main")
     p_init.set_defaults(func=cmd_init)
