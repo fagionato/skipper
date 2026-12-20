@@ -87,8 +87,8 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
     "harness": "...", "source": "...", "table_version": 1, "table_digest": "<sha256>",
     "roles": {
       "orchestrator": {"model": "...", "effort": "..."}, // recomendado da tabela (não o efetivo)
-      "implementer": {"model": "...", "effort": "...", "runner": "opencode|codex|claude|muse"?},
-      "reviewer": {...}, "arbiter": {...},
+      "implementer": {"model": "...", "effort": "...", "runner": "opencode|codex|claude|muse|antigravity|dsh"?},
+      "reviewer": {...}, "arbiter": {...}, // override pontual do run: override: true, override_reason, family?: "unknown:<prefixo>"
       "implementer_fallback": {...},   // só no nível normal, se o perfil tiver
       "orchestrator_risk": {...},      // papéis do nível complexo (sufixo _risk)
       "implementer_risk": {...}, "reviewer_risk": {...}, "arbiter_risk": {...}
@@ -575,7 +575,8 @@ Caso contrário:
    `sk_state.py orchestrator --run "$RUN_DIR" --harness H --session S --model M --effort E`
    (regrava `state.orchestrator` e loga de → para; a tabela só recomenda) e rode
    `sk_state.py confirm-resume --run "$RUN_DIR"`. O comando imprime em texto + JSON a fila
-   restante com status de cada unidade, o perfil por papel, o orquestrador gravado, as
+   restante com status de cada unidade, o perfil por papel (papel com override marcado
+   `(só neste run)` com o `override_reason`), o orquestrador gravado, as
    decisões e restrições e o próximo passo (checkpoint), grava `waiting`
    (`reason: resume_confirm`) + `status: waiting_user`, dispara `needs_user` e espera o OK
    do autor via `resume --answer-file` normal. Apresente a confirmação e **encerre o

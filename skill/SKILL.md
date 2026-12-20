@@ -150,7 +150,20 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    "$CANONICAL" > "$TMPD/profile.json"` (`--config <toml>` substitui `--repo`). A tabela
    normal + complexa pode ser mostrada com `sk_profiles.py show --harness "$HARNESS"
    --repo "$CANONICAL"`; nela (e em `check-orchestrator`) o orquestrador é o
-   **recomendado** — o efetivo é sempre a sessão que invocou a skill (D6). Em toda
+   **recomendado** — o efetivo é sempre a sessão que invocou a skill (D6). **Override por
+   papel só neste run:** se o autor pedir um modelo/esforço/runner diferente para um papel
+   sem mudar a tabela nem o adaptador, acrescente a `resolve` um ou mais
+   `--override "role=<papel>,model=<m>,effort=<e>[,runner=<r>]"` (repetível) e/ou
+   `--override-file <json>`, com `--override-reason "<pedido literal do autor>"` (o campo
+   `reason`/`override_reason` também pode ir no JSON). O papel fica com `override: true`,
+   `override_reason` e, se o modelo estiver fora das famílias conhecidas, `family:
+   "unknown:<prefixo>"`; o override só é aceito se o runner declarado validar
+   modelo/esforço (`check_model` do runner) e a validação de perfil (`validate_profile`)
+   aprovar as regras do runner e de família. Família desconhecida sem runner declarado é recusada;
+   `unknown:<prefixo>` nunca é igual a família conhecida, mas dois papéis com o mesmo
+   `unknown:<prefixo>` são iguais (revisor/árbitro continuam de família diferente do
+   implementador). Nunca edite `profiles/agents.toml` ou o `.skipper.toml` para um override
+   de run. Em toda
    invocação manual (run novo e `continuar`) detecte o modelo/esforço **efetivo** da
    sessão conforme o arquivo do harness (S6d) e rode:
    `python3 "$SKIPPER_DIR/scripts/sk_profiles.py" check-orchestrator --harness "$HARNESS"
@@ -168,9 +181,13 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    fase/título, estado de cada unidade, dependências e gates), a tabela de modelo/esforço
    por papel para o nível normal e o complexo (e o fallback do implementador, quando houver),
    a classificação de risco, as decisões do pré-voo, as restrições do run ("algo que não
-   pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. As restrições do
-   run **nunca citam o orquestrador**: o modelo/esforço efetivo é detectado e gravado em
-   `state.orchestrator`, e a tabela só recomenda. Faça **uma
+   pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. Cada papel com
+   `override: true` no perfil resolvido aparece na tabela marcado **`(só neste run)`** com o
+   `override_reason` (ex.: `- reviewer: gemini-4-hydrogen (xhigh) · runner antigravity (só
+   neste run) — motivo: <pedido do autor>`); `sk_profiles.py show` com as mesmas opções de
+   override devolve `overrides` com o marcador e o motivo para montar a tabela. As
+   restrições do run **nunca citam o orquestrador**: o modelo/esforço efetivo é detectado e
+   gravado em `state.orchestrator`, e a tabela só recomenda. Faça **uma
    pergunta** e **encerre o turno**, sem criar run ainda. Decisão que só aparecer durante a
    implementação segue o `waiting_user` normal. Na resposta, valide as alterações, faça
    `fetch` de novo e, se `origin/<main_branch>` avançou, resolva a fila outra vez; se a fila mudou,
@@ -178,7 +195,10 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    decisões literais e as restrições do run.
 6. **Crie o run:** siga `references/runbook-execucao.md` §0 (comandos reais de
    `sk_state.py init`, `set` de `constraints`/`decisions` e cópia dos artefatos do run;
-   registre a autorização no log).
+   registre a autorização no log). Passe `--profile-file "$TMPD/profile.json"`; com override
+   pontual, o `init` também aceita `--override`, `--override-file` e `--override-reason` e
+   grava **sempre** o perfil efetivo no estado (nunca crie run sem perfil quando há
+   override; runs antigos sem perfil continuam legíveis).
 7. **Arme a retomada e proteja a cota:** rode a guarda de cota e o `arm`/watchdog/
    sentinela conforme `references/cotas-e-pausa.md` e `references/runbook-execucao.md` §0
    (mecanismo por harness na S6d). Retomada não armada não é run protegido: registre e avise.
