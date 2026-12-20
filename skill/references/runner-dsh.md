@@ -152,8 +152,9 @@ diferente de `completed`, relatório vazio, código de saída diferente de zero,
 worktree alterada por papel somente leitura — inclusive conteúdo de arquivo já sujo); `2` em
 uso ou perfil inválido (inclusive `--run` sem `runner: dsh` no papel, `--session-id` ou
 `--add-dir` em revisor/árbitro, `--patch` ausente onde é obrigatório, modelo/esforço inválidos
-ou prompt/delivery inválidos). `--dry-run` imprime argv, cwd, modo e tag sem executar nem gravar
-evidência.
+ou prompt/delivery inválidos); `4` em limite/cota detectado no stream/stderr (`status: failed`,
+`limit` na evidência e no JSON de saída; o `probe` também devolve `limit` e sai `4`).
+`--dry-run` imprime argv, cwd, modo e tag sem executar nem gravar evidência.
 
 ## Limites conhecidos
 
@@ -164,8 +165,14 @@ evidência.
 - O `--patch` deve ser fornecido pelo run/adaptador (obrigatório no `run` e no `probe` com
   modelo/esforço); ele não é versionado no repositório do Skipper nem tem caminho privado
   embutido no código.
-- Sem guarda de cota nem pausa automática antes de estourar cota (mesmo limite do runner
-  Antigravity): erro de cota aparece como falha da execução e segue o runbook.
+- Sem guarda preventiva de cota nem pausa automática antes de estourar cota (mesmo limite do
+  runner Antigravity). Limite/cota que estoura no meio da execução é classificado pelo
+  `sk_quota.classify_limit` só a partir de eventos de erro do provedor, do `reason` de falha do
+  `final` (sem `text`/`content`) e do stderr (com `provider: dsh`); texto final/relatório do
+  agente, eventos sem tipo de erro e problemas locais não classificam. Grava `limit` na evidência
+  e sai `4`; o orquestrador registra a espera pelo reset com `wait-limit` e relança o mesmo
+  passo/papel/modelo/sessão (runbook §3 e [`cotas-e-pausa.md`](cotas-e-pausa.md)). Erros sem
+  assinatura de limite continuam falha genérica (`1`).
 - O stream `--json` do DSH é uma projeção com limites (o `final` é lossless; os demais eventos
   têm teto de bytes). O runner grava o stream bruto e não tenta reconstruir a sessão.
 - A adoção por `--session-id` exige a mesma worktree/cwd; a sessão não é retomada por outro

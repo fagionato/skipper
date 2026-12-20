@@ -57,8 +57,12 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
   "last_heartbeat": "<ISO-8601 local>",
   "last_heartbeat_epoch": 1790000000,
   "status": "running",                 // running|waiting_user|error|completed|aborted
-  "waiting": null,                     // quando waiting_user:
+  "waiting": null,                     // waiting_user:
                                        // {reason, questions:[...], checklist:[...], since}
+                                       // espera automática por limite (status running):
+                                       // {reason: quota_wait|rate_limit, kind, provider, unit, role,
+                                       //  reset_at, reset_at_epoch, session?, evidence?,
+                                       //  max_wait_hours, exceeded_cap, questions, checklist, since}
   "project": {"id": "...", "name": "...", "main_branch": "main"}, // main_branch do adaptador (default main): base de fetch/sync/PR/merge/pós-merge
   "scope": {
     "input": "<como o autor pediu>",
@@ -224,7 +228,7 @@ sessão/modelo e a primeira linha. Cada entrada é uma linha:
 
 Grave com `sk_state.py log --run "$RUN_DIR" --tag <tag> "<texto>"` (o `sk_state.py`, que
 usa `[HH:MM:SS]` e tags como `init`, `scope`, `us-nnn`, `coder`, `review`, `fix`, `verify`,
-`docs`, `pr`, `merge`, `qa`, `wait`, `resume`, `done`, `error`, `quota`, `watchdog`,
+`docs`, `pr`, `merge`, `qa`, `wait`, `resume`, `done`, `error`, `quota`, `limit`, `watchdog`,
 `sentinel`; `sk_unit.py` — grava com tag = ID da unidade e prefixo do subcomando). Cada
 entrada deve responder "em que ponto estamos e o que vem agora". Ao concluir o run, o
 log termina com a seção `## Relatório final` (template §6) e a mensagem explícita de que
@@ -287,8 +291,11 @@ Ao parar para falar com o autor:
    `preexisting_failure` (falha determinística na main fora do escopo), `resume_confirm`
    (confirmação da invocação manual de `continuar`, D5; gravada por `confirm-resume`),
    `review_extra` (pergunta dedicada para aprovar rodada extra/3ª/extensão, D7; gravada por
-   `ask-extra-round` com `question_id` em `waiting`), `other`. Limite de rodadas de
-   revisão **não** é `waiting_user`: é `error` com `step = review_limit`.
+   `ask-extra-round` com `question_id` em `waiting`), `quota_wait`/`rate_limit` (pergunta ao
+   autor quando o reset de um limite excede o teto automático; gravada por `wait-limit`),
+   `other`. Limite de rodadas de revisão **não** é `waiting_user`: é `error` com
+   `step = review_limit`. A espera automática por limite dentro do teto mantém
+   `status: running` e usa `waiting` com `reason: quota_wait`/`rate_limit` (abaixo).
 3. A transição `running → waiting_user` dispara a notificação `needs_user` automaticamente
    (ledger abaixo) com `reason`, perguntas e checklist. Responda ao autor com perguntas
    objetivas (com alternativas quando houver) e/ou checklist do que testar (item + como +
@@ -392,6 +399,49 @@ Se `error.step == "review_limit"`, exige **também** `--diagnosis-file <JSON>`:
   pergunta dedicada `review_extra` daquela rodada respondida via `resume` (D7) antes de
   `review-final --start --correction-round 4 --author-approved "<resposta>"`.
 
+## Espera por limite/cota (`wait-limit`)
+
+Limite/cota que estoura no meio de um passo não vira `error` nem `waiting_user` automático: o
+runner (ou o orquestrador, ao classificar a assinatura de um subagente nativo com
+`sk_quota.py classify`) chama:
+
+```bash
+python3 "$S/sk_state.py" wait-limit --run "$RUN_DIR" --unit <ID> --role <papel> \
+  --provider <provedor> --reset-at <ISO com timezone> [--kind quota|rate_limit] \
+  [--evidence <arquivo|texto>] [--session <sessão>] [--max-wait-hours 24]
+```
+
+O comando só aceita run `running`, valida `--unit`/`--role`/`--provider` não vazios e
+`--reset-at` ISO-8601 com offset/`Z` (entrada inválida sai `2` sem alterar o estado), lê
+`--evidence` como arquivo (JSON é parseado; texto fica como texto) ou texto/JSON inline e
+grava `state.waiting` com `reason: quota_wait` (kind `quota`) ou `rate_limit` (kind
+`rate_limit`), `kind`, `provider`, `unit`, `role`, `reset_at`, `reset_at_epoch`, `since`,
+`max_wait_hours`, `exceeded_cap`, `questions`, `checklist`, `session` (explícita em `--session`
+ou inferida dos campos `session`/`sessionId`/`session_id`/`conversation_id` da evidência) e
+`evidence`/`evidence_file`. Sem `--kind`, infere da evidência (`limit.kind` ou classificador) e
+cai em `quota` para `antigravity` e `rate_limit` nos demais. O log ganha a tag `limit`.
+
+- **Dentro do teto (`reset_at - agora <= --max-wait-hours`, padrão 24 h):** `status` continua
+  `running`, pode haver `waiting` preenchido mesmo fora de `waiting_user`, o perfil/modelo e os
+  demais campos confirmados não mudam, nenhuma pergunta é feita ao autor e a espera não consome
+  tentativa. `claim` antes do reset devolve `{"action":"skip","reason":"limit",...}` sem
+  consultar cota; no reset (ou depois), após o guard de cota liberar, limpa `waiting` e devolve
+  `{"action":"continue","attempt":n,"limit":{...},"quota":...}` para relançar o mesmo passo
+  (mesmo `unit`/`role`/modelo do perfil; `limit.session` indica a sessão do implementador a
+  retomar conforme o runner). `--quota-only` devolve `continue` com `limit` sem consumir a
+  espera. `waiting` com reset inválido em `claim` sai `stop`/`invalid_limit` (fail closed).
+- **Acima do teto:** vira pergunta ao autor: `status: waiting_user` (dispara `needs_user`),
+  `waiting.reason` `quota_wait`/`rate_limit` com `exceeded_cap: true` e uma pergunta objetiva em
+  `questions`. O autor responde por `resume --answer-file` normal; `resume` registra o
+  `waiting` no `resume_history`, limpa `waiting` e volta a `running`. D5 continua valendo para
+  invocação manual e D7 não é afetada (a resposta não vira aprovação de rodada extra).
+- O watchdog do OpenCode não injeta retomada enquanto `waiting.reset_at_epoch` está no futuro e,
+  ao retomar depois do reset, consome a espera expirada (`waiting` vira `null`); a sentinela
+  externa trata a espera como legítima e alerta `limit_wake_missed` se o reset vencer sem sinal
+  de vida. `sk_state.py status` exibe `Espera por limite (<reason>): <provider> (<kind>);
+  retomada prevista para <reset_at> — <unit>/<role>`; em `waiting_user`, mostra também a
+  pergunta.
+
 ## Plano de etapas de bug no estado
 
 `queue[i].execution_plan` só existe quando o autor opta por etapas
@@ -418,10 +468,13 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
   (`scripts/watchdog.sh`, S6d); Muse usa cron da sessão (`harness-muse.md`).
 - `sk_state.py claim --run "$RUN_DIR" (--cron-id <id> | --automation-id <id>)
   [--quota-only]` é o que o cron/heartbeat chama; devolve JSON:
-  - `{"action":"stop","reason": "<status>|recovery_disarmed|cron_mismatch|automation_mismatch|resume_limit"}`;
-  - `{"action":"skip","reason": "recent_progress|cooldown|quota|quota_hook|claim_in_progress"}`;
+  - `{"action":"stop","reason": "<status>|recovery_disarmed|cron_mismatch|automation_mismatch|resume_limit|invalid_limit"}`;
+  - `{"action":"skip","reason": "recent_progress|cooldown|quota|limit|quota_hook|claim_in_progress"}`;
   - `{"action":"continue","attempt": n, ...}` quando pode retomar.
-  Regras: só age em `running`; id/modo precisam bater; se heartbeat recente
+  Regras: só age em `running`; id/modo precisam bater; espera de limite ativa antes do reset →
+  `skip limit` sem consultar cota nem consumir tentativa, e no reset → `continue` com o registro
+  `limit` (mesmo passo/papel/modelo/sessão; `waiting` é limpo; `--quota-only` devolve o registro
+  sem limpar); se heartbeat recente
   (`epoch - last_heartbeat_epoch < stall_seconds=120`) → `skip recent_progress`; se
   tentativa anterior há menos de `cooldown_seconds=300` → `skip cooldown`; pausa de cota
   (`quota.action == wait`) não consome tentativa; depois de `max_attempts` (3) tentativas
@@ -442,8 +495,9 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
   sinal de vida do run por mais de `--stall`, quando um run com `recovery.mode == "cron"`
   completa 2× a cadência (`2 * poll_seconds`) desde o `arm` sem primeiro claim
   (`cron_missed`, degradação para sentinela externa + aviso ao autor), ou quando a
-  espera de cota deveria ter acabado e a sessão não acordou; uma notificação por
-  episódio, repetida com 2 h e 6 h de estagnação contínua; após 24 h notifica uma última
+  espera de cota/limite deveria ter acabado e a sessão não acordou (`quota_wake_missed`/
+  `limit_wake_missed`); a espera por limite ativa não conta como estagnação; uma notificação
+  por episódio, repetida com 2 h e 6 h de estagnação contínua; após 24 h notifica uma última
   vez e sai; sai 0 quando o run deixa de estar `running`. Com cron armado a sentinela
   continua ligada como rede de segurança. Mecanismo de retomada por harness em S6d e
   `harness-muse.md`.
@@ -541,7 +595,9 @@ Caso contrário:
 rede nem cota) e imprime texto com: `Run <id> — <status> — escopo <input>`; `Progresso:
 x/y US concluídas` (conta entregues de verdade, inclusive recibo Android confirmado);
 linha de pausa automática de cota com previsão de despertar quando `quota.paused`;
-`AVISO de cota: ...` para cada aviso; `Atual: <current_us>`; uma linha por unidade com ID,
+`AVISO de cota: ...` para cada aviso; `Espera por limite (<reason>)` com provedor, kind,
+previsão de retomada e unidade/papel quando há `waiting` de limite (em `waiting_user`, indica
+que aguarda o autor e lista a pergunta); `Atual: <current_us>`; uma linha por unidade com ID,
 status, PR (`(PR #n)` se houver), título e `[android]` quando não for iOS; para Android,
 fase de entrega/candidato/head/base/review e pedidos de design/QA (inclusive
 `merged_pending_validation` com o merge e a worktree de integração); revisão de desenho

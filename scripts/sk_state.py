@@ -42,6 +42,7 @@ import contextvars
 import copy
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -75,6 +76,8 @@ RECOVERY_DEFAULTS = {
     "cooldown_seconds": 300,
     "max_attempts": 3,
 }
+LIMIT_WAIT_REASONS = sk_quota.LIMIT_WAIT_REASONS
+LIMIT_MAX_WAIT_HOURS = sk_quota.LIMIT_MAX_WAIT_HOURS
 RUNTIME_FILES = (
     "sk_state.py",
     "notify.sh",
@@ -1604,6 +1607,26 @@ def cmd_status(args) -> int:
         if design and not design.get("approved"):
             lines.append(f"  {item['id']}: revisão de desenho pendente — {design.get('question')}")
     waiting = state.get("waiting")
+    if isinstance(waiting, dict) and waiting.get("reason") in LIMIT_WAIT_REASONS:
+        status = state.get("status")
+        reset_at = waiting.get("reset_at") or waiting.get("reset_at_epoch")
+        unit_role = "/".join(
+            str(item) for item in (waiting.get("unit"), waiting.get("role")) if item
+        )
+        context = f" — {unit_role}" if unit_role else ""
+        if status == "running":
+            lines.append(
+                f"Espera por limite ({waiting.get('reason')}): "
+                f"{waiting.get('provider')} ({waiting.get('kind')}); retomada prevista "
+                f"para {reset_at}{context}"
+            )
+            waiting = None
+        else:
+            lines.append(
+                f"Espera por limite ({waiting.get('reason')}): "
+                f"{waiting.get('provider')} ({waiting.get('kind')}); reset em "
+                f"{reset_at}{context}; aguardando resposta do autor"
+            )
     if waiting:
         lines.append(f"Pendências ({waiting.get('reason')}):")
         for q in waiting.get("questions") or []:
@@ -2043,6 +2066,94 @@ def notify(
     return proc.returncode == 0
 
 
+def _parse_limit_reset_at(raw):
+    """ISO-8601 com timezone (offset ou Z) -> (datetime aware, epoch)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("reset-at ausente")
+    text = raw.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"reset-at ISO inválido: {raw!r}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("reset-at exige timezone no ISO (offset ou Z)")
+    parsed = parsed.replace(microsecond=0)
+    normalized = parsed.isoformat(timespec="seconds")
+    epoch = parsed.timestamp()
+    if isinstance(epoch, float) and epoch.is_integer():
+        epoch = int(epoch)
+    return normalized, epoch
+
+
+def _limit_reset_epoch(waiting):
+    """Epoch do reset de uma espera por limite; None se ausente/inválido (fail closed)."""
+    if not isinstance(waiting, dict):
+        return None
+    value = waiting.get("reset_at_epoch")
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    ):
+        return float(value)
+    raw = waiting.get("reset_at")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return float(_parse_limit_reset_at(raw)[1])
+        except ValueError:
+            return None
+    return None
+
+
+def _limit_waiting(state):
+    waiting = state.get("waiting") if isinstance(state, dict) else None
+    if isinstance(waiting, dict) and waiting.get("reason") in LIMIT_WAIT_REASONS:
+        return waiting
+    return None
+
+
+def _load_limit_evidence(raw):
+    """Aceita arquivo de evidência (JSON/texto) ou texto/JSON inline, como no `fail`."""
+    if raw is None:
+        return None, None
+    text = str(raw)
+    evidence_file = None
+    try:
+        candidate = Path(text).expanduser()
+        if candidate.is_file():
+            evidence_file = str(candidate.resolve())
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        pass
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            return json.loads(stripped), evidence_file
+        except ValueError:
+            pass
+    return stripped, evidence_file
+
+
+def _evidence_limit_kind(evidence):
+    if isinstance(evidence, dict):
+        limit = evidence.get("limit")
+        if isinstance(limit, dict) and limit.get("kind") in sk_quota.LIMIT_KINDS:
+            return limit["kind"]
+        if (
+            evidence.get("kind") in sk_quota.LIMIT_KINDS
+            and "provider" in evidence
+            and "reset_at" in evidence
+        ):
+            return evidence["kind"]
+    try:
+        classified = sk_quota.classify_limit(evidence)
+    except Exception:
+        classified = None
+    if isinstance(classified, dict) and classified.get("kind") in sk_quota.LIMIT_KINDS:
+        return classified["kind"]
+    return None
+
+
 def cmd_arm(args) -> int:
     """Registra um cron Claude/Muse ou heartbeat Codex/DSH já criado pelo harness."""
     run_dir = resolve_run_dir(args)
@@ -2149,6 +2260,18 @@ def claim(
                 "resume",
                 f"primeira execução do cron {cron_id} registrada",
             )
+        limit_wait = _limit_waiting(state)
+        if limit_wait is not None:
+            reset_epoch = _limit_reset_epoch(limit_wait)
+            if reset_epoch is None:
+                return {"action": "stop", "reason": "invalid_limit", "waiting": limit_wait}
+            if epoch < reset_epoch:
+                return {
+                    "action": "skip",
+                    "reason": "limit",
+                    "reset_at": limit_wait.get("reset_at"),
+                    "waiting": limit_wait,
+                }
         harness = (state.get("orchestrator") or {}).get("harness")
         pause = None
         pending = None
@@ -2187,6 +2310,9 @@ def claim(
         return {"action": "skip", "reason": "quota", "quota": quota}
     if quota["action"] == "stop":
         return quota
+    limit_resumed = None
+    limit_attempt = 0
+    limit_restored = {}
     with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         rec = state.get("recovery") or {}
@@ -2200,6 +2326,24 @@ def claim(
             return {"action": "skip", "reason": "quota_hook"}
         if quota["action"] == "wait":
             return {"action": "skip", "reason": "quota", "quota": quota}
+        active_limit = None
+        current_waiting = _limit_waiting(state)
+        if current_waiting is not None:
+            reset_epoch = _limit_reset_epoch(current_waiting)
+            if reset_epoch is None:
+                return {
+                    "action": "stop",
+                    "reason": "invalid_limit",
+                    "waiting": current_waiting,
+                }
+            if epoch < reset_epoch:
+                return {
+                    "action": "skip",
+                    "reason": "limit",
+                    "reset_at": current_waiting.get("reset_at"),
+                    "waiting": current_waiting,
+                }
+            active_limit = current_waiting
         cleared = False
         if restore_source is not None and quota["action"] == "continue":
             if isinstance(rec.get("restore_pending"), dict):
@@ -2213,54 +2357,87 @@ def claim(
                 quota_state.pop("dsh_pause", None)
                 cleared = True
         restored = {"dsh_restore": restore} if restore is not None else {}
-        if quota_only:
-            if cleared:
-                save_state(run_dir, state)
-            return {"action": "continue", "quota": quota, **restored}
-        quota_resumed_at = (state.get("quota") or {}).get("resumed_at") or 0
-        if quota_resumed_at > rec.get("quota_resume_seen", 0):
-            # A espera por renovação da cota não é uma tentativa sem progresso.
-            rec.update(
-                attempts=0, last_attempt_epoch=None, quota_resume_seen=quota_resumed_at
-            )
-        beat = int(state.get("last_heartbeat_epoch") or 0)
-        if beat != rec.get("heartbeat_seen"):
-            rec.update(attempts=0, heartbeat_seen=beat)
-        if epoch - beat < rec["stall_seconds"]:
-            save_state(run_dir, state)
-            return {"action": "skip", "reason": "recent_progress", **restored}
-        last = rec.get("last_attempt_epoch")
-        if last and epoch - last < rec["cooldown_seconds"]:
-            save_state(run_dir, state)
-            return {"action": "skip", "reason": "cooldown", **restored}
-        if rec["attempts"] >= rec["max_attempts"]:
-            question = (
-                f"{rec['attempts']} retomadas por {mode} {cron_id} sem heartbeat novo; "
-                "confira a sessão e responda 'continuar'"
-            )
-            old_status = change_status(state, "error")
-            state["error"] = {
-                "step": "watchdog_timeout",
-                "message": question,
-                "unit": None,
-                "evidence": {
-                    "mode": mode,
-                    "id": cron_id,
-                    "attempts": rec["attempts"],
-                    "max_attempts": rec["max_attempts"],
-                },
-                "at": now_local(),
-            }
+        if active_limit is not None:
+            if quota_only:
+                if cleared:
+                    save_state(run_dir, state)
+                return {
+                    "action": "continue",
+                    "quota": quota,
+                    "limit": active_limit,
+                    **restored,
+                }
             state["waiting"] = None
-            save_state_with_transition(run_dir, state, old_status)
-            gave_up = question
-        else:
-            rec.update(attempts=rec["attempts"] + 1, last_attempt_epoch=epoch)
-            wd = state.setdefault("watchdog", {"last_resume_at": None, "resumes": 0})
-            wd["last_resume_at"] = now_local()
-            wd["resumes"] = int(wd.get("resumes") or 0) + 1
             save_state(run_dir, state)
+            limit_resumed = active_limit
+            limit_attempt = int(rec.get("attempts") or 0)
+            limit_restored = restored
+        if limit_resumed is None:
+            if quota_only:
+                if cleared:
+                    save_state(run_dir, state)
+                return {"action": "continue", "quota": quota, **restored}
+            quota_resumed_at = (state.get("quota") or {}).get("resumed_at") or 0
+            if quota_resumed_at > rec.get("quota_resume_seen", 0):
+                # A espera por renovação da cota não é uma tentativa sem progresso.
+                rec.update(
+                    attempts=0, last_attempt_epoch=None, quota_resume_seen=quota_resumed_at
+                )
+            beat = int(state.get("last_heartbeat_epoch") or 0)
+            if beat != rec.get("heartbeat_seen"):
+                rec.update(attempts=0, heartbeat_seen=beat)
+            if epoch - beat < rec["stall_seconds"]:
+                save_state(run_dir, state)
+                return {"action": "skip", "reason": "recent_progress", **restored}
+            last = rec.get("last_attempt_epoch")
+            if last and epoch - last < rec["cooldown_seconds"]:
+                save_state(run_dir, state)
+                return {"action": "skip", "reason": "cooldown", **restored}
+            if rec["attempts"] >= rec["max_attempts"]:
+                question = (
+                    f"{rec['attempts']} retomadas por {mode} {cron_id} sem heartbeat novo; "
+                    "confira a sessão e responda 'continuar'"
+                )
+                old_status = change_status(state, "error")
+                state["error"] = {
+                    "step": "watchdog_timeout",
+                    "message": question,
+                    "unit": None,
+                    "evidence": {
+                        "mode": mode,
+                        "id": cron_id,
+                        "attempts": rec["attempts"],
+                        "max_attempts": rec["max_attempts"],
+                    },
+                    "at": now_local(),
+                }
+                state["waiting"] = None
+                save_state_with_transition(run_dir, state, old_status)
+                gave_up = question
+            else:
+                rec.update(attempts=rec["attempts"] + 1, last_attempt_epoch=epoch)
+                wd = state.setdefault("watchdog", {"last_resume_at": None, "resumes": 0})
+                wd["last_resume_at"] = now_local()
+                wd["resumes"] = int(wd.get("resumes") or 0) + 1
+                save_state(run_dir, state)
+                gave_up = None
+        else:
             gave_up = None
+    if limit_resumed is not None:
+        log_line(
+            run_dir,
+            "limit",
+            f"retomada automática por {limit_resumed.get('reason')} de "
+            f"{limit_resumed.get('provider')} ({limit_resumed.get('unit')}/"
+            f"{limit_resumed.get('role')}); mesmo papel/modelo e sessão retomada",
+        )
+        return {
+            "action": "continue",
+            "attempt": limit_attempt,
+            "limit": limit_resumed,
+            "quota": quota,
+            **limit_restored,
+        }
     if gave_up:
         log_line(run_dir, "error", f"watchdog_timeout: {gave_up}")
         return {"action": "stop", "reason": "resume_limit", **restored}
@@ -2356,6 +2533,117 @@ def cmd_fail(args) -> int:
         f"{step}: {message}" + (f" ({unit_id})" if unit_id else ""),
     )
     print(json.dumps({"status": "error", "error": error}, ensure_ascii=False))
+    return 0
+
+
+def cmd_wait_limit(args) -> int:
+    """Registra espera por limite/cota com horário de reset e retomada automática do passo."""
+    run_dir = resolve_run_dir(args)
+    unit = str(getattr(args, "unit", "") or "").strip()
+    role = str(getattr(args, "role", "") or "").strip()
+    provider = str(getattr(args, "provider", "") or "").strip()
+    if not unit:
+        die("wait-limit exige --unit não vazio")
+    if not role:
+        die("wait-limit exige --role não vazio")
+    if not provider:
+        die("wait-limit exige --provider não vazio")
+    session = getattr(args, "session", None)
+    if session is not None and not str(session).strip():
+        die("--session não pode ser vazio")
+    evidence, evidence_file = _load_limit_evidence(getattr(args, "evidence", None))
+    if session is None and isinstance(evidence, dict):
+        for key in ("session", "sessionId", "session_id", "conversation_id"):
+            value = evidence.get(key)
+            if isinstance(value, str) and value.strip():
+                session = value.strip()
+                break
+    try:
+        max_hours = float(getattr(args, "max_wait_hours", LIMIT_MAX_WAIT_HOURS))
+    except (TypeError, ValueError):
+        max_hours = float("nan")
+    if not math.isfinite(max_hours) or max_hours <= 0:
+        die("--max-wait-hours deve ser finito e > 0")
+    try:
+        reset_iso, reset_epoch = _parse_limit_reset_at(args.reset_at)
+    except ValueError as exc:
+        die(f"wait-limit: {exc}")
+    kind = getattr(args, "kind", None)
+    if kind is not None and kind not in sk_quota.LIMIT_KINDS:
+        die(f"wait-limit: --kind inválido: {kind!r}")
+    if kind is None:
+        kind = _evidence_limit_kind(evidence) if evidence is not None else None
+    if kind is None and provider.lower() in ("antigravity", "gemini"):
+        kind = "quota"
+    if kind is None:
+        kind = "rate_limit"
+    reason = "quota_wait" if kind == "quota" else "rate_limit"
+    now_epoch = time.time()
+    exceeded_cap = (reset_epoch - now_epoch) > max_hours * 3600
+    record = {
+        "reason": reason,
+        "kind": kind,
+        "provider": provider,
+        "unit": unit,
+        "role": role,
+        "reset_at": reset_iso,
+        "reset_at_epoch": reset_epoch,
+        "since": now_local(),
+        "max_wait_hours": max_hours,
+        "exceeded_cap": bool(exceeded_cap),
+        "questions": [],
+        "checklist": [],
+    }
+    if session is not None:
+        record["session"] = str(session).strip()
+    if evidence is not None:
+        record["evidence"] = evidence
+    if evidence_file:
+        record["evidence_file"] = evidence_file
+    if exceeded_cap:
+        question = (
+            f"Limite de {provider} ({kind}) com retomada prevista para {reset_iso} "
+            f"excede o teto de {max_hours:g}h de espera automática da unidade {unit} "
+            f"(papel {role}). Deseja aguardar até o reset, revisar o perfil/modelo ou "
+            "encerrar?"
+        )
+        record["questions"] = [question]
+    with notify_batch(), file_lock(run_dir):
+        state = load_state(run_dir)
+        if state.get("status") != "running":
+            die(
+                "wait-limit só grava espera em run running "
+                f"(status atual: {state.get('status')!r}); use resume/fail conforme o caso"
+            )
+        state["waiting"] = record
+        if exceeded_cap:
+            old_status = change_status(state, "waiting_user")
+            save_state_with_transition(run_dir, state, old_status)
+            status = "waiting_user"
+        else:
+            save_state(run_dir, state)
+            status = "running"
+    detail = (
+        f"{reason} de {provider} ({kind}) até {reset_iso}; unidade {unit}, papel {role}"
+    )
+    if exceeded_cap:
+        log_line(
+            run_dir,
+            "limit",
+            f"{detail}; teto de {max_hours:g}h excedido — pergunta ao autor",
+        )
+    else:
+        log_line(run_dir, "limit", f"{detail}; retomada automática pelo reset")
+    print(
+        json.dumps(
+            {
+                "action": "ask" if exceeded_cap else "wait",
+                "status": status,
+                "waiting": record,
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
@@ -2824,6 +3112,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_fail.add_argument("--unit")
     p_fail.add_argument("--evidence", help="texto ou JSON do que embasa o erro")
     p_fail.set_defaults(func=cmd_fail)
+
+    p_wait_limit = sub.add_parser(
+        "wait-limit",
+        help="grava espera por limite/cota com reset e retomada automática do mesmo passo",
+    )
+    p_wait_limit.add_argument("--run", required=True)
+    p_wait_limit.add_argument("--unit", required=True)
+    p_wait_limit.add_argument("--role", required=True)
+    p_wait_limit.add_argument("--provider", required=True)
+    p_wait_limit.add_argument(
+        "--reset-at", required=True, help="ISO-8601 com timezone do reset/retomada"
+    )
+    p_wait_limit.add_argument(
+        "--evidence", help="arquivo ou texto/JSON da falha por limite (opcional)"
+    )
+    p_wait_limit.add_argument(
+        "--kind", choices=sk_quota.LIMIT_KINDS,
+        help="tipo do limite (padrão: infere da evidência; senão rate_limit)",
+    )
+    p_wait_limit.add_argument(
+        "--session", help="sessão do implementador a retomar no mesmo passo (opcional)"
+    )
+    p_wait_limit.add_argument(
+        "--max-wait-hours", type=float, default=LIMIT_MAX_WAIT_HOURS,
+        help=f"teto da espera automática em horas (padrão {LIMIT_MAX_WAIT_HOURS}); acima vira pergunta ao autor",
+    )
+    p_wait_limit.set_defaults(func=cmd_wait_limit)
 
     p_resume = sub.add_parser("resume", help="retoma waiting_user/error com resposta real")
     p_resume.add_argument("--run", required=True)

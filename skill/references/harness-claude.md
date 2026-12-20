@@ -298,5 +298,19 @@ mais de um ao mesmo tempo. Não mate um agente em edição, build, teste ou comm
 percentual; a pausa ocorre entre passos. Cota bloqueada nunca autoriza troca de modelo, gasto extra
 ou fallback.
 
+Se um subagente nativo terminar com assinatura de limite (ex.: `Agent terminated early due to an
+API error: You've hit your 5-hour limit · resets 4:40pm (America/Sao_Paulo) (error type
+rate_limit, HTTP 429, ...)`), salve a mensagem/evidência em arquivo e classifique com
+`sk_quota.py classify --file <arquivo> [--provider claude]` (ou `sk_quota.classify_limit`); não
+trate como falha genérica nem troque o modelo. Com `reset_at` dentro do teto automático
+(`--max-wait-hours`, padrão 24 h), registre o checkpoint e chame `sk_state.py wait-limit --run
+"$RUN_DIR" --unit <ID> --role <papel> --provider claude --reset-at <ISO> --kind rate_limit
+--evidence <arquivo> [--session <sessão>]`; o run fica `running` com `waiting`
+`rate_limit`/`quota_wait`, sem pergunta ao autor. O `claim` do cron devolve `skip` (`reason:
+limit`) antes do reset e, no reset, `continue` com `limit` para relançar o mesmo passo/papel/modelo
+retomando a sessão do implementador; se o reset passar do teto, o próprio `wait-limit` vira
+pergunta ao autor (`waiting_user`, D5/D7 preservados). `cotas-e-pausa.md` § Limite/cota no meio
+do passo detalha o contrato.
+
 Regressão da documentação e dos helpers: `scripts/tests/` (rode os módulos focados a partir de
 `$SKIPPER_DIR/scripts`, sem a suíte completa).

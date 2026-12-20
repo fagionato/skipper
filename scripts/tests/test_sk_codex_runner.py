@@ -74,6 +74,9 @@ elif args[:1] == ["exec"]:
     if spec["scenario"] == "error":
         emit({{"type": "turn.failed", "error": {{"message": "Invalid value"}}}})
         sys.exit(1)
+    if spec["scenario"] == "limit":
+        emit({{"type": "turn.failed", "error": {{"message": "You've hit your usage limit. Try again at 4:40pm (America/Sao_Paulo)."}}}})
+        sys.exit(1)
     if spec["scenario"] == "silent":
         sys.exit(0)
     if spec["scenario"] in ("deliver", "switch", "rewrite"):
@@ -336,6 +339,27 @@ class CodexRunner(CodexRunnerBase):
         self.assertEqual(code, 1)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["errors"][0]["type"], "turn.failed")
+
+    def test_limit_error_exits_4_with_limit_evidence(self):
+        from datetime import datetime
+
+        self.spec(scenario="limit")
+        code, result = self.review()
+        self.assertEqual(code, 4, result)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["limit"]["kind"], "rate_limit")
+        self.assertEqual(result["limit"]["provider"], "codex")
+        self.assertIsNotNone(datetime.fromisoformat(result["limit"]["reset_at"]).tzinfo)
+        evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "failed")
+        self.assertEqual(evidence["limit"], result["limit"])
+
+    def test_quota_text_in_agent_report_with_local_error_is_not_limit(self):
+        self.spec(scenario="touch", text="Relatório: quota exceeded; rate_limit; HTTP 429")
+        code, result = self.review()
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["status"], "failed")
+        self.assertIsNone(result["limit"])
 
     def test_completed_round_is_not_relaunched(self):
         self.assertEqual(self.review()[0], 0)

@@ -188,9 +188,87 @@ estado guarda e o que os helpers oferecem:
   `claim --quota-only` limpa pendências de cota sem reservar tentativa. Pausa expressa
   manual continua vencendo (`stop`).
 
+## Limite/cota no meio do passo (F4)
+
+A pausa preventiva acima é por amostragem (>90%). Quando o provedor **estoura o limite durante
+uma chamada**, o classificador comum transforma a assinatura em espera pelo reset, em vez de
+falha genérica:
+
+```bash
+python3 "$S/sk_quota.py" classify --file <texto-ou-evento.json> [--provider <dica>] [--timezone <IANA>]
+```
+
+- `sk_quota.classify_limit(valor, now=..., timezone=..., provider=...)` aceita texto livre, JSON
+  de evento/evidência ou lista de fragmentos (stdout/stderr/erros) e devolve
+  `{"kind": "quota"|"rate_limit", "provider": "...", "reset_at": "<ISO com offset>"|null, "raw": "..."}`
+  ou `null` (fail closed para entrada inválida ou erro que não é limite). `raw` é o trecho da
+  assinatura (máx. 500 caracteres); `reset_at` é ISO-8601 com timezone resolvida (offset), nunca
+  horário ingênuo.
+- Assinaturas cobertas: erro nativo do subagente Claude (`You've hit your 5-hour limit · resets
+  4:40pm (America/Sao_Paulo)`, inclusive `error type rate_limit, HTTP 429`; horário absoluto sem
+  data vira o dia seguinte quando já passou no fuso indicado, e fusos IANA são validados); saída
+  JSON do `agy` (`status: ERROR`, `Individual quota reached... Resets in 163h43m41s.` e
+  `RESOURCE_EXHAUSTED`) e stderr `AGY_ERROR`/`RESOURCE_EXHAUSTED`/429 (`kind: quota`); eventos do
+  OpenCode (`type: error`, `error.type: provider.quota`/rate limit, `status` 402/429 e campos de
+  reset `resets_at`/`resetsAt` — o mesmo formato de reset em segundos/milissegundos dos leitores
+  nativos); eventos do Codex (`turn.failed`/`error` com mensagem de usage/rate limit, 429 ou
+  `resetsAt`, inclusive `try again at`); eventos/erros do DSH (stream `--json` e stderr, com o
+  provider do runner como dica) e erros do Muse. Não há casamento por palavra solta: exige-se
+  assinatura de exaustão/limite (`quota reached`/`exceeded`/`exhausted`, `individual quota`,
+  `insufficient_quota`, `provider.quota`, `rate_limit` com exaustão/HTTP 429/hit your ... limit,
+  `RESOURCE_EXHAUSTED`) ou status/HTTP 429 estruturado; `AGY_ERROR`/`antigravity` sozinhos não
+  classificam (ex.: 404 ou falha de config). Reset relativo soma todas as partes, inclusive com
+  conjunções (`2 hours and 30 minutes`, `163h43m41s`), e ISO inline em texto livre (`resets at
+  2026-12-20T16:40:00-03:00`) é parseado com o fuso do próprio valor.
+- Os runners (`sk_antigravity_runner`, `sk_dsh_runner`, `sk_claude_runner`, `sk_codex_runner`,
+  `sk_opencode_runner`, `sk_muse_runner`) classificam **só a fonte de erro do provedor** (erro
+  estruturado, stderr do CLI ou evento de erro do provedor) — nunca o texto final/relatório do
+  agente nem problemas locais (somente leitura violada, ação negada, `max_turns`/`max_steps`,
+  worktree alterada) — e **saem com código próprio `4`**, gravando `limit` (o objeto acima, ou
+  `null` quando não é limite) na evidência `*.json`/resultado e no JSON de saída; `status`
+  continua `failed`. Os probes também devolvem `limit` e saem `4` quando a falha é limite. Código
+  `1` segue genérico, `2` uso/perfil, `10` cota preventiva bloqueada, `20` run parado.
+- **Espera e retomada automática** (`sk_state.py`):
+
+  ```bash
+  python3 "$S/sk_state.py" wait-limit --run "$RUN_DIR" --unit <ID> --role <papel> \
+    --provider <provedor> --reset-at <ISO com timezone> [--kind quota|rate_limit] \
+    [--evidence <arquivo|texto>] [--session <sessão>] [--max-wait-hours 24]
+  ```
+
+  Grava `waiting` com `reason: quota_wait` (kind `quota`) ou `rate_limit` (kind `rate_limit`),
+  `kind`, `provider`, `unit`, `role`, `reset_at`/`reset_at_epoch`, `since`, `max_wait_hours`,
+  `exceeded_cap`, `questions`/`checklist`, `session` (se informada ou inferida do campo
+  `session`/`sessionId`/`session_id`/`conversation_id` da evidência) e a evidência lida (JSON
+  parseado ou texto, mais `evidence_file` quando veio de arquivo). `--kind` é opcional: infere da
+  evidência (`limit.kind` ou classificador) e, sem inferência, usa `quota` para `antigravity` e
+  `rate_limit` nos demais. `reset-at` exige ISO com offset/`Z`; entrada inválida e run fora de
+  `running` são recusados sem alterar o estado. A espera normal mantém `status: running`, **não
+  muda papel/modelo/perfil**, não pergunta ao autor e não consome tentativa de retomada.
+- `sk_state.py claim` com espera de limite ativa: antes do reset devolve
+  `{"action":"skip","reason":"limit","reset_at":...,"waiting":...}` sem consultar cota nem gastar
+  tentativa; no horário do reset (ou depois), após o guard de cota liberar, limpa `waiting` e
+  devolve `{"action":"continue","attempt":n,"limit":{...},"quota":...}` para relançar **o mesmo
+  passo**, com o mesmo papel/modelo e a sessão do implementador indicada em `limit.session`
+  (relance na mesma sessão conforme o runner; não abra sessão nova nem troque de modelo).
+  `--quota-only` devolve `continue` com `limit` sem consumir a espera; o claim completo seguinte
+  consome. `reason: invalid_limit` em `claim` é estado inválido (fail closed).
+- **Teto configurável:** se `reset_at - agora` passar de `--max-wait-hours` (padrão 24 h,
+  `LIMIT_MAX_WAIT_HOURS`), não há espera automática: `wait-limit` grava `waiting`
+  (`quota_wait`/`rate_limit`, `exceeded_cap: true`) com uma pergunta objetiva e coloca o run em
+  `status: waiting_user` (dispara `needs_user`). O autor responde por `resume --answer-file`
+  normal; a resposta não vira aprovação de rodada extra (D7) e a retomada manual continua sujeita
+  a D5; o modelo/perfil confirmados não são alterados.
+- O watchdog do OpenCode não injeta retomada antes de `waiting.reset_at_epoch` e só limpa uma
+  espera de limite expirada depois do POST de retomada ter sucesso (falha de POST preserva
+  `waiting`); `reset_at_epoch` ausente, inválido ou zero faz fail closed (`invalid_limit`, sem
+  tratar o run como ocioso), coerente com o `claim`. A sentinela não acusa estagnação durante a
+  espera e alerta `limit_wake_missed` se o reset vencer sem sinal de vida. A guarda preventiva de
+  cota do Gemini (pausar antes de estourar) continua **fora** (decisão do autor, 2026-12-19).
+
 ## Validação
 
 Regressões offline sem modelo/conta real ficam em `scripts/tests/` (rode os módulos
 focados a partir de `$SKIPPER_DIR/scripts`; ex.: `python3 -B -m unittest tests.test_sk_quota
-tests.test_sk_codex_quota`). Fontes consultadas externamente: documentação do Codex
-App Server, status line do Claude Code e API de uso do OpenCode/Muse.
+tests.test_sk_codex_quota tests.test_f4_cota_espera`). Fontes consultadas externamente:
+documentação do Codex App Server, status line do Claude Code e API de uso do OpenCode/Muse.

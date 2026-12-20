@@ -373,9 +373,23 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   revisar. Se `status: incomplete` (árvore suja ou relatório final ausente), retome a mesma
   sessão (`--session`) pedindo commit + relatório, sem abrir review; no runner Muse (sem
   `--session`) abra sessão nova do mesmo papel com o estado real da worktree; 2 falhas →
-  `waiting_user`. Erro de capacidade (crédito/quota/provider): fallback pré-autorizado se
-  o perfil o tiver e a unidade não for de risco, senão `waiting_user`; `verification.match:
-  false` nunca é aceito. Interrupção de ferramenta não é sessão morta: confira `git status`
+  `waiting_user`. **Limite/cota no meio do passo:** os runners saem com código `4` e gravam
+  `limit` (`kind`, `provider`, `reset_at`, `raw`) na evidência/resultado (o mesmo vale para o
+  probe); um subagente nativo do Claude com assinatura de limite (ex.: `You've hit your 5-hour
+  limit · resets 4:40pm (America/Sao_Paulo)`) deve ter a mensagem/evidência salva em arquivo e
+  classificada com `sk_quota.py classify --file <arquivo> [--provider <dica>]` antes de decidir.
+  Com `reset_at` futuro dentro do teto automático (`--max-wait-hours`, padrão 24 h), registre o
+  checkpoint, **não** pergunte ao autor e chame `sk_state.py wait-limit --run "$RUN_DIR" --unit
+  <ID> --role <papel> --provider <P> --reset-at <ISO> [--kind quota|rate_limit] [--evidence
+  <arquivo>] [--session <sessão>]`; a espera mantém `status: running`, não consome tentativa e
+  não troca papel/modelo. `claim` devolve `skip` (`reason: limit`) antes do reset e `continue`
+  com o registro `limit` no horário (relance o **mesmo passo**, mesmo papel/modelo, retomando a
+  sessão do implementador indicada em `limit.session`/evidência); no OpenCode o watchdog
+  respeita o reset. Se o reset passar do teto, `wait-limit` vira pergunta ao autor
+  (`waiting_user`, D5/D7 preservados); se o reset for desconhecido (ex.: saldo/crédito esgotado
+  sem horário), aplique a regra de capacidade: fallback pré-autorizado se o perfil o tiver e a
+  unidade não for de risco, senão `waiting_user`; `verification.match: false` nunca é aceito.
+  Interrupção de ferramenta não é sessão morta: confira `git status`
   duas vezes com intervalo antes de relançar; nunca duas sessões na mesma worktree.
 - **Portões mecânicos:** antes de abrir revisão, na worktree:
 
@@ -902,7 +916,8 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   (item + como + onde) e **encerre o turno**. Razões de `waiting`: `question`, `user_qa`,
   `asset_pending`, `preexisting_branch`, `preexisting_failure`, `resume_confirm`
   (confirmação do `continuar` manual, D5), `review_extra` (pergunta dedicada de rodada
-  extra, D7), `other` (texto livre; o script não restringe). Logo após, o autor responde; grave a resposta em arquivo e chame
+  extra, D7), `quota_wait`/`rate_limit` (reset de limite acima do teto automático, gravado
+  por `wait-limit`), `other` (texto livre; o script não restringe). Logo após, o autor responde; grave a resposta em arquivo e chame
   `sk_state.py resume --run "$RUN_DIR" --answer-file <arquivo>` (não vazio) — `set`/`push`
   não saem de `waiting_user`/`error`. `resume` registra `resume_history`, volta a
   `running`, limpa `waiting`/`error` e zera tentativas da retomada; depois rearmar (S6d).
@@ -919,7 +934,10 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   `error` e exige retomada explícita. Detalhes em `references/state-e-retomada.md`.
 - **Retomada por queda/limite:** `claim`/watchdog/cron só retomam `status: running`;
   reconcile o estado real antes de agir (§ Reconciliação), sem perguntar e sem alterar
-  nada confirmado (D5). A invocação manual `continuar` reconcilia, regrava o orquestrador
+  nada confirmado (D5). Uma espera por limite (`waiting` `quota_wait`/`rate_limit`) antes do
+  reset retorna `skip`/`limit`; no reset o `claim` devolve `continue` com `limit` para relançar
+  o mesmo passo/papel/modelo/sessão (o watchdog do OpenCode consome a espera expirada). A
+  invocação manual `continuar` reconcilia, regrava o orquestrador
   detectado (`sk_state.py orchestrator`, D6), chama `sk_state.py confirm-resume` e só age
   depois do OK do autor via `resume --answer-file` (D5; supera a regra da base "retomadas
   não perguntam de novo"). A espera por evento de processos em curso (`sk_wait.py` ou

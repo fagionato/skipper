@@ -1150,13 +1150,17 @@ print(json.dumps(result))
         args = next(c for c in self.calls() if c["args"][:1] == ["run"])["args"]
         self.assertEqual(args[args.index("--session") + 1], "ses_test")
 
-    def test_quota_error_is_reported_as_failure_not_hidden(self):
+    def test_quota_error_is_reported_as_limit_failure_not_hidden(self):
         self.spec(scenario="quota")
         code, result = self.run_unit()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 4)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["errors"][0]["type"], "provider.quota")
         self.assertEqual(result["errors"][0]["status"], 402)
+        self.assertEqual(result["limit"]["kind"], "quota")
+        self.assertEqual(result["limit"]["provider"], "opencode")
+        self.assertIsNone(result["limit"]["reset_at"])
+        self.assertIn("Insufficient account funds", result["limit"]["raw"])
         record = json.loads(
             (self.run_dir / "external-agents/US-999.json").read_text(encoding="utf-8")
         )
@@ -1165,11 +1169,17 @@ print(json.dumps(result))
     def test_failure_keeps_failed_status_even_with_a_dirty_tree(self):
         self.spec(scenario="quota", dirty=True)
         code, result = self.run_unit()
-        self.assertEqual((code, result["status"]), (1, "failed"))
+        self.assertEqual((code, result["status"]), (4, "failed"))
         self.assertEqual(result["git"]["dirty_files"], 1)
         self.assertNotIn("delivery", result)
         record = runner.read_record(runner.record_path(self.run_dir, "US-999"))
         self.assertEqual(record["status"], "failed")
+
+    def test_quota_text_in_agent_report_is_not_limit_on_incomplete_delivery(self):
+        self.spec(text="Relatório final: quota exceeded; rate_limit; HTTP 429", dirty=True)
+        code, result = self.run_unit()
+        self.assertEqual((code, result["status"]), (1, "incomplete"))
+        self.assertIsNone(result["limit"])
 
     def test_idle_watchdog_kills_a_hung_process(self):
         self.spec(scenario="hang")
@@ -1482,7 +1492,8 @@ print(json.dumps(result))
             "--out-dir",
             self.base / "probe",
         )
-        self.assertEqual((code, out["ok"]), (1, False))
+        self.assertEqual((code, out["ok"]), (4, False))
+        self.assertEqual(out["limit"]["kind"], "quota")
         self.assertIn(
             "provider.quota",
             next(c for c in out["checks"] if c["name"] == "modelo responde")["detail"],

@@ -11,6 +11,8 @@ check --run D --capture PROVIDER: captura (stdin) e em seguida avalia, numa só 
 sleep --run D [--max-hours 26]: espera local até o reset (ou backoff) da pausa, sem rede,
 sem consultar cota e sem modelo; dorme em fatias de 60 s relendo o state.json.
 Saída JSON {"action":"wake",...} (exit 0) ou {"action":"stop",...} (exit 20).
+classify [--file F] [--provider P]: classifica texto/JSON de limite/cota e imprime
+{"kind","provider","reset_at","raw"} ou null; não exige --run.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import selectors
 import shlex
 import signal
@@ -45,6 +48,497 @@ SLEEP_SLICE_SECONDS = 60
 SLEEP_DEFAULT_MAX_HOURS = 26
 DEFAULT_TIMEZONE = "America/Sao_Paulo"
 DEFAULT_RESTORE_CRON = "7,37 * * * *"
+LIMIT_KINDS = ("quota", "rate_limit")
+LIMIT_WAIT_REASONS = ("quota_wait", "rate_limit")
+LIMIT_PROVIDER_HINTS = ("claude", "antigravity", "opencode", "codex", "muse", "dsh")
+LIMIT_MAX_WAIT_HOURS = 24
+
+# Assinaturas de limite/cota no meio da execução (F4). O classificador é deliberadamente
+# textual e estruturado: recebe texto livre, JSON de evento ou lista de evidências e devolve
+# {kind, provider, reset_at, raw} ou None. Nunca interpreta sucesso; cabe ao chamador passar
+# apenas mensagens de erro/evidência de falha.
+_RE_AGY_MARKER = re.compile(
+    r"agy_error|\bantigravity\b|individual\s+quota\s+reached|\bresource_exhausted\b",
+    re.I,
+)
+_RE_QUOTA_LIMIT = re.compile(
+    r"\bprovider\.quota\b|\binsufficient_quota\b|\bindividual\s+quota\b|"
+    r"\bquota\s+(?:limit\s+)?(?:reached|exceeded|exhausted)\b|"
+    r"\b(?:reached|exceeded|exhausted|hit)\s+(?:your\s+)?"
+    r"(?:usage\s+|monthly\s+|daily\s+|weekly\s+)?quota\b|"
+    r"\byou(?:'ve| have)\s+(?:reached|hit|exhausted)\s+(?:your\s+)?quota\b|"
+    r"\bhit\s+your\s+[^.\n]{0,60}\bquota\b|\bout\s+of\s+quota\b",
+    re.I,
+)
+_RE_RATE_LIMIT = re.compile(
+    r"\brate[_\s-]?limit\s+(?:reached|exceeded|exhausted|hit)\b|"
+    r"\b(?:usage|rate)\s+limit\s+(?:reached|exceeded|exhausted)\b|"
+    r"\bhit\s+your\s+[^.\n]{0,60}\blimit\b|"
+    r"\b(?:reached|exceeded|exhausted)\s+(?:your\s+)?(?:usage\s+|rate\s+)?limit\b|"
+    r"\btoo\s+many\s+requests\b|"
+    r"\bresource[_ ]exhausted\b|"
+    r"\bhttp\s*(?:status\s*)?429\b|"
+    r"\b429\s+too\s+many\s+requests\b|"
+    r"\bstatus(?:\s+code)?\s*[:=]?\s*429\b|"
+    r"[\"'](?:status|status_code|error_code|http_status)[\"']\s*:\s*\"?429\b",
+    re.I,
+)
+_RE_RELATIVE_RESET_START = re.compile(
+    r"\b(?:resets?|try\s+again|retry)\s+in\s+",
+    re.I,
+)
+_RE_DURATION_TOKEN = re.compile(
+    r"(?P<value>\d+)\s*"
+    r"(?P<unit>days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s)(?![A-Za-z])",
+    re.I,
+)
+_RE_INLINE_ISO_RESET = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?\b"
+)
+_RE_ABSOLUTE_RESET = re.compile(
+    r"\b(?:resets?|try\s+again|available\s+again)\s*(?:at\s+)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*"
+    r"(?P<ampm>am|pm)?\b\s*(?:\((?P<zone>[^()]+)\))?",
+    re.I,
+)
+
+
+def _prepare_limit_payload(value):
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if len(stripped) >= 2 and stripped[0] in "{[" and stripped[-1] in "}]":
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, TypeError):
+                return value
+            if isinstance(parsed, (dict, list)):
+                return parsed
+        return value
+    return value
+
+
+def _payload_text(value, depth=0):
+    if depth > 24 or value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list, tuple)):
+        if isinstance(value, dict):
+            try:
+                return json.dumps(value, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                return str(value)
+        return "\n".join(_payload_text(item, depth + 1) for item in value)
+    return ""
+
+
+def _collect_limit_strings(value, out, depth=0, key=None):
+    if depth > 24:
+        return
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return
+        if "\n" in stripped:
+            out.extend(
+                (key, line.strip()) for line in stripped.splitlines() if line.strip()
+            )
+            out.append((key, stripped))
+        else:
+            out.append((key, stripped))
+    elif isinstance(value, dict):
+        for item_key, item in value.items():
+            _collect_limit_strings(
+                item, out, depth + 1, str(item_key).strip().lower()
+            )
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_limit_strings(item, out, depth + 1, key)
+
+
+def _payload_has_status_429(value, depth=0):
+    if depth > 24:
+        return False
+    if isinstance(value, dict):
+        for key, item in value.items():
+            normalized = str(key).strip().lower()
+            if normalized in (
+                "status", "status_code", "statuscode", "error_code", "errorcode",
+                "http_status", "httpstatus", "code",
+            ):
+                if isinstance(item, int) and not isinstance(item, bool) and item == 429:
+                    return True
+                if isinstance(item, str):
+                    text = item.strip().lower()
+                    if text == "429" or text.startswith("429 ") or text == "too many requests":
+                        return True
+            if isinstance(item, (dict, list, tuple)) and _payload_has_status_429(
+                item, depth + 1
+            ):
+                return True
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if _payload_has_status_429(item, depth + 1):
+                return True
+    return False
+
+
+def _detect_limit_provider(text, hint=None):
+    if isinstance(hint, str) and hint.strip():
+        normalized = hint.strip().lower()
+        if normalized == "gemini":
+            return "antigravity"
+        if normalized in LIMIT_PROVIDER_HINTS:
+            return normalized
+        return normalized
+    low = text.lower()
+    if _RE_AGY_MARKER.search(low):
+        return "antigravity"
+    if re.search(r"\bclaude\b|claude-|5-hour\s+limit|error\s+type\s+rate_limit", low):
+        return "claude"
+    if re.search(r"\bcodex\b|turn\.failed", low):
+        return "codex"
+    if re.search(r"\bopencode\b|provider\.quota|provider\.rate_limit|\bses_[a-z0-9]", low):
+        return "opencode"
+    if re.search(r"\bmuse\b|run\.terminal\.completed", low):
+        return "muse"
+    if re.search(r"\bdsh\b", low):
+        return "dsh"
+    return "unknown"
+
+
+def _kind_from_limit_text(text, provider, structured_429=False):
+    quota_match = _RE_QUOTA_LIMIT.search(text)
+    rate_match = bool(_RE_RATE_LIMIT.search(text)) or bool(structured_429)
+    if quota_match is None and not rate_match:
+        return None
+    if provider == "antigravity":
+        return "quota"
+    if quota_match is not None:
+        return "quota"
+    return "rate_limit"
+
+
+def _relative_reset_seconds(text):
+    start = _RE_RELATIVE_RESET_START.search(text)
+    if not start:
+        return None
+    pos = start.end()
+    total = 0
+    found = False
+    while pos < len(text):
+        while pos < len(text):
+            spaces = re.match(r"\s+", text[pos:])
+            if spaces:
+                pos += spaces.end()
+                continue
+            connector = re.match(r"(?:,|;|\band\b|\be\b)", text[pos:], re.I)
+            if connector and found:
+                pos += connector.end()
+                continue
+            break
+        token = _RE_DURATION_TOKEN.match(text, pos)
+        if not token:
+            break
+        value = int(token.group("value"))
+        unit = token.group("unit").lower()
+        if unit.startswith("d"):
+            total += value * 86400
+        elif unit.startswith("h"):
+            total += value * 3600
+        elif unit.startswith("m"):
+            total += value * 60
+        else:
+            total += value
+        found = True
+        pos = token.end()
+    return total if found else None
+
+
+def _has_reset_text(text):
+    if _relative_reset_seconds(text) is not None:
+        return True
+    if _RE_INLINE_ISO_RESET.search(text):
+        return True
+    return bool(_RE_ABSOLUTE_RESET.search(text))
+
+
+def _local_tzinfo(epoch=None):
+    return (
+        datetime.fromtimestamp(time.time() if epoch is None else epoch).astimezone().tzinfo
+        or timezone.utc
+    )
+
+
+def _format_limit_epoch(epoch, zone=None):
+    if zone is not None:
+        return datetime.fromtimestamp(epoch, zone).isoformat(timespec="seconds")
+    return (
+        datetime.fromtimestamp(epoch)
+        .astimezone()
+        .isoformat(timespec="seconds")
+    )
+
+
+def _parse_iso_reset(value, zone=None, default_zone=None):
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if parsed.tzinfo is None:
+        tz = default_zone or zone or _local_tzinfo()
+        parsed = parsed.replace(tzinfo=tz)
+    if zone is not None:
+        parsed = parsed.astimezone(zone)
+    return parsed
+
+
+def _structured_reset(value, now_epoch, explicit_zone, depth=0):
+    if depth > 24:
+        return None
+    if isinstance(value, dict):
+        normalized = {str(key).strip().lower(): item for key, item in value.items()}
+        for key in (
+            "resets_at", "resetsat", "reset_at", "resetat",
+            "reset_epoch", "resetepoch", "resets_at_epoch", "resetsatepoch",
+        ):
+            if key not in normalized:
+                continue
+            item = normalized[key]
+            parsed = _structured_reset_scalar(item, now_epoch, explicit_zone)
+            if parsed is not None:
+                return parsed
+        for key in ("retry_after", "retryafter", "retry_after_seconds"):
+            if key not in normalized:
+                continue
+            item = normalized[key]
+            parsed = _structured_reset_scalar(
+                item, now_epoch, explicit_zone, relative=True
+            )
+            if parsed is not None:
+                return parsed
+        for item in value.values():
+            parsed = _structured_reset(item, now_epoch, explicit_zone, depth + 1)
+            if parsed is not None:
+                return parsed
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _structured_reset(item, now_epoch, explicit_zone, depth + 1)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _structured_reset_scalar(item, now_epoch, explicit_zone, relative=False):
+    if isinstance(item, bool) or item is None:
+        return None
+    if isinstance(item, (int, float)):
+        if not math.isfinite(item):
+            return None
+        if relative:
+            return ("epoch", now_epoch + float(item)) if item >= 0 else None
+        if item <= 0:
+            return None
+        number = float(item) / 1000 if item > 1e11 else float(item)
+        return ("epoch", number)
+    if isinstance(item, str):
+        text = item.strip()
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            parsed = _parse_iso_reset(text, None, explicit_zone)
+            return ("iso", parsed) if parsed is not None else None
+        if not math.isfinite(number):
+            return None
+        if relative:
+            return ("epoch", now_epoch + number) if number >= 0 else None
+        if number <= 0:
+            return None
+        return ("epoch", number / 1000 if number > 1e11 else number)
+    return None
+
+
+def _absolute_reset_epoch(match, now_epoch, tz):
+    try:
+        hour = int(match.group("hour"))
+        minute = int(match.group("minute") or 0)
+        if minute > 59:
+            return None
+        ampm = (match.group("ampm") or "").lower()
+        if ampm:
+            if not 1 <= hour <= 12:
+                return None
+            hour %= 12
+            if ampm == "pm":
+                hour += 12
+        elif hour > 23:
+            return None
+    except (TypeError, ValueError):
+        return None
+    now_dt = datetime.fromtimestamp(now_epoch, tz)
+    base_date = now_dt.date()
+    for offset in (0, 1):
+        current = base_date + timedelta(days=offset)
+        wall = datetime(current.year, current.month, current.day, hour, minute)
+        candidates = _wall_candidates(wall, tz)
+        if not candidates:
+            try:
+                candidates = [_first_unambiguous_after_wall(wall, tz)]
+            except ValueError:
+                continue
+        for candidate in candidates:
+            if candidate > now_epoch:
+                return candidate
+        if offset == 1 and candidates:
+            return candidates[-1]
+    return None
+
+
+def _extract_limit_reset(payload, combined, now_epoch, timezone_name):
+    explicit_zone = None
+    if timezone_name is not None:
+        try:
+            explicit_zone = ZoneInfo(validate_timezone(timezone_name))
+        except (ValueError, ZoneInfoNotFoundError, KeyError, TypeError):
+            return None
+    structured = _structured_reset(payload, now_epoch, explicit_zone)
+    if structured is not None:
+        mode, value = structured
+        if mode == "iso":
+            parsed = value if explicit_zone is None else value.astimezone(explicit_zone)
+            return parsed.isoformat(timespec="seconds")
+        return _format_limit_epoch(value, explicit_zone)
+    seconds = _relative_reset_seconds(combined)
+    if seconds is not None:
+        return _format_limit_epoch(now_epoch + seconds, explicit_zone)
+    iso_match = _RE_INLINE_ISO_RESET.search(combined)
+    if iso_match:
+        try:
+            parsed = datetime.fromisoformat(iso_match.group(0).replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(
+                    tzinfo=explicit_zone or _local_tzinfo(now_epoch)
+                )
+            return parsed.isoformat(timespec="seconds")
+    match = _RE_ABSOLUTE_RESET.search(combined)
+    if match:
+        zone_name = (match.group("zone") or "").strip()
+        if zone_name:
+            try:
+                zone = ZoneInfo(validate_timezone(zone_name))
+            except (ValueError, ZoneInfoNotFoundError, KeyError, TypeError):
+                return None
+        elif explicit_zone is not None:
+            zone = explicit_zone
+        else:
+            zone = _local_tzinfo(now_epoch)
+        epoch = _absolute_reset_epoch(match, now_epoch, zone)
+        if epoch is not None:
+            return _format_limit_epoch(epoch, zone)
+    return None
+
+
+def _select_limit_raw(payload, combined, provider, structured_429=False):
+    candidates = []
+    _collect_limit_strings(payload, candidates)
+    message_keys = {
+        "error", "short_error", "message", "result", "text", "response", "detail",
+        "error_description", "description", "failure", "reason", "stderr", "raw",
+    }
+    best, best_score = None, -1
+    for key, candidate in candidates:
+        match_kind = _kind_from_limit_text(candidate, provider) is not None
+        messagey = key is None or key in message_keys
+        if not match_kind and not messagey:
+            continue
+        if not match_kind and not any(ch.isalpha() for ch in candidate):
+            continue
+        score = 0
+        if match_kind:
+            score += 5
+        if messagey:
+            score += 4
+        if _has_reset_text(candidate):
+            score += 4
+        if len(candidate) >= 25:
+            score += 2
+        if " " in candidate:
+            score += 1
+        if len(candidate) > 500:
+            score -= 1
+        if score > best_score:
+            best, best_score = candidate, score
+    if best is None:
+        for line in combined.splitlines():
+            if _kind_from_limit_text(line, provider, structured_429) is not None:
+                best = line
+                break
+    if best is None:
+        best = combined
+    best = " ".join(str(best).split())
+    return best[:500]
+
+
+def classify_limit(value, *, now=None, timezone=None, provider=None):
+    """Classifica uma assinatura de limite/cota em {kind, provider, reset_at, raw} ou None.
+
+    Aceita texto livre (inclusive JSON em texto), dict/list de evento/evidência ou lista de
+    fragmentos (stdout, stderr, erros). `now` aceita epoch ou datetime awareness
+    (padrão: relógio atual) e `timezone` (IANA) define o fuso usado para resolver/formar
+    `reset_at` quando a própria assinatura não traz um. `provider` é uma dica do runner.
+    `reset_at` sai em ISO-8601 com offset resolvido; horários absolutos sem data usam o dia
+    atual no fuso indicado e viram o dia seguinte quando já passaram. Entrada inválida ou
+    sem assinatura conhecida devolve None (fail closed).
+    """
+    try:
+        if value is None or isinstance(value, (bool, int, float)):
+            return None
+        if not isinstance(value, (str, bytes, dict, list, tuple)):
+            return None
+        payload = _prepare_limit_payload(value)
+        combined = _payload_text(payload)
+        if not isinstance(combined, str) or not combined.strip():
+            return None
+        if isinstance(now, datetime):
+            now_epoch = now.timestamp()
+        elif now is None:
+            now_epoch = time.time()
+        elif isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+            return None
+        else:
+            now_epoch = float(now)
+        provider_name = _detect_limit_provider(combined, provider)
+        structured_429 = _payload_has_status_429(payload)
+        kind = _kind_from_limit_text(combined, provider_name, structured_429)
+        if kind not in LIMIT_KINDS:
+            return None
+        try:
+            reset_at = _extract_limit_reset(payload, combined, now_epoch, timezone)
+        except Exception:
+            reset_at = None
+        raw = _select_limit_raw(payload, combined, provider_name, structured_429)
+        return {
+            "kind": kind,
+            "provider": provider_name,
+            "reset_at": reset_at,
+            "raw": raw,
+        }
+    except Exception:
+        # Fail closed: classificador nunca derruba o runner nem inventa limite.
+        return None
 
 
 def sources_for(state):
@@ -984,26 +1478,48 @@ def sleep_until(run_dir, max_hours=SLEEP_DEFAULT_MAX_HOURS, clock=time.time, sle
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "wait", "capture", "sleep", "override"))
-    parser.add_argument("--run", type=Path, required=True)
-    parser.add_argument("--provider", choices=PROVIDERS)
+    parser.add_argument(
+        "command", choices=("check", "wait", "capture", "sleep", "override", "classify")
+    )
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--provider")
     parser.add_argument("--capture", choices=PROVIDERS, help="só com check")
+    parser.add_argument("--file", type=Path, help="classify: arquivo de texto/JSON (padrão stdin)")
     parser.add_argument("--max-hours", type=float, default=SLEEP_DEFAULT_MAX_HOURS)
     parser.add_argument("--poll", type=float, default=POLL_SECONDS)
     parser.add_argument("--timezone", help="timezone IANA da pausa DSH (padrão America/Sao_Paulo)")
     parser.add_argument("--expires-at", type=float, help="override: epoch de expiração")
     parser.add_argument("--reason", default="", help="override: pedido literal do autor")
     args = parser.parse_args(argv)
-    if not (args.run / "state.json").is_file():
-        parser.error("run sem state.json")
     if args.timezone is not None:
         try:
             validate_timezone(args.timezone)
         except ValueError:
             parser.error("--timezone inválida")
+    if args.command == "classify":
+        try:
+            if args.file is not None:
+                raw = Path(args.file).expanduser().read_text(encoding="utf-8")
+            else:
+                raw = sys.stdin.read()
+        except OSError as error:
+            parser.error(f"arquivo de classificação ilegível: {error}")
+        try:
+            payload = json.loads(raw)
+        except (ValueError, TypeError):
+            payload = raw
+        result = classify_limit(
+            payload, timezone=args.timezone, provider=args.provider
+        )
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    if args.run is None or not (args.run / "state.json").is_file():
+        parser.error("run sem state.json")
     if args.command == "capture":
         if not args.provider:
             parser.error("capture exige --provider")
+        if args.provider not in PROVIDERS:
+            parser.error(f"provider inválido para capture: {args.provider}")
         try:
             print(json.dumps(capture(args.run, args.provider, json.load(sys.stdin))))
             return 0
@@ -1012,6 +1528,8 @@ def main(argv=None):
     if args.command == "override":
         if not args.provider or args.expires_at is None:
             parser.error("override exige --provider e --expires-at")
+        if args.provider not in PROVIDERS:
+            parser.error(f"provider inválido para override: {args.provider}")
         try:
             print(json.dumps(grant_override(args.run, args.provider, args.expires_at,
                                             args.reason), ensure_ascii=False))

@@ -269,6 +269,73 @@ def final_text_of(final):
     return ""
 
 
+NON_PROVIDER_REASON_KINDS = {
+    "completed", "cancelled", "canceled", "interrupted", "timeout", "max_turns",
+    "max_steps", "max_budget", "tool_error", "tool_failed", "permission_denied",
+    "read_only_violation", "worktree_changed",
+}
+PROVIDER_ERROR_KEYS = (
+    "type", "error", "message", "reason", "status", "status_code", "error_code",
+    "code", "resets_at", "resetsAt", "reset_at", "resetAt", "retry_after",
+    "retryAfter",
+)
+
+
+def provider_error_payload(entry):
+    """Extrai só o erro estruturado de um evento de erro do provedor (nunca texto final)."""
+    if not isinstance(entry, dict):
+        return None
+    kind = str(entry.get("type") or "").strip().lower()
+    if kind not in ("error", "provider_error", "failed", "failure") and not kind.endswith(
+        ".error"
+    ):
+        return None
+    error = entry.get("error")
+    if isinstance(error, (dict, list)):
+        return error
+    payload = {key: entry[key] for key in PROVIDER_ERROR_KEYS if key in entry}
+    return payload or None
+
+
+def error_entries(events, final):
+    """Fonte de erro do provedor no stream DSH; exclui texto final e problemas locais."""
+    entries = []
+    for entry in events:
+        payload = provider_error_payload(entry)
+        if payload is not None:
+            entries.append(payload)
+    if isinstance(final, dict):
+        reason = final.get("reason")
+        if isinstance(reason, dict):
+            kind = str(reason.get("kind") or "").strip().lower()
+            if kind and kind != "completed" and kind not in NON_PROVIDER_REASON_KINDS:
+                payload = {
+                    key: reason[key] for key in PROVIDER_ERROR_KEYS if key in reason
+                }
+                if payload:
+                    entries.append(payload)
+        elif isinstance(final.get("error"), (dict, list)):
+            entries.append(final["error"])
+    return entries
+
+
+def limit_of(analysis, stderr, stdout):
+    """Classifica só erro estruturado/stderr do DSH com o classificador comum (fail-safe)."""
+    payloads = list(analysis.get("error_entries") or [])
+    if (stderr or "").strip():
+        payloads.append(stderr)
+    if not analysis.get("events") and not payloads and (stdout or "").strip():
+        payloads.append(stdout)
+    if not payloads:
+        return None
+    try:
+        import sk_quota
+
+        return sk_quota.classify_limit(payloads, provider=RUNNER)
+    except Exception:
+        return None
+
+
 def analyze_events(stdout, require_session=True):
     events = parse_events(stdout)
     session_id = session_from_events(events)
@@ -292,6 +359,7 @@ def analyze_events(stdout, require_session=True):
         "sessionId": session_id,
         "final_text": final_text,
         "problems": problems,
+        "error_entries": error_entries(events, final),
         "usage": sk_metrics.sum_samples(samples) if samples else None,
         "usage_samples": len(samples),
     }
@@ -388,6 +456,7 @@ def cmd_run(args):
     ok = not problems
     session_id = analysis["sessionId"]
     final_text = analysis["final_text"]
+    limit = limit_of(analysis, stderr, stdout) if problems else None
     evidence = {
         "runner": RUNNER,
         "role": args.role,
@@ -403,6 +472,7 @@ def cmd_run(args):
         "sessionId": session_id,
         "status": "completed" if ok else "failed",
         "problems": problems,
+        "limit": limit,
         "git_before": before,
         "git": after,
         "usage": analysis["usage"],
@@ -435,6 +505,7 @@ def cmd_run(args):
     print(json.dumps({
         "status": evidence["status"],
         "problems": problems,
+        "limit": limit,
         "sessionId": session_id,
         "evidence": str(evidence_path),
         "events": str(events_path),
@@ -442,6 +513,8 @@ def cmd_run(args):
         "final_result": str(result_file) if result_file else None,
         "worktree_changed": changed,
     }, ensure_ascii=False, indent=2))
+    if limit:
+        return 4
     return 0 if ok else 1
 
 
@@ -476,6 +549,7 @@ def cmd_probe(args):
     if not problems and "OK" not in analysis["final_text"].upper():
         problems.append("resposta mínima do DSH não trouxe OK")
     ok = not problems
+    limit = limit_of(analysis, stderr, stdout) if problems else None
     print(json.dumps({
         "status": "ok" if ok else "failed",
         "model": model,
@@ -485,8 +559,11 @@ def cmd_probe(args):
         "sessionId": analysis["sessionId"],
         "final_text": analysis["final_text"],
         "problems": problems,
+        "limit": limit,
         "error": None if ok else "; ".join(problems),
     }, ensure_ascii=False, indent=2))
+    if limit:
+        return 4
     return 0 if ok else 1
 
 

@@ -305,7 +305,15 @@ def absorb(line, result):
     elif kind in ("error", "turn.failed"):
         error = event.get("error") if kind == "turn.failed" else event
         message = (error or {}).get("message") if isinstance(error, dict) else error
-        result["errors"].append({"type": kind, "message": str(message)[:500]})
+        entry = {"type": kind, "message": str(message)[:500], "source": "provider"}
+        if isinstance(error, dict):
+            for key in (
+                "code", "status", "resets_at", "resetsAt", "reset_at", "resetAt",
+                "retry_after", "retryAfter",
+            ):
+                if key in error:
+                    entry[key] = error[key]
+        result["errors"].append(entry)
 
 
 def execute(ctx, model, effort, prompt, out_dir, label, run=None, unit=None,
@@ -441,6 +449,19 @@ def execute(ctx, model, effort, prompt, out_dir, label, run=None, unit=None,
             status = "incomplete"
     result.update(status=status, exit_code=code, ended_at=now(),
                   duration_s=round(time.monotonic() - started))
+    result["limit"] = (
+        oc.limit_of_errors(
+            [
+                entry
+                for entry in result["errors"]
+                if isinstance(entry, dict) and entry.get("source") == "provider"
+            ],
+            stderr_path,
+            RUNNER,
+        )
+        if result["status"] != "completed"
+        else None
+    )
     result["verification"] = (
         verify_session(result["session"], model, effort, ctx.worktree, sandbox=sandbox)
         if result["session"] else {"match": False, "reasons": ["nenhum evento com sessão"]}
@@ -617,8 +638,10 @@ def cmd_probe(args):
     out_dir = oc.out_dir_for(args)
     if ctx.write:
         check("sandbox", True, "sandbox-exec da skill; Codex com todas as permissões dentro dele")
+    limit = None
     if all(item["ok"] for item in checks):
         result = execute(ctx, model, effort, oc.PROBE_PROMPT, out_dir, "probe")
+        limit = result.get("limit")
         failed = result["errors"][0] if result["errors"] else None
         check("modelo responde", result["status"] == "completed" and bool(result["final_text"].strip()),
               f"{failed['type']}: {failed['message']}" if failed else result["final_text"][:40])
@@ -626,7 +649,8 @@ def cmd_probe(args):
               "; ".join(result["verification"]["reasons"]))
     ctx.close()
     return {"ok": all(item["ok"] for item in checks), "quota": quota,
-            "model": model, "effort": effort, "out_dir": str(out_dir), "checks": checks}
+            "limit": limit, "model": model, "effort": effort,
+            "out_dir": str(out_dir), "checks": checks}
 
 
 def parser():
@@ -681,6 +705,8 @@ def main(argv=None):
         return 20
     if result.get("dry_run"):
         return 0
+    if args.command != "verify" and result.get("limit"):
+        return 4
     ok = (result.get("ok") if args.command == "probe"
           else result.get("match") if args.command == "verify"
           else result["status"] == "completed" and result["verification"]["match"])

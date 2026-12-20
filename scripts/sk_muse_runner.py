@@ -312,6 +312,11 @@ def verify_session(session, model, effort, worktree, out_dir=None):
 
 # ---------------------------------------------------------------- execução
 
+LOCAL_TERMINAL_REASONS = {
+    "max_turns", "max_steps", "max_budget", "max_tokens", "budget_exceeded",
+    "interrupted", "cancelled", "canceled", "stopped", "aborted", "timeout",
+}
+
 
 def absorb(line, result):
     try:
@@ -336,14 +341,21 @@ def absorb(line, result):
             result["final_text"] = text[: oc.FINAL_TEXT_LIMIT]
         terminal = payload.get("terminal")
         if terminal != "completed":
+            reason = payload.get("reason")
             result["is_error"] = True
             result["errors"].append(
                 {
                     "type": "result",
                     "message": f"{terminal or 'erro'}: "
-                    f"{str(payload.get('reason') or text or '')[:300]}",
+                    f"{str(reason or 'falha')[:300]}",
                 }
             )
+            if reason is not None:
+                reason_text = str(reason)
+                if reason_text.strip().lower() not in LOCAL_TERMINAL_REASONS:
+                    result.setdefault("_provider_error_texts", []).append(
+                        reason_text[: oc.FINAL_TEXT_LIMIT]
+                    )
         else:
             result["is_error"] = False
     elif event.get("type") == "result":
@@ -363,11 +375,25 @@ def absorb(line, result):
                     f"{str(text or '')[:300]}",
                 }
             )
+        terminal = str(event.get("terminal_reason") or "").strip().lower()
+        if result["is_error"] and terminal not in LOCAL_TERMINAL_REASONS:
+            result.setdefault("_provider_error_texts", []).append(
+                str(text or "")[: oc.FINAL_TEXT_LIMIT]
+            )
     elif event.get("type") == "error":
         error = event.get("error") or {}
         message = error.get("message") if isinstance(error, dict) else str(error)
-        result["errors"].append(
-            {"type": "error", "message": str(message or "")[:500]}
+        entry = {"type": "error", "message": str(message or "")[:500]}
+        if isinstance(error, dict):
+            for key in (
+                "code", "status", "resets_at", "resetsAt", "reset_at", "resetAt",
+                "retry_after", "retryAfter",
+            ):
+                if key in error:
+                    entry[key] = error[key]
+        result["errors"].append(entry)
+        result.setdefault("_provider_error_texts", []).append(
+            error if isinstance(error, (dict, list)) else str(message or "")
         )
     else:
         # Formas alternativas do `--json`: o texto final pode vir como `text`/`result` no topo
@@ -579,6 +605,12 @@ def execute(
         ended_at=now(),
         duration_s=round(time.monotonic() - started),
     )
+    provider_texts = result.pop("_provider_error_texts", [])
+    result["limit"] = (
+        oc.limit_of_errors(provider_texts, stderr_path, RUNNER)
+        if result["status"] != "completed"
+        else None
+    )
     result["verification"] = verify_session(
         result["session"], model, effort, ctx.worktree, out_dir=out_dir
     )
@@ -750,6 +782,7 @@ def cmd_probe(args):
         "sandbox interno do Muse ativo (sem flags de desligamento no argv)",
     )
     out_dir = oc.out_dir_for(args)
+    limit = None
     if all(item["ok"] for item in checks):
         result = execute(
             ctx,
@@ -762,6 +795,7 @@ def cmd_probe(args):
             max_steps=args.max_steps,
             require_delivery=False,
         )
+        limit = result.get("limit")
         failed = result["errors"][0] if result["errors"] else None
         check(
             "modelo responde",
@@ -777,6 +811,7 @@ def cmd_probe(args):
     return {
         "ok": all(item["ok"] for item in checks),
         "quota": quota,
+        "limit": limit,
         "model": model,
         "effort": effort,
         "out_dir": str(out_dir),
@@ -868,6 +903,8 @@ def main(argv=None):
         return 20
     if args.command == "status" or result.get("dry_run"):
         return 0
+    if args.command != "verify" and result.get("limit"):
+        return 4
     ok = (
         result.get("ok")
         if args.command == "probe"
