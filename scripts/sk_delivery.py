@@ -11,6 +11,8 @@ import hashlib
 import json
 import uuid
 
+import sk_review
+
 
 class DeliveryError(Exception):
     def __init__(self, check, detail):
@@ -146,13 +148,23 @@ def import_budget(state, legacy_round):
         touch(state)
 
 
-def begin_review(state, now, correction_round=None, author_approval=None):
+def begin_review(
+    state,
+    now,
+    correction_round=None,
+    author_approval=None,
+    *,
+    approval_state=None,
+    approval_unit=None,
+    approval_key=None,
+):
     require_candidate(state)
     author_approval = round_approval(correction_round, author_approval)
     previous = next((r for r in state["reviews"] if r["id"] == state["active_review_id"]), None)
     if previous and previous["status"] == "running":
         raise DeliveryError("review_running", "revisão final em andamento; conclua ou cancele a tentativa identificada")
     pending = state.get("needs_correction")
+    approval_question_id = None
     if pending:
         previous_review = next(r for r in state["reviews"] if r["id"] == pending)
         if not previous_review.get("triage"):
@@ -162,6 +174,18 @@ def begin_review(state, now, correction_round=None, author_approval=None):
         expected = state.get("correction_round", 1) + 1
         if expected > correction_limit(state) or correction_round != expected:
             raise DeliveryError("review_limit", f"correção exige rodada {expected}; limite 2, terceira só com autorização, além disso só após resume com diagnóstico")
+        if correction_round >= 3 and author_approval and approval_state is not None and approval_unit:
+            try:
+                validated = sk_review.validate_extra_approval(
+                    approval_state,
+                    approval_unit,
+                    correction_round,
+                    author_approval,
+                    key=approval_key or approval_unit,
+                )
+            except sk_review.ReviewError as exc:
+                raise DeliveryError(exc.check, exc.detail) from exc
+            approval_question_id = validated["question_id"]
         state["correction_round"] = expected
         state["needs_correction"] = None
     elif correction_round is not None or author_approval:
@@ -171,6 +195,11 @@ def begin_review(state, now, correction_round=None, author_approval=None):
               "started_at": now, "verified": False, "verdict": None}
     if pending:
         review.update(correction_of=pending, correction_round=correction_round, author_approval=author_approval)
+        if approval_question_id:
+            review.update(
+                author_approval_question_id=approval_question_id,
+                question_id=approval_question_id,
+            )
     state["reviews"].append(review)
     state["active_review_id"] = review["id"]
     state["phase"] = "review_running"

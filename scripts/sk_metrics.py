@@ -1226,7 +1226,7 @@ def collect_orchestrator(state, item, start, end, sources, args_since, args_unti
         "papel": "orquestrador",
         "runner": harness,
         "model": orch.get("model"),
-        "effort": ((state.get("profile") or {}).get("roles") or {}).get("orchestrator", {}).get("effort"),
+        "effort": orch.get("effort"),
         "session": orch.get("session_id"),
         "tokens": None,
         "turns": None,
@@ -1566,7 +1566,6 @@ def summarize_run(run_dir, compute_missing=False):
     if not isinstance(state, dict):
         return None
     orch = state.get("orchestrator") or {}
-    profile_orch = ((state.get("profile") or {}).get("roles") or {}).get("orchestrator") or {}
     queue = [q for q in state.get("queue") or [] if isinstance(q, dict)]
     findings, review_rounds, fix_rounds, units_metrics = {}, [], [], []
     for item in queue:
@@ -1590,8 +1589,8 @@ def summarize_run(run_dir, compute_missing=False):
         "run": Path(run_dir).name,
         "run_id": state.get("run_id") or Path(run_dir).name,
         "harness": orch.get("harness") or "opencode",
-        "orchestrator_model": profile_orch.get("model") or orch.get("model"),
-        "orchestrator_effort": profile_orch.get("effort"),
+        "orchestrator_model": orch.get("model"),
+        "orchestrator_effort": orch.get("effort"),
         "status": state.get("status"),
         "units": len(queue),
         "merged": sum(1 for q in queue if q.get("status") == "merged"),

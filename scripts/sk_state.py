@@ -9,7 +9,11 @@ O guard sk_quota mantém apenas a avaliação de cota, sob o lock compartilhado.
 Uso principal:
   sk_state.py init --root R --scope "fase 12" --kind phase --queue-file q.json \
       --canonical <dir> [--worktrees-base <dir>] --orchestrator-session ses_... \
-      [--harness opencode|claude|codex|dsh|muse] [--model M] [--profile-file perfil.json]
+      [--harness opencode|claude|codex|dsh|muse] [--model M] --effort E \
+      [--profile-file perfil.json]
+  sk_state.py orchestrator --run D --harness H --session S --model M --effort E
+  sk_state.py confirm-resume --run D
+  sk_state.py ask-extra-round --run D --unit ID --round N [--step ETAPA] [--question TEXTO]
       # sem --worktrees-base: <canonical>-worktrees/<run-id> (registrada no RUN_LOG.md)
   sk_state.py find --root R
   sk_state.py get  --run D [dot.path]
@@ -46,6 +50,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -824,6 +829,9 @@ def cmd_step(args):
                 die(f"{exc.check}: {exc.detail}")
             if planned.get("extra_author_round") and approval:
                 step["author_approval"] = approval
+                step["author_approval_question_id"] = planned.get(
+                    "author_approval_question_id"
+                )
             step.pop("pending_author_approval", None)
         elif args.action == "fix":
             approval = (getattr(args, "author_approved", None) or "").strip()
@@ -845,6 +853,9 @@ def cmd_step(args):
                 die(f"{exc.check}: {exc.detail}")
             if planned.get("extra_author_round"):
                 step["author_approval"] = approval
+                step["author_approval_question_id"] = planned.get(
+                    "author_approval_question_id"
+                )
                 step["pending_author_approval"] = approval
         if args.action == "complete":
             if not args.evidence or not args.evidence.strip() or not args.handoff or not args.handoff.strip():
@@ -1080,6 +1091,71 @@ CONTEXT_TEMPLATE = """# Contexto acumulado — {run_id}
 """
 
 
+def orchestrator_summary(orch) -> str:
+    if not isinstance(orch, dict) or not orch:
+        return "ausente"
+    def val(key):
+        text = str(orch.get(key) or "").strip()
+        return text or "?"
+    return (
+        f"harness={val('harness')} sessão={val('session_id')} "
+        f"modelo={val('model')} esforço={val('effort')}"
+    )
+
+
+def cmd_orchestrator(args) -> int:
+    """Regrava o orquestrador efetivo da sessão (D6) e registra a troca no log."""
+    run_dir = resolve_run_dir(args)
+    harness = str(args.harness or "").strip()
+    session = str(args.session or "").strip()
+    model = str(args.model or "").strip()
+    effort = str(args.effort or "").strip()
+    for flag, value in (
+        ("--harness", harness),
+        ("--session", session),
+        ("--model", model),
+        ("--effort", effort),
+    ):
+        if not value:
+            die(f"orchestrator exige {flag} não vazio")
+    if harness not in HARNESSES:
+        die(f"orchestrator: harness desconhecido {harness!r}")
+    with file_lock(run_dir):
+        state = load_state(run_dir)
+        old = state.get("orchestrator")
+        old = old if isinstance(old, dict) else {}
+        current = dict(old)
+        current.update(
+            harness=harness,
+            session_id=session,
+            model=model,
+            effort=effort,
+        )
+        if not str(current.get("cwd") or "").strip():
+            current["cwd"] = os.getcwd()
+        state["orchestrator"] = current
+        save_state(run_dir, state)
+    before = orchestrator_summary(old)
+    after = orchestrator_summary(current)
+    log_line(
+        run_dir,
+        "orchestrator",
+        f"orquestrador efetivo: de {before} → para {after}",
+    )
+    print(
+        json.dumps(
+            {
+                "action": "orchestrator",
+                "from": old,
+                "orchestrator": current,
+                "changed": old != current,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def cmd_init(args) -> int:
     if args.root:
         root = Path(args.root).expanduser()
@@ -1088,6 +1164,15 @@ def cmd_init(args) -> int:
             root = default_root(repo=args.canonical)
         except sk_config.ConfigError as exc:
             die(str(exc))
+    if not str(getattr(args, "effort", "") or "").strip():
+        die("init exige --effort não vazio")
+    if not str(getattr(args, "model", "") or "").strip():
+        die("init exige --model não vazio")
+    if not str(getattr(args, "orchestrator_session", "") or "").strip():
+        die("init exige --orchestrator-session não vazio")
+    effort = str(args.effort).strip()
+    model = str(args.model).strip()
+    session = str(args.orchestrator_session).strip()
     canonical_name = Path(args.canonical).expanduser().resolve().name
     try:
         loaded_config = sk_config.try_load(args.canonical)
@@ -1209,8 +1294,9 @@ def cmd_init(args) -> int:
         },
         "orchestrator": {
             "harness": args.harness,
-            "session_id": args.orchestrator_session,
-            "model": args.model,
+            "session_id": session,
+            "model": model,
+            "effort": effort,
             "cwd": os.getcwd(),
         },
         "profile": profile,
@@ -1220,6 +1306,7 @@ def cmd_init(args) -> int:
         "last_error": None,
         "error": None,
         "reviews": {},
+        "questions": [],
         "resume_history": [],
         "watchdog": {"last_resume_at": None, "resumes": 0},
         "recovery": None,
@@ -1236,7 +1323,7 @@ def cmd_init(args) -> int:
         f"- Criado em {state['created_at']} · escopo: {scope!r} · kind: {args.kind}\n"
         f"- Checkout principal: {args.canonical}\n"
         f"- Base de worktrees: {worktrees_base} ({base_origin})\n"
-        f"- Harness: {args.harness} · sessão do orquestrador: {args.orchestrator_session} · modelo: {args.model}\n\n"
+        f"- Harness: {args.harness} · sessão do orquestrador: {session} · modelo: {model} · esforço: {effort}\n\n"
         f"## Log\n- [{datetime.now().strftime('%H:%M:%S')}] [init] run criado; fila com {len(queue)} US\n",
         encoding="utf-8",
     )
@@ -1317,7 +1404,7 @@ def _guard_manual_state_update(before: dict, after: dict):
         raise sk_delivery.DeliveryError(
             "protected_status", "status error só é gravado por `fail` ou review-limit"
         )
-    for key in ("reviews", "resume_history", "error"):
+    for key in ("reviews", "resume_history", "error", "questions"):
         if before.get(key) != after.get(key):
             raise sk_delivery.DeliveryError(
                 "protected_evidence",
@@ -1514,6 +1601,366 @@ def cmd_status(args) -> int:
         if error.get("evidence") is not None:
             lines.append(f"- evidência: {error.get('evidence')}")
     print("\n".join(lines))
+    return 0
+
+
+def _resume_checkpoint(state: dict, remaining: list) -> dict:
+    queue = state.get("queue") or []
+    current = state.get("current_us")
+    unit = None
+    if current:
+        unit = next(
+            (item for item in queue if isinstance(item, dict) and item.get("id") == current),
+            None,
+        )
+    if unit is None and remaining:
+        unit = next(
+            (item for item in queue if isinstance(item, dict) and item.get("id") == remaining[0]["id"]),
+            None,
+        )
+    if not isinstance(unit, dict):
+        if not remaining:
+            return {
+                "current_unit": None,
+                "summary": "todas as unidades já entregues; fechar o run com relatório final",
+            }
+        return {"current_unit": None, "summary": "escolher a próxima unidade da fila restante"}
+    uid = unit.get("id")
+    status = unit.get("status")
+    summary = f"retomar {uid} ({status})" if current == uid or status not in {
+        "pending", "partial"
+    } else f"iniciar {uid} ({status})"
+    data = {
+        "current_unit": uid,
+        "unit_status": status,
+        "worktree": unit.get("worktree"),
+        "branch": unit.get("branch"),
+        "pr": pr_number(unit.get("pr")),
+        "notes": unit.get("notes"),
+    }
+    if unit.get("worktree"):
+        summary += f"; worktree {unit['worktree']}"
+    if unit.get("branch"):
+        summary += f"; branch {unit['branch']}"
+    if data["pr"]:
+        summary += f"; PR #{data['pr']}"
+    plan = unit.get("execution_plan")
+    if isinstance(plan, dict):
+        steps = plan.get("steps") or []
+        completed = sum(1 for x in steps if isinstance(x, dict) and x.get("status") == "completed")
+        active = next(
+            (x for x in steps if isinstance(x, dict) and x.get("status") != "completed"),
+            None,
+        )
+        data["execution_plan"] = {
+            "completed": completed,
+            "total": len(steps),
+            "current_step": active.get("id") if isinstance(active, dict) else None,
+            "current_step_status": active.get("status") if isinstance(active, dict) else None,
+        }
+        if isinstance(active, dict):
+            summary += f"; etapa {active.get('id')} ({active.get('status')})"
+        elif steps:
+            summary += "; integração final pendente de fechamento"
+    delivery = unit.get("delivery")
+    if isinstance(delivery, dict):
+        candidate = delivery.get("candidate") or {}
+        data["delivery_phase"] = delivery.get("phase")
+        data["candidate_id"] = candidate.get("id")
+        summary += f"; entrega Android {delivery.get('phase')}"
+    data["summary"] = summary
+    return data
+
+
+def resume_confirmation(state: dict) -> dict:
+    """Confirmação de retomada manual (D5) em texto estruturado + humano."""
+    queue = state.get("queue") or []
+    remaining = []
+    done = 0
+    for item in queue:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        delivered = sk_delivery.delivered(item) or item.get("status") in {"merged", "skipped"}
+        if delivered:
+            done += 1
+            continue
+        entry = {
+            "id": item.get("id"),
+            "title": item.get("title"),
+            "status": item.get("status"),
+            "platform": item.get("platform") or "ios",
+        }
+        number = pr_number(item.get("pr"))
+        if number:
+            entry["pr"] = number
+        if item.get("delivery"):
+            entry["delivery_phase"] = item["delivery"].get("phase")
+        plan = item.get("execution_plan")
+        if isinstance(plan, dict):
+            steps = plan.get("steps") or []
+            active = next(
+                (x for x in steps if isinstance(x, dict) and x.get("status") != "completed"),
+                None,
+            )
+            entry["execution_plan"] = {
+                "completed": sum(
+                    1 for x in steps if isinstance(x, dict) and x.get("status") == "completed"
+                ),
+                "total": len(steps),
+                "current_step": active.get("id") if isinstance(active, dict) else None,
+            }
+        remaining.append(entry)
+    profile = state.get("profile") if isinstance(state.get("profile"), dict) else None
+    roles = {}
+    if profile and isinstance(profile.get("roles"), dict):
+        for role, spec in profile["roles"].items():
+            if isinstance(spec, dict):
+                roles[role] = {
+                    key: spec[key]
+                    for key in ("model", "effort", "runner")
+                    if key in spec
+                }
+    orchestrator = state.get("orchestrator")
+    orchestrator = orchestrator if isinstance(orchestrator, dict) else {}
+    decisions = state.get("decisions") if isinstance(state.get("decisions"), list) else []
+    constraints = (
+        state.get("constraints") if isinstance(state.get("constraints"), list) else []
+    )
+    checkpoint = _resume_checkpoint(state, remaining)
+    text_lines = [
+        f"Confirmação de retomada — run {state.get('run_id')} — escopo "
+        f"{(state.get('scope') or {}).get('input')}",
+        f"Progresso: {done}/{len(queue)} unidades concluídas; fila restante: {len(remaining)}",
+    ]
+    for item in remaining:
+        pr_part = f" (PR #{item['pr']})" if item.get("pr") else ""
+        platform = item.get("platform") or "ios"
+        platform_part = f" [{platform}]" if platform != "ios" else ""
+        text_lines.append(
+            f"- {item['id']} — {item.get('status')}{pr_part} — {item.get('title')}{platform_part}"
+        )
+    if not remaining:
+        text_lines.append("- (nenhuma unidade restante)")
+    text_lines.append("Perfil por papel:")
+    if roles:
+        for role in sorted(roles):
+            spec = roles[role]
+            runner = f" · runner {spec['runner']}" if spec.get("runner") else ""
+            text_lines.append(
+                f"- {role}: {spec.get('model', '?')} ({spec.get('effort', '?')}){runner}"
+            )
+    else:
+        text_lines.append("- (run sem perfil confirmado)")
+    text_lines.append(
+        "Orquestrador gravado: " f"{orchestrator_summary(orchestrator)}"
+    )
+    if decisions:
+        text_lines.append("Decisões:")
+        for decision in decisions:
+            if isinstance(decision, dict):
+                unit = f" [{decision.get('unit')}]" if decision.get("unit") else ""
+                text_lines.append(
+                    f"-{unit} {decision.get('question')} → {decision.get('answer')}"
+                )
+            else:
+                text_lines.append(f"- {decision}")
+    else:
+        text_lines.append("Decisões: nenhuma registrada")
+    if constraints:
+        text_lines.append("Restrições do run:")
+        for constraint in constraints:
+            text_lines.append(f"- {constraint}")
+    else:
+        text_lines.append("Restrições do run: nenhuma registrada")
+    text_lines.append(f"Próximo passo (checkpoint): {checkpoint.get('summary')}")
+    payload = {
+        "action": "confirm-resume",
+        "run_id": state.get("run_id"),
+        "scope": state.get("scope"),
+        "progress": {"done": done, "total": len(queue)},
+        "remaining_queue": remaining,
+        "queue": remaining,
+        "profile": profile,
+        "roles": roles,
+        "orchestrator": orchestrator,
+        "decisions": decisions,
+        "constraints": constraints,
+        "checkpoint": checkpoint,
+        "next_step": checkpoint.get("summary"),
+    }
+    return {
+        "payload": payload,
+        "text": "\n".join(text_lines),
+        "question": (
+            f"Confirma a retomada do run {state.get('run_id')} do checkpoint "
+            f"({checkpoint.get('summary')})?"
+        ),
+    }
+
+
+def print_confirmation(confirmation: dict):
+    print(confirmation["text"])
+    print("")
+    print(json.dumps(confirmation["payload"], ensure_ascii=False, indent=2))
+
+
+def cmd_confirm_resume(args) -> int:
+    """D5: confirmação da invocação manual de `continuar` antes de agir."""
+    run_dir = resolve_run_dir(args)
+    confirmation = None
+    transitioned = False
+    with notify_batch(), file_lock(run_dir):
+        state = load_state(run_dir)
+        status = state.get("status")
+        waiting = state.get("waiting")
+        if status == "waiting_user" and isinstance(waiting, dict) and waiting.get("reason") == "resume_confirm":
+            confirmation = resume_confirmation(state)
+            confirmation["payload"]["status"] = status
+            confirmation["payload"]["waiting"] = waiting
+        else:
+            if status != "running":
+                die(
+                    f"confirm-resume exige run running (status atual: {status}); "
+                    "responda a espera atual com `resume --answer-file`"
+                )
+            confirmation = resume_confirmation(state)
+            confirmation["payload"]["status"] = "waiting_user"
+            now = now_local()
+            waiting = {
+                "reason": "resume_confirm",
+                "questions": [confirmation["question"]],
+                "checklist": [],
+                "since": now,
+            }
+            state["waiting"] = waiting
+            old_status = change_status(state, "waiting_user")
+            save_state_with_transition(run_dir, state, old_status)
+            confirmation["payload"]["status"] = "waiting_user"
+            confirmation["payload"]["waiting"] = waiting
+            transitioned = True
+    if transitioned:
+        log_line(
+            run_dir,
+            "wait",
+            "confirmação de retomada aguardando OK do autor (waiting_user/resume_confirm)",
+        )
+    print_confirmation(confirmation)
+    return 0
+
+
+def cmd_ask_extra_round(args) -> int:
+    """D7: abre pergunta dedicada `review_extra` para aprovar rodada extra da unidade."""
+    run_dir = resolve_run_dir(args)
+    raw_unit = str(args.unit or "").strip()
+    if not raw_unit:
+        die("ask-extra-round exige --unit")
+    step_id = str(getattr(args, "step", None) or "").strip()
+    if "#" in raw_unit:
+        base_unit, embedded_step = raw_unit.split("#", 1)
+        base_unit, embedded_step = base_unit.strip(), embedded_step.strip()
+        if not base_unit or not embedded_step:
+            die("unidade com etapa inválida; use ID ou ID#ETAPA")
+        if step_id and step_id != embedded_step:
+            die("--step difere da etapa informada em --unit")
+        step_id = embedded_step
+        raw_unit = base_unit
+    base_unit = raw_unit
+    review_round = args.round
+    if isinstance(review_round, bool) or not isinstance(review_round, int) or review_round < 1:
+        die("ask-extra-round exige --round inteiro positivo")
+    question_text = str(getattr(args, "question", None) or "").strip()
+    review_key = f"{base_unit}#{step_id}" if step_id else base_unit
+    with notify_batch(), file_lock(run_dir):
+        state = load_state(run_dir)
+        unit = next(
+            (
+                item
+                for item in state.get("queue") or []
+                if isinstance(item, dict) and item.get("id") == base_unit
+            ),
+            None,
+        )
+        if unit is None:
+            die(f"unidade {base_unit} não pertence à fila do run")
+        if step_id:
+            plan = unit.get("execution_plan")
+            steps = plan.get("steps") if isinstance(plan, dict) else None
+            if not isinstance(steps, list) or not any(
+                isinstance(item, dict) and item.get("id") == step_id for item in steps
+            ):
+                die(f"etapa {step_id} não existe no plano de {base_unit}")
+        if state.get("status") != "running":
+            die(
+                f"ask-extra-round exige run running (status atual: {state.get('status')})"
+            )
+        questions = state.setdefault("questions", [])
+        if not isinstance(questions, list):
+            die("state.questions deve ser uma lista")
+        pending = [
+            item
+            for item in questions
+            if isinstance(item, dict)
+            and item.get("round") == review_round
+            and item.get("reason") == "review_extra"
+            and item.get("status") == "waiting"
+            and (item.get("review_key") or item.get("unit")) == review_key
+        ]
+        if pending:
+            die(
+                "já existe pergunta review_extra pendente para "
+                f"{review_key} rodada {review_round} ({pending[0].get('question_id') or pending[0].get('id')})"
+            )
+        now = now_local()
+        qid = f"rex-{slugify(review_key)}-r{review_round}-{uuid.uuid4().hex[:8]}"
+        question_text = question_text or (
+            f"Aprovar a rodada extra {review_round} de revisão de {review_key}? "
+            "Responda com o texto literal da sua aprovação; 'continue'/'pode seguir' não vale."
+        )
+        record = {
+            "question_id": qid,
+            "id": qid,
+            "reason": "review_extra",
+            "kind": "review_extra",
+            "unit": base_unit,
+            "review_key": review_key,
+            "round": review_round,
+            "question": question_text,
+            "status": "waiting",
+            "asked_at": now,
+        }
+        if step_id:
+            record["step"] = step_id
+        questions.append(record)
+        waiting = {
+            "reason": "review_extra",
+            "questions": [question_text],
+            "checklist": [],
+            "since": now,
+            "unit": review_key,
+            "round": review_round,
+            "question_id": qid,
+        }
+        state["waiting"] = waiting
+        old_status = change_status(state, "waiting_user")
+        save_state_with_transition(run_dir, state, old_status)
+    log_line(
+        run_dir,
+        "wait",
+        f"pergunta review_extra aberta para {review_key} rodada {review_round} ({qid})",
+    )
+    print(
+        json.dumps(
+            {
+                "action": "ask-extra-round",
+                "question_id": qid,
+                "unit": review_key,
+                "round": review_round,
+                "status": "waiting_user",
+                "waiting": waiting,
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
@@ -1891,6 +2338,34 @@ def cmd_resume(args) -> int:
         answer = answer_text.strip()
         if not answer:
             die("resposta vazia em --answer-file; espera mantida")
+        waiting_state = state.get("waiting")
+        question_entry = None
+        if status == "waiting_user" and isinstance(waiting_state, dict):
+            if waiting_state.get("reason") == "review_extra":
+                qid = waiting_state.get("question_id")
+                questions = state.get("questions")
+                if not isinstance(questions, list):
+                    die("waiting review_extra sem state.questions correspondente")
+                for candidate in questions:
+                    if not isinstance(candidate, dict):
+                        continue
+                    if qid and candidate.get("question_id") == qid:
+                        question_entry = candidate
+                        break
+                    if (
+                        not qid
+                        and candidate.get("reason") == "review_extra"
+                        and candidate.get("status") == "waiting"
+                        and candidate.get("round") == waiting_state.get("round")
+                        and (candidate.get("review_key") or candidate.get("unit"))
+                        == waiting_state.get("unit")
+                    ):
+                        question_entry = candidate
+                        break
+                if question_entry is None:
+                    die("waiting review_extra sem pergunta correspondente em state.questions")
+                if question_entry.get("status") == "answered":
+                    die("pergunta review_extra já respondida; estado inconsistente")
         error = state.get("error") if isinstance(state.get("error"), dict) else {}
         diagnosis = None
         fingerprint = None
@@ -1951,6 +2426,15 @@ def cmd_resume(args) -> int:
                     )
                     break
         now = now_local()
+        question_id = None
+        if question_entry is not None:
+            question_id = question_entry.get("question_id") or question_entry.get("id")
+            question_entry.update(
+                status="answered",
+                answer=answer,
+                answer_file=str(Path(answer_path).expanduser()),
+                answered_at=now,
+            )
         entry = {
             "at": now,
             "from_status": status,
@@ -1961,6 +2445,9 @@ def cmd_resume(args) -> int:
             if status == "waiting_user"
             else None,
         }
+        if question_id:
+            entry["question_id"] = question_id
+            entry["question_reason"] = "review_extra"
         if diagnosis is not None:
             entry.update(
                 diagnosis=diagnosis,
@@ -1991,6 +2478,7 @@ def cmd_resume(args) -> int:
                 "answer_recorded": True,
                 "diagnosis_fingerprint": fingerprint,
                 "review_cycle": review_cycle,
+                "question_id": question_id,
             },
             ensure_ascii=False,
         )
@@ -2141,10 +2629,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--harness", choices=HARNESSES, default="opencode")
     p_init.add_argument("--model", default="opencode-go/deepseek-v4.1-flash#max")
     p_init.add_argument(
+        "--effort", required=True, help="esforço efetivo da sessão do orquestrador (D6)"
+    )
+    p_init.add_argument(
         "--profile-file", help="JSON do perfil por papel confirmado pelo autor"
     )
     p_init.add_argument("--origin-main")
     p_init.set_defaults(func=cmd_init)
+
+    p_orch = sub.add_parser(
+        "orchestrator",
+        help="regrava harness/sessão/modelo/esforço do orquestrador efetivo (D6)",
+    )
+    p_orch.add_argument("--run", required=True)
+    p_orch.add_argument("--harness", choices=HARNESSES, required=True)
+    p_orch.add_argument("--session", required=True)
+    p_orch.add_argument("--model", required=True)
+    p_orch.add_argument("--effort", required=True)
+    p_orch.set_defaults(func=cmd_orchestrator)
 
     p_find = sub.add_parser("find", help="encontra o run ativo/último")
     p_find.add_argument("--root")
@@ -2232,6 +2734,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--author-approved",
                         help="Aprovação literal do autor; libera a rodada extra quando review_extra_with_author = true")
     p_step.set_defaults(func=cmd_step)
+
+    p_confirm = sub.add_parser(
+        "confirm-resume",
+        help="confirma a retomada manual do run e grava waiting_user/resume_confirm (D5)",
+    )
+    p_confirm.add_argument("--run", required=True)
+    p_confirm.set_defaults(func=cmd_confirm_resume)
+
+    p_ask = sub.add_parser(
+        "ask-extra-round",
+        help="abre pergunta dedicada review_extra para aprovar rodada extra (D7)",
+    )
+    p_ask.add_argument("--run", required=True)
+    p_ask.add_argument("--unit", required=True)
+    p_ask.add_argument("--step", help="etapa do bug (ou use --unit ID#ETAPA)")
+    p_ask.add_argument("--round", type=int, required=True)
+    p_ask.add_argument("--question", help="texto específico da pergunta ao autor")
+    p_ask.set_defaults(func=cmd_ask_extra_round)
 
     p_fail = sub.add_parser("fail", help="registra erro operacional/gate bloqueando o avanço automático")
     p_fail.add_argument("--run", required=True)
