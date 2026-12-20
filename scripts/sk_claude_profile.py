@@ -113,7 +113,7 @@ def expected_for(role, run):
     profile = state.get("profile")
     if profile is not None and profile.get("harness") != "claude":
         raise LookupError("perfil do run não é do Claude Code")
-    if role == "orchestrator":
+    if role in ("orchestrator", "orchestrator_risk"):
         # D6: o orquestrador efetivo é a sessão detectada/regravada em state.orchestrator;
         # o papel do perfil é só a recomendação da tabela.
         actual = state.get("orchestrator") if isinstance(state.get("orchestrator"), dict) else {}

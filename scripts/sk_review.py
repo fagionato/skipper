@@ -157,11 +157,39 @@ def _extra_questions(state: dict) -> list:
     return [item for item in questions if isinstance(item, dict)]
 
 
-def _question_matches(question: dict, unit_id: str, review_round: int, target_key: str) -> bool:
+def current_cycle(state: dict, unit_id: str, key: str | None = None) -> int:
+    """Ciclo de revisão atual da chave (`state.reviews[key]`); 1 quando ainda não há ciclo."""
+    review_key = key or unit_id
+    reviews = state.get("reviews") if isinstance(state, dict) else None
+    entry = reviews.get(review_key) if isinstance(reviews, dict) else None
+    if isinstance(entry, dict):
+        cycles = entry.get("cycles")
+        if isinstance(cycles, list) and cycles and isinstance(cycles[-1], dict):
+            value = cycles[-1].get("cycle")
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+                return value
+    return 1
+
+
+def _question_matches(
+    question: dict,
+    unit_id: str,
+    review_round: int,
+    target_key: str,
+    cycle: int | None = None,
+) -> bool:
     if question.get("reason") != "review_extra" and question.get("kind") != "review_extra":
         return False
     if question.get("round") != review_round:
         return False
+    if cycle is not None:
+        question_cycle = question.get("cycle", 1)
+        if (
+            isinstance(question_cycle, bool)
+            or not isinstance(question_cycle, int)
+            or question_cycle != cycle
+        ):
+            return False
     qkeys = {
         value
         for value in (question.get("review_key"), question.get("unit"))
@@ -178,13 +206,23 @@ def validate_extra_approval(
     *,
     key: str | None = None,
     question_id: str | None = None,
+    cycle: int | None = None,
 ) -> dict:
     """D7: aprovação de rodada extra só vale como resposta registrada da pergunta review_extra.
 
-    Exige pergunta `reason: review_extra` da unidade/rodada respondida via `resume`; o texto
+    Exige pergunta `reason: review_extra` da unidade/rodada/ciclo respondida via `resume`; o texto
     `--author-approved` precisa ser igual à resposta gravada. Retomadas genéricas nunca valem.
     """
     target_key = key or unit_id
+    expected_cycle = cycle
+    if expected_cycle is None:
+        expected_cycle = current_cycle(state, unit_id, target_key)
+    if (
+        isinstance(expected_cycle, bool)
+        or not isinstance(expected_cycle, int)
+        or expected_cycle < 1
+    ):
+        raise ReviewError("review_cycle", f"ciclo de revisão inválido: {expected_cycle!r}")
     text = approval.strip() if isinstance(approval, str) else ""
     base = unit_id
     if "#" in target_key:
@@ -206,7 +244,9 @@ def validate_extra_approval(
     matching = [
         question
         for question in _extra_questions(state)
-        if _question_matches(question, unit_id, review_round, target_key)
+        if _question_matches(
+            question, unit_id, review_round, target_key, expected_cycle
+        )
         and (
             not question_id
             or question.get("question_id") == question_id
@@ -216,8 +256,8 @@ def validate_extra_approval(
     if not matching:
         raise ReviewError(
             "review_approval_required",
-            f"a rodada {review_round} de {target_key} exige pergunta dedicada review_extra "
-            "respondida via resume; --author-approved isolado não vale "
+            f"a rodada {review_round} (ciclo {expected_cycle}) de {target_key} exige pergunta "
+            "dedicada review_extra respondida via resume; --author-approved isolado não vale "
             f"(use `sk_state.py ask-extra-round --run D --unit {base} --round {review_round}`)",
         )
     answered = [
@@ -230,8 +270,8 @@ def validate_extra_approval(
     if not answered:
         raise ReviewError(
             "review_approval_required",
-            f"a pergunta review_extra da rodada {review_round} de {target_key} ainda não foi "
-            "respondida via resume --answer-file",
+            f"a pergunta review_extra da rodada {review_round} (ciclo {expected_cycle}) de "
+            f"{target_key} ainda não foi respondida via resume --answer-file",
         )
     same = [question for question in answered if question["answer"].strip() == text]
     if not same:
@@ -240,12 +280,14 @@ def validate_extra_approval(
         raise ReviewError(
             "review_approval_required",
             f"--author-approved não corresponde à resposta registrada da pergunta {qid} "
-            f"(rodada {review_round} de {target_key}); use o texto literal respondido via resume",
+            f"(rodada {review_round}, ciclo {expected_cycle} de {target_key}); use o texto "
+            "literal respondido via resume",
         )
     chosen = same[-1]
     return {
         "question_id": chosen.get("question_id") or chosen.get("id"),
         "answer": chosen["answer"].strip(),
+        "cycle": expected_cycle,
     }
 
 
@@ -410,7 +452,12 @@ def precheck(
     question_id = None
     if extra_author:
         validated = validate_extra_approval(
-            state, unit_id, round_no, approval, key=key or unit_id
+            state,
+            unit_id,
+            round_no,
+            approval,
+            key=key or unit_id,
+            cycle=cycle["cycle"],
         )
         question_id = validated["question_id"]
     return {
@@ -466,7 +513,12 @@ def begin(
     question_id = None
     if extra_author:
         validated = validate_extra_approval(
-            state, unit_id, round_no, approval, key=review_key
+            state,
+            unit_id,
+            round_no,
+            approval,
+            key=review_key,
+            cycle=cycle["cycle"],
         )
         question_id = validated["question_id"]
     record = {

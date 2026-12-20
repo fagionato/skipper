@@ -1218,13 +1218,8 @@ def cmd_init(args) -> int:
             validate_profile(profile)
         except ValueError as exc:
             die(f"perfil inválido: {exc}")
-    if args.harness == "codex" and (
-        profile is None or args.model not in {
-            spec["model"] for role, spec in profile["roles"].items()
-            if role in ("orchestrator", "orchestrator_risk")
-        }
-    ):
-        die("Codex exige perfil confirmado e --model igual ao orquestrador do perfil")
+    if args.harness == "codex" and profile is None:
+        die("Codex exige perfil confirmado (--profile-file)")
 
     queue = []
     queue_source = None
@@ -1746,8 +1741,12 @@ def resume_confirmation(state: dict) -> dict:
         for role in sorted(roles):
             spec = roles[role]
             runner = f" · runner {spec['runner']}" if spec.get("runner") else ""
+            recommended = (
+                " (recomendado)" if role in ("orchestrator", "orchestrator_risk") else ""
+            )
             text_lines.append(
-                f"- {role}: {spec.get('model', '?')} ({spec.get('effort', '?')}){runner}"
+                f"- {role}: {spec.get('model', '?')} ({spec.get('effort', '?')})"
+                f"{runner}{recommended}"
             )
     else:
         text_lines.append("- (run sem perfil confirmado)")
@@ -1870,8 +1869,15 @@ def cmd_ask_extra_round(args) -> int:
         die("ask-extra-round exige --round inteiro positivo")
     question_text = str(getattr(args, "question", None) or "").strip()
     review_key = f"{base_unit}#{step_id}" if step_id else base_unit
+    requested_cycle = getattr(args, "cycle", None)
     with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
+        if requested_cycle is not None:
+            cycle = requested_cycle
+            if isinstance(cycle, bool) or not isinstance(cycle, int) or cycle < 1:
+                die("ask-extra-round exige --cycle inteiro positivo")
+        else:
+            cycle = sk_review.current_cycle(state, base_unit, review_key)
         unit = next(
             (
                 item
@@ -1901,6 +1907,7 @@ def cmd_ask_extra_round(args) -> int:
             for item in questions
             if isinstance(item, dict)
             and item.get("round") == review_round
+            and item.get("cycle", 1) == cycle
             and item.get("reason") == "review_extra"
             and item.get("status") == "waiting"
             and (item.get("review_key") or item.get("unit")) == review_key
@@ -1908,13 +1915,18 @@ def cmd_ask_extra_round(args) -> int:
         if pending:
             die(
                 "já existe pergunta review_extra pendente para "
-                f"{review_key} rodada {review_round} ({pending[0].get('question_id') or pending[0].get('id')})"
+                f"{review_key} rodada {review_round} ciclo {cycle} "
+                f"({pending[0].get('question_id') or pending[0].get('id')})"
             )
         now = now_local()
-        qid = f"rex-{slugify(review_key)}-r{review_round}-{uuid.uuid4().hex[:8]}"
+        qid = (
+            f"rex-{slugify(review_key)}-c{cycle}-r{review_round}-"
+            f"{uuid.uuid4().hex[:8]}"
+        )
         question_text = question_text or (
-            f"Aprovar a rodada extra {review_round} de revisão de {review_key}? "
-            "Responda com o texto literal da sua aprovação; 'continue'/'pode seguir' não vale."
+            f"Aprovar a rodada extra {review_round} (ciclo {cycle}) de revisão de "
+            f"{review_key}? Responda com o texto literal da sua aprovação; "
+            "'continue'/'pode seguir' não vale."
         )
         record = {
             "question_id": qid,
@@ -1923,6 +1935,7 @@ def cmd_ask_extra_round(args) -> int:
             "kind": "review_extra",
             "unit": base_unit,
             "review_key": review_key,
+            "cycle": cycle,
             "round": review_round,
             "question": question_text,
             "status": "waiting",
@@ -1937,6 +1950,7 @@ def cmd_ask_extra_round(args) -> int:
             "checklist": [],
             "since": now,
             "unit": review_key,
+            "cycle": cycle,
             "round": review_round,
             "question_id": qid,
         }
@@ -1946,7 +1960,8 @@ def cmd_ask_extra_round(args) -> int:
     log_line(
         run_dir,
         "wait",
-        f"pergunta review_extra aberta para {review_key} rodada {review_round} ({qid})",
+        f"pergunta review_extra aberta para {review_key} rodada {review_round} "
+        f"ciclo {cycle} ({qid})",
     )
     print(
         json.dumps(
@@ -1954,6 +1969,7 @@ def cmd_ask_extra_round(args) -> int:
                 "action": "ask-extra-round",
                 "question_id": qid,
                 "unit": review_key,
+                "cycle": cycle,
                 "round": review_round,
                 "status": "waiting_user",
                 "waiting": waiting,
@@ -2750,6 +2766,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("--unit", required=True)
     p_ask.add_argument("--step", help="etapa do bug (ou use --unit ID#ETAPA)")
     p_ask.add_argument("--round", type=int, required=True)
+    p_ask.add_argument(
+        "--cycle", type=int, help="ciclo de revisão (padrão: ciclo atual de state.reviews)"
+    )
     p_ask.add_argument("--question", help="texto específico da pergunta ao autor")
     p_ask.set_defaults(func=cmd_ask_extra_round)
 
