@@ -85,6 +85,7 @@ RUNTIME_FILES = (
     "sk_muse_runner.py",
     "sk_codex_runner.py",
     "sk_claude_runner.py",
+    "sk_dsh_runner.py",
     "sk_quota.py",
     "sk_sentinel.py",
     "sk_unit.py",
@@ -893,6 +894,9 @@ CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
 ANTIGRAVITY_MODEL = re.compile(r"gemini-[a-z0-9][a-z0-9.-]*")
 ANTIGRAVITY_SUFFIX = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
 ANTIGRAVITY_EFFORTS = ("low", "medium", "high", "xhigh")
+# Runner DSH headless: modelo provider/model (como o OpenCode) e esforços do DSH.
+DSH_MODEL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+")
+DSH_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 def validate_profile(
@@ -977,11 +981,12 @@ def validate_profile(
             (spec["runner"] in ("codex", "claude") and harness == "opencode")
             or (spec["runner"] in ("codex", "opencode") and harness == "claude")
             or (spec["runner"] == "codex" and harness in ("dsh", "muse"))
-            or spec["runner"] == "antigravity"
+            or spec["runner"] in ("antigravity", "dsh")
         ):
             raise ValueError(
-                "arbiter: nativo (Claude Code, Codex), runner: codex (Claude Code, OpenCode), "
-                "runner: opencode (Claude Code) ou runner: claude (OpenCode)"
+                "arbiter: nativo (Claude Code, Codex), runner: codex "
+                "(Claude Code, OpenCode, DSH, Muse), runner: opencode (Claude Code), "
+                "runner: claude (OpenCode), runner: antigravity ou runner: dsh"
             )
         if "runner" not in (spec or {}):
             continue
@@ -1010,6 +1015,22 @@ def validate_profile(
                     "runner: antigravity só em papéis externos (nunca o orquestrador), com "
                     "modelo Gemini base sem sufixo de esforço (ex.: gemini-4-hydrogen) e effort "
                     f"em {', '.join(ANTIGRAVITY_EFFORTS)}"
+                )
+            continue
+        if spec["runner"] == "dsh":
+            # Runner DSH headless: qualquer papel externo (implementador, revisor, árbitro,
+            # fallback) em qualquer harness; nunca o orquestrador. O modelo segue o formato
+            # provider/model do OpenCode (ex.: opencode-go/deepseek-v4.1-flash) e o esforço
+            # válido é o do DSH (low..max; o default da base usa max/medium/high).
+            if (
+                role in ("orchestrator", "orchestrator_risk")
+                or not DSH_MODEL.fullmatch(model)
+                or spec.get("effort") not in DSH_EFFORTS
+            ):
+                raise ValueError(
+                    "runner: dsh só em papéis externos (nunca o orquestrador), com modelo "
+                    "provider/model (ex.: opencode-go/deepseek-v4.1-flash) e effort em "
+                    f"{', '.join(DSH_EFFORTS)}"
                 )
             continue
         if spec["runner"] == "muse":

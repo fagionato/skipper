@@ -32,7 +32,7 @@ HARNESSES = ("claude", "codex", "opencode", "dsh", "muse")
 LEVELS = ("normal", "complexo")
 ROLES = ("orchestrator", "implementer", "reviewer", "arbiter", "implementer_fallback")
 OVERRIDE_FIELDS = ("model", "effort", "runner")
-RUNNERS = ("opencode", "codex", "claude", "muse", "antigravity")
+RUNNERS = ("opencode", "codex", "claude", "muse", "antigravity", "dsh")
 EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
 # Única exceção de família da tabela §6.2, pinada nos modelos exatos:
 # (harness, nível, papel, modelo do implementador, modelo do papel).

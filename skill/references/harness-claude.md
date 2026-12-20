@@ -2,7 +2,9 @@
 
 Leia se o harness é Claude Code. Com `runner: opencode` no perfil leia também
 [`runner-opencode.md`](runner-opencode.md); com `runner: codex`, [`runner-codex.md`](runner-codex.md);
-com `runner: muse`, [`runner-muse.md`](runner-muse.md).
+com `runner: muse`, [`runner-muse.md`](runner-muse.md); com `runner: dsh`, leia
+[`runner-dsh.md`](runner-dsh.md) (papéis externos no DSH headless — não lance
+`dsh --profile headless` à mão).
 A parte comum está em [`harness-e-modelos.md`](harness-e-modelos.md); o contrato de cota nos três
 harnesses e no Muse está em [`cotas-e-pausa.md`](cotas-e-pausa.md). Comandos usam
 `S="$SKIPPER_DIR/scripts"` (ver `../SKILL.md` §0).
@@ -93,7 +95,9 @@ pelo `runner-opencode.md`. O fallback normal é o `skipper-implementador` nativo
   devolvido pela ferramenta `Agent`; se não for possível retomá-la, abra outro
   `skipper-implementador` com os achados aceitos e o estado real da worktree. Revisor e árbitro são
   sempre instância nova por rodada/chamada.
-- **Runner externo:** grave o prompt do template em arquivo e lance o runner em segundo plano
+- **Runner externo:** grave o prompt do template em arquivo e lance o runner correspondente
+  (`runner-opencode.md`, `runner-codex.md`, `runner-claude.md`, `runner-muse.md`,
+  `runner-antigravity.md` ou `runner-dsh.md`) em segundo plano
   (`run_in_background: true` no Bash), sem polling. Para aguardar um PID externo por evento, use
   `sk_wait.py`, também em segundo plano, ou aguarde a notificação de término do processo:
 
