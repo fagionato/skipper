@@ -36,8 +36,11 @@ O DSH headless não aceita flags de modelo/esforço: o modelo real é aplicado p
 passado em `--patch` (por exemplo o patch do provider/modelo/esforço do papel). O caminho do
 patch é **parâmetro/config** do run, nunca caminho fixo no repositório do Skipper; o runner
 valida que o arquivo existe, repassa `--patch <arquivo>` ao `dsh` e registra na evidência o
-modelo/esforço **pedidos** (o stream do DSH não informa o modelo efetivo). Sem `--patch` o DSH
-usa o perfil headless padrão.
+modelo/esforço **pedidos** (o stream do DSH não informa o modelo efetivo). `--patch` é
+**obrigatório** no `run` e no `probe` quando há modelo/esforço (`--run` ou
+`--model/--effort`); sem ele o runner recusa com saída `2` (só o `probe` mínimo, sem
+modelo/esforço, dispensa o patch). A evidência nunca registra `verification.match: true` sem
+overlay aplicado.
 
 ## Probe antes do `init`
 
@@ -48,26 +51,30 @@ python3 "$S/sk_dsh_runner.py" probe --run "$RUN_DIR" --role reviewer --patch "$P
 ```
 
 `probe` confere que o `dsh` está instalado (no `PATH` ou em `SKIPPER_DSH`) e roda uma execução
-mínima `dsh --profile headless --json --permission-mode read-only --approval-policy never`, em
-diretório temporário (ou em `--worktree`, quando informada), pedindo apenas `OK`. Exige evento
-`final` com texto contendo `OK` e processo sem erro. Sem `--run` nem `--model/--effort`, só
-confere o binário e a execução mínima. Saída `0` com `status: ok` libera; `1` é falha de
-execução/resposta; `2` é uso/perfil inválido. `ok: false` ou saída `2` é erro de
-capacidade/perfil: mostre o check que falhou e peça decisão ao autor, sem trocar modelo sozinho.
+mínima `dsh --profile headless [--patch "$PATCH"] --json --permission-mode read-only
+--approval-policy never`, em diretório temporário (ou em `--worktree`, quando informada),
+pedindo apenas `OK`. Exige evento `final` com `reason.kind == "completed"` e texto contendo
+`OK` e processo sem erro. Sem `--run` nem `--model/--effort`, só confere o binário e a execução
+mínima (sem patch); com qualquer um deles, `--patch` é obrigatório. Saída `0` com `status: ok`
+libera; `1` é falha de execução/resposta; `2` é uso/perfil inválido. `ok: false` ou saída `2`
+é erro de capacidade/perfil: mostre o check que falhou e peça decisão ao autor, sem trocar
+modelo sozinho.
 
 ## Invocação do `run`
 
 O runner executa, na worktree da unidade:
 
 ```text
-dsh --profile headless [--patch <patch.yml>] --json [--session-id <id>] \
+dsh --profile headless --patch <patch.yml> --json [--session-id <id>] \
   --permission-mode <workspace-write|read-only> --approval-policy never \
-  --add-dir <git-common-dir> [--add-dir <extra>]... -
+  [--add-dir <git-common-dir> [--add-dir <extra>]...] -
 ```
 
-O prompt é o arquivo de `--prompt-file` enviado pelo **stdin** (`-`), nunca no argv. O
-`git-common-dir` da worktree entra automaticamente em `--add-dir` (commits/estado do Git), mais
-os `--add-dir` explícitos; todas as execuções usam `--approval-policy never`.
+O prompt é o arquivo de `--prompt-file` enviado pelo **stdin** (`-`), nunca no argv. Em papéis
+de escrita (`workspace-write`), o `git-common-dir` da worktree entra automaticamente em
+`--add-dir` (commits/estado do Git), mais os `--add-dir` explícitos; em papéis somente leitura
+nenhum `--add-dir` é passado e `--add-dir` explícito é recusado com saída `2`. Todas as
+execuções usam `--approval-policy never` e `--patch` obrigatório.
 
 ### Implementador e corretor (escrita)
 
@@ -112,11 +119,13 @@ python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role arbiter_risk --unit <I
 
 - Papéis: `reviewer`, `reviewer_risk`, `arbiter`, `arbiter_risk`.
 - Modo: `--permission-mode read-only`; **sessão nova sempre** — `--session-id` é recusado
-  (saída 2). Não reutilize sessão entre rodadas/chamadas de revisão/arbitragem.
-- A worktree é fotografada antes/depois (`head`, `branch`, `dirty_files`/`dirty_paths`); qualquer
-  mudança de HEAD, branch ou arquivos sujos invalida a execução (`status: failed`, saída `1`) e é
-  reportada no problema `papel somente leitura alterou a worktree`. Worktree suja antes do início
-  aparece em `git_before` (e reprova a prova de `review-final`).
+  (saída 2); `--add-dir` também é recusado (saída 2) e o `git-common-dir` não é passado. Não
+  reutilize sessão entre rodadas/chamadas de revisão/arbitragem.
+- A worktree é fotografada antes/depois (`head`, `branch`, `dirty_files`/`dirty_paths` e
+  `dirty_hashes`, o SHA-256 do conteúdo dos arquivos sujos/não rastreados); qualquer mudança de
+  HEAD, branch, arquivo sujo ou conteúdo de arquivo já sujo invalida a execução (`status:
+  failed`, saída `1`) e é reportada no problema `papel somente leitura alterou a worktree`.
+  Worktree suja antes do início aparece em `git_before` (e reprova a prova de `review-final`).
 
 ## Evidência, entrega e saída
 
@@ -127,21 +136,24 @@ Em `--out-dir` (padrão: diretório pai da worktree), por execução:
 - `dsh-<unidade>-<papel>-<timestamp>.md` — texto do evento `final` (`text`/`content`);
 - `dsh-<unidade>-<papel>-<timestamp>.json` — evidência com `sessionId`, `status`, `role`,
   `unit`, `model_requested`, `effort_requested`, `mode`, `patch`, `argv` (sem prompt),
-  `started_at`/`finished_at`/`elapsed_seconds`, `git_before`/`git`, `usage` agregado com o
-  parser de eventos do `sk_metrics.py`, `problems`, `verification` (`match`, método
+  `started_at`/`finished_at`/`elapsed_seconds`, `git_before`/`git` (com `dirty_hashes`),
+  `usage` agregado com o parser de eventos do `sk_metrics.py`, `problems`, `verification`
+  (`match` — só verdadeiro com `--patch` aplicado, final `completed`, sem problemas —, método
   `requested-model+dsh-final`, modelo/esforço pedidos) e `final_text`;
 - com `--delivery-file <json>` (`{review_id, candidate}` da tentativa aberta por
   `review-final --start`), `dsh-<unidade>-<papel>-<timestamp>-final-result.json` com a evidência
   mais o campo `delivery`, aceito por `review-final --finish --result` (mesmo formato do runner
   Antigravity).
 
-Saída: `0` quando o processo do `dsh` termina sem erro, há evento `final` concluído com texto
-não vazio, há `sessionId` e (nos papéis somente leitura) a worktree ficou inalterada; `1` em
-falha (sem evento `final`, relatório vazio, `reason.kind` diferente de `completed`, código de
-saída diferente de zero, timeout ou worktree alterada por papel somente leitura); `2` em uso ou
-perfil inválido (inclusive `--run` sem `runner: dsh` no papel, `--session-id` em revisor/árbitro,
-modelo/esforço inválidos ou `--patch`/prompt/delivery inválidos). `--dry-run` imprime argv, cwd,
-modo e tag sem executar nem gravar evidência.
+Saída: `0` quando o processo do `dsh` termina sem erro, há evento `final` com
+`reason.kind == "completed"` e texto não vazio, há `sessionId` e (nos papéis somente leitura) a
+worktree ficou inalterada; `1` em falha (sem evento `final`, `reason` ausente ou `kind`
+diferente de `completed`, relatório vazio, código de saída diferente de zero, timeout ou
+worktree alterada por papel somente leitura — inclusive conteúdo de arquivo já sujo); `2` em
+uso ou perfil inválido (inclusive `--run` sem `runner: dsh` no papel, `--session-id` ou
+`--add-dir` em revisor/árbitro, `--patch` ausente onde é obrigatório, modelo/esforço inválidos
+ou prompt/delivery inválidos). `--dry-run` imprime argv, cwd, modo e tag sem executar nem gravar
+evidência.
 
 ## Limites conhecidos
 
@@ -149,8 +161,9 @@ modo e tag sem executar nem gravar evidência.
   o evento `final` não traz o modelo aplicado; a evidência registra o modelo/esforço **pedidos**
   e o overlay `--patch` é a configuração que os aplica. Divergência de modelo/esforço do perfil
   ou do patch é falha de perfil (`waiting_user`), nunca troca silenciosa.
-- O `--patch` deve ser fornecido pelo run/adaptador; ele não é versionado no repositório do
-  Skipper nem tem caminho privado embutido no código.
+- O `--patch` deve ser fornecido pelo run/adaptador (obrigatório no `run` e no `probe` com
+  modelo/esforço); ele não é versionado no repositório do Skipper nem tem caminho privado
+  embutido no código.
 - Sem guarda de cota nem pausa automática antes de estourar cota (mesmo limite do runner
   Antigravity): erro de cota aparece como falha da execução e segue o runbook.
 - O stream `--json` do DSH é uma projeção com limites (o `final` é lossless; os demais eventos
