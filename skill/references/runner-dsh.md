@@ -167,11 +167,12 @@ ou prompt/delivery inválidos); `4` em limite/cota detectado no stream/stderr (`
   embutido no código.
 - Sem guarda preventiva de cota nem pausa automática antes de estourar cota (mesmo limite do
   runner Antigravity). Limite/cota que estoura no meio da execução é classificado pelo
-  `sk_quota.classify_limit` a partir dos eventos de erro/`final` falho e do stderr (com
-  `provider: dsh`), grava `limit` na evidência e sai `4`; o orquestrador registra a espera pelo
-  reset com `wait-limit` e relança o mesmo passo/papel/modelo/sessão (runbook §3 e
-  [`cotas-e-pausa.md`](cotas-e-pausa.md)). Erros sem assinatura de limite continuam falha
-  genérica (`1`).
+  `sk_quota.classify_limit` só a partir de eventos de erro do provedor, do `reason` de falha do
+  `final` (sem `text`/`content`) e do stderr (com `provider: dsh`); texto final/relatório do
+  agente, eventos sem tipo de erro e problemas locais não classificam. Grava `limit` na evidência
+  e sai `4`; o orquestrador registra a espera pelo reset com `wait-limit` e relança o mesmo
+  passo/papel/modelo/sessão (runbook §3 e [`cotas-e-pausa.md`](cotas-e-pausa.md)). Erros sem
+  assinatura de limite continuam falha genérica (`1`).
 - O stream `--json` do DSH é uma projeção com limites (o `final` é lossless; os demais eventos
   têm teto de bytes). O runner grava o stream bruto e não tenta reconstruir a sessão.
 - A adoção por `--session-id` exige a mesma worktree/cwd; a sessão não é retomada por outro

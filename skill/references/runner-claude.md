@@ -84,9 +84,10 @@ sem atividade encerra como `stalled`; `--out-dir` grava a evidência fora do run
 no probe); `10` = cota bloqueada (`quota_paused`, sem iniciar modelo); `20` = run parado
 (`run_stopped`). O classificador cobre o erro nativo `Agent terminated early due to an API
 error: You've hit your 5-hour limit · resets 4:40pm (America/Sao_Paulo) ... (error type
-rate_limit, HTTP 429, ...)` (resultado de erro, eventos de erro ou stderr): `limit.kind:
-rate_limit`, `provider: claude` e `reset_at` ISO com offset (dia seguinte quando o horário já
-passou); use `wait-limit`/runbook §3 para transformar em espera pelo reset.
+rate_limit, HTTP 429, ...)` (resultado de erro de API/provedor, eventos de erro ou stderr):
+`limit.kind: rate_limit`, `provider: claude` e `reset_at` ISO com offset (dia seguinte quando o
+horário já passou); texto final/relatório do agente em `max_turns` e problemas locais não
+classificam. Use `wait-limit`/runbook §3 para transformar em espera pelo reset.
 
 ## Isolamento, limites e verificação
 

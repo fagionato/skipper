@@ -213,14 +213,21 @@ python3 "$S/sk_quota.py" classify --file <texto-ou-evento.json> [--provider <dic
   reset `resets_at`/`resetsAt` — o mesmo formato de reset em segundos/milissegundos dos leitores
   nativos); eventos do Codex (`turn.failed`/`error` com mensagem de usage/rate limit, 429 ou
   `resetsAt`, inclusive `try again at`); eventos/erros do DSH (stream `--json` e stderr, com o
-  provider do runner como dica) e erros do Muse. Reset relativo `Resets in 163h43m41s` (dias,
-  horas, minutos, segundos) é somado ao instante atual.
+  provider do runner como dica) e erros do Muse. Não há casamento por palavra solta: exige-se
+  assinatura de exaustão/limite (`quota reached`/`exceeded`/`exhausted`, `individual quota`,
+  `insufficient_quota`, `provider.quota`, `rate_limit` com exaustão/HTTP 429/hit your ... limit,
+  `RESOURCE_EXHAUSTED`) ou status/HTTP 429 estruturado; `AGY_ERROR`/`antigravity` sozinhos não
+  classificam (ex.: 404 ou falha de config). Reset relativo soma todas as partes, inclusive com
+  conjunções (`2 hours and 30 minutes`, `163h43m41s`), e ISO inline em texto livre (`resets at
+  2026-12-20T16:40:00-03:00`) é parseado com o fuso do próprio valor.
 - Os runners (`sk_antigravity_runner`, `sk_dsh_runner`, `sk_claude_runner`, `sk_codex_runner`,
-  `sk_opencode_runner`, `sk_muse_runner`) classificam a falha com esse helper e **saem com código
-  próprio `4`**, gravando `limit` (o objeto acima, ou `null` quando não é limite) na evidência
-  `*.json`/resultado e no JSON de saída; `status` continua `failed`. Os probes também devolvem
-  `limit` e saem `4` quando a falha é limite. Código `1` segue genérico, `2` uso/perfil, `10`
-  cota preventiva bloqueada, `20` run parado.
+  `sk_opencode_runner`, `sk_muse_runner`) classificam **só a fonte de erro do provedor** (erro
+  estruturado, stderr do CLI ou evento de erro do provedor) — nunca o texto final/relatório do
+  agente nem problemas locais (somente leitura violada, ação negada, `max_turns`/`max_steps`,
+  worktree alterada) — e **saem com código próprio `4`**, gravando `limit` (o objeto acima, ou
+  `null` quando não é limite) na evidência `*.json`/resultado e no JSON de saída; `status`
+  continua `failed`. Os probes também devolvem `limit` e saem `4` quando a falha é limite. Código
+  `1` segue genérico, `2` uso/perfil, `10` cota preventiva bloqueada, `20` run parado.
 - **Espera e retomada automática** (`sk_state.py`):
 
   ```bash
@@ -252,10 +259,12 @@ python3 "$S/sk_quota.py" classify --file <texto-ou-evento.json> [--provider <dic
   `status: waiting_user` (dispara `needs_user`). O autor responde por `resume --answer-file`
   normal; a resposta não vira aprovação de rodada extra (D7) e a retomada manual continua sujeita
   a D5; o modelo/perfil confirmados não são alterados.
-- O watchdog do OpenCode não injeta retomada antes de `waiting.reset_at_epoch` e, ao retomar
-  depois do reset, consome a espera expirada; a sentinela não acusa estagnação durante a espera
-  e alerta `limit_wake_missed` se o reset vencer sem sinal de vida. A guarda preventiva de cota do
-  Gemini (pausar antes de estourar) continua **fora** (decisão do autor, 2026-12-19).
+- O watchdog do OpenCode não injeta retomada antes de `waiting.reset_at_epoch` e só limpa uma
+  espera de limite expirada depois do POST de retomada ter sucesso (falha de POST preserva
+  `waiting`); `reset_at_epoch` ausente, inválido ou zero faz fail closed (`invalid_limit`, sem
+  tratar o run como ocioso), coerente com o `claim`. A sentinela não acusa estagnação durante a
+  espera e alerta `limit_wake_missed` se o reset vencer sem sinal de vida. A guarda preventiva de
+  cota do Gemini (pausar antes de estourar) continua **fora** (decisão do autor, 2026-12-19).
 
 ## Validação
 

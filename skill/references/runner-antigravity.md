@@ -58,5 +58,7 @@ python3 "$SKIPPER_DIR/scripts/sk_antigravity_runner.py" run --run "$RUN_DIR" --r
   `AGY_ERROR`/`RESOURCE_EXHAUSTED` 429 no stderr) pelo `sk_quota.classify_limit`, grava
   `limit` (`kind: quota`, `provider: antigravity`, `reset_at` relativo convertido para ISO com
   timezone) e sai `4` para o orquestrador registrar a espera pelo reset (`wait-limit`) em vez
-  de falha genérica; trate pelo runbook §3 e por [`cotas-e-pausa.md`](cotas-e-pausa.md) §
-  Limite/cota no meio do passo.
+  de falha genérica; só a fonte de erro do provedor (`status`/`error` do `agy` ou stderr do
+  CLI) entra no classificador — `response`/relatório do agente e problemas locais (somente
+  leitura violada, ação negada) nunca viram limite. Trate pelo runbook §3 e por
+  [`cotas-e-pausa.md`](cotas-e-pausa.md) § Limite/cota no meio do passo.
