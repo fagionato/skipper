@@ -20,6 +20,7 @@ não troca modelos.
 | `runner: claude` | [`runner-claude.md`](runner-claude.md) |
 | `runner: muse` | [`runner-muse.md`](runner-muse.md) |
 | `runner: antigravity` | [`runner-antigravity.md`](runner-antigravity.md) |
+| `runner: dsh` | [`runner-dsh.md`](runner-dsh.md) |
 | sem `runner` | subagente nativo do harness (definição do agente ou `spawn`/ferramenta nativa) |
 
 O desenho dos níveis, da tabela e de D1/D2 está em `docs/DESIGN.md` §6.1–§6.2. A tabela

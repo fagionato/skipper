@@ -72,6 +72,7 @@ CANONICAL="$(dirname "$GIT_COMMON")"            # checkout principal do projeto
    - `references/runner-claude.md` (S6d)
    - `references/runner-muse.md` (S6d)
    - `references/runner-antigravity.md` (Gemini via `agy`, qualquer papel externo)
+   - `references/runner-dsh.md` (DSH headless, qualquer papel externo)
 9. `references/doctor.md` — diagnóstico do adaptador/ambiente (`sk_doctor.py`), instalação
    (`install.sh`) e correções com caminho absoluto.
 
