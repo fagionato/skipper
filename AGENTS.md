@@ -9,10 +9,12 @@ Skipper**. Para **usar** o Skipper num projeto, o contrato é `skill/SKILL.md`.
 |---|---|
 | Desenho, premissas, fases S0–S10 e decisões do autor | [`docs/DESIGN.md`](docs/DESIGN.md) |
 | **Estado atual, lacunas conhecidas e backlog priorizado** | [`docs/DESIGN.md` §14](docs/DESIGN.md#14-estado-atual-e-backlog) |
-| Instalação, doctor e primeiro run | [`README.md`](README.md) |
+| Instalação, `/skipper doctor` e primeiro run | [`README.md`](README.md) |
+| Doctor (`init`/`check`/`env`/`plan`/`apply`), fluxo do `/skipper doctor` e `install.sh` | [`skill/references/doctor.md`](skill/references/doctor.md) |
 | Contrato da skill (o que o orquestrador faz) | [`skill/SKILL.md`](skill/SKILL.md) |
 | Pipeline por unidade, entrega, estado/retomada, cotas, handoffs | `skill/references/*.md` (índice no `SKILL.md` §1) |
 | Harness ↔ runner ↔ referência | [`skill/references/harness-e-modelos.md`](skill/references/harness-e-modelos.md) |
+| Runners externos (`opencode`, `codex`, `claude`, `muse`, `antigravity`, `dsh`) | `skill/references/runner-*.md`, incluindo [`runner-dsh.md`](skill/references/runner-dsh.md) e [`runner-antigravity.md`](skill/references/runner-antigravity.md) |
 | Tabela global de perfis por papel | [`profiles/agents.toml`](profiles/agents.toml) |
 | Probes de CLIs externas | [`docs/probes/`](docs/probes/) |
 
@@ -51,10 +53,30 @@ cd <worktree>/scripts && python3 -m unittest discover -s tests -t .
 ## Como adicionar um runner externo (modelo de referência: `sk_antigravity_runner.py`)
 
 1. `sk_profiles.py`: família do modelo em `model_family` e nome em `RUNNERS`.
-2. `sk_state.py` `validate_profile`: regra de papéis/modelo/esforço do runner (e exceção no bloco
-   do `arbiter`, se valer para árbitro).
-3. `scripts/sk_<runner>_runner.py` com `run` e `probe`: papéis somente leitura conferem a worktree
-   antes/depois; evidência JSON + texto final no `--out-dir`; `--delivery-file` para revisão final
-   Android (formato aceito por `review-final --finish`).
-4. `skill/references/runner-<runner>.md` + linha em `harness-e-modelos.md` + item no `SKILL.md` §1.
-5. Testes com CLI falsa e probe real documentado no PR.
+2. `sk_state.py`: regra de papéis/modelo/esforço do runner em `validate_profile` (e exceção no bloco
+   do `arbiter`, se valer para árbitro) e o script na tupla `RUNTIME_FILES` (cópia de runtime do
+   `arm`; o `install.sh` confere o checkout contra ela).
+3. `scripts/sk_<runner>_runner.py` com `run`, `probe` e `check_model(model, effort)`:
+   - papéis somente leitura conferem a worktree antes/depois; evidência JSON + texto final no
+     `--out-dir`; `--dry-run` mostra o argv sem executar;
+   - `check_model` é a validação de modelo/esforço usada pelo override por papel só no run (F5):
+     `sk_profiles.py resolve --override role=...,model=...,effort=...[,runner=...]` revalida pelo
+     runner declarado e o perfil grava `override: true`/`override_reason`; modelo de família
+     desconhecida só passa com runner declarado (`unknown:<prefixo>`), a regra de família continua
+     valendo e `orchestrator`/`orchestrator_risk` não aceitam override (D2/D6). O runner recusa
+     uso/papel/harness/modelo inválido com saída `2`;
+   - limite/cota vira espera (F4): o runner classifica **só** a fonte de erro do provedor com
+     `sk_quota.classify_limit` (nunca texto final/relatório do agente nem problemas locais), grava
+     `limit` (com `reset_at`/provider/kind) na evidência e no JSON de saída e sai `4` — inclusive no
+     `probe`; o orquestrador chama `sk_state.py wait-limit` e retoma o mesmo passo/papel/modelo no
+     reset. Erros sem assinatura de limite continuam falha genérica (`1`);
+   - `--delivery-file <json>` (`{review_id, candidate}` da tentativa aberta por
+     `review-final --start`) gera `*-final-result.json` com a evidência + `delivery`, no formato
+     aceito por `review-final --finish --result` (revisão final Android).
+4. `sk_doctor.py`: incluir CLI e script em `RUNNER_CLIS`, o comando do probe em
+   `_runner_probe_command` e o CLI na lista de presença do `env` (o `env --probe` mostra o que falta
+   e roda o probe dos instalados).
+5. `skill/references/runner-<runner>.md` + linha em `harness-e-modelos.md` + item no `SKILL.md` §1.
+6. Testes com CLI falsa (sucesso, falha, uso/perfil inválido saída `2`, limite/código `4`,
+   `check_model`/override, `--delivery-file`, papel somente leitura que altera a worktree) e probe
+   real documentado no PR, nunca na suíte; rode a suíte completa antes do PR.
