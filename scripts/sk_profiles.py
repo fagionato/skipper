@@ -13,11 +13,13 @@ Uso:
 normal ficam com o nome do papel e os do nível complexo ganham o sufixo `_risk`. O perfil gravado
 traz `table_version`/`table_digest` para os runs antigos continuarem lendo o que gravaram.
 `--override` (repetível) e `--override-file` aplicam override pontual por papel só neste run,
-sobre o perfil resolvido; o papel ganha `override: true`, `override_reason` (texto do autor) e o
-override é revalidado por `sk_state.validate_profile` (regras do runner, família e validação de
-modelo/esforço do próprio runner). Família desconhecida só é aceita em override com runner
-declarado que valide o modelo; ela é registrada como `unknown:<prefixo>`. Nunca altera a tabela
-nem o adaptador. `check-orchestrator` (D2) nunca recusa: divergência vira `status: warn` com
+sobre o perfil resolvido; o papel ganha `override: true`, `override_reason` (texto do autor,
+obrigatório) e o override é revalidado por `sk_state.validate_profile` (regras do runner, família
+e validação de modelo/esforço do próprio runner). `orchestrator`/`orchestrator_risk` não aceitam
+override (D2/D6). Família desconhecida só é aceita em override validado pelo runner (com runner
+declarado; ou nativo do harness OpenCode pelo `check_model` do OpenCode); ela é registrada como
+`unknown:<prefixo>`. Nunca altera a tabela nem o adaptador. `check-orchestrator` (D2) nunca
+recusa: divergência vira `status: warn` com
 saída 0. O orquestrador da tabela é o **recomendado**; o efetivo é a sessão detectada em toda
 invocação manual e gravada em `state.orchestrator` (D6).
 Falha fechado (saída 2 citando a chave) para harness/papel desconhecido, override inválido e
@@ -44,7 +46,6 @@ OVERRIDE_FIELDS = ("model", "effort", "runner")
 RUN_OVERRIDE_FIELDS = ("role", "model", "effort", "runner", "reason")
 RUNNERS = ("opencode", "codex", "claude", "muse", "antigravity", "dsh")
 EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
-DEFAULT_OVERRIDE_REASON = "pedido do autor"
 _OVERRIDE_PAIR_RE = re.compile(r"(?:^|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 # Única exceção de família da tabela §6.2, pinada nos modelos exatos:
 # (harness, nível, papel, modelo do implementador, modelo do papel).
@@ -277,8 +278,13 @@ def _family_pair_allowed(harness, level, role, impl_model, other_model) -> bool:
     return (harness, level, role, impl_model, other_model) in FAMILY_EXCEPTIONS
 
 
-def _role_family(spec: dict, key: str) -> str:
-    """Família do papel; família desconhecida exige override com runner que valide o modelo."""
+def _role_family(harness: str, spec: dict, key: str) -> str:
+    """Família do papel; família desconhecida exige override validado pelo runner.
+
+    Fora do harness OpenCode o override precisa declarar `runner` que valide o modelo; no
+    harness OpenCode o papel nativo (sem `runner`) é validado pelo `check_model` do próprio
+    OpenCode (o `runner: opencode` continua recusado nesse harness pela regra de papéis).
+    """
     if not isinstance(spec, dict):
         raise ProfileError(f"{key} sem especificação de papel")
     model = spec.get("model")
@@ -287,17 +293,28 @@ def _role_family(spec: dict, key: str) -> str:
     except ProfileError as exc:
         raise ProfileError(f"família inválida em {key}: {exc}") from exc
     if family.startswith("unknown:"):
-        runner = spec.get("runner")
-        if spec.get("override") is not True or not isinstance(runner, str) or not runner:
+        if spec.get("override") is not True:
             raise ProfileError(
                 f"família desconhecida do modelo {model!r} em {key}: "
-                "só override de papel com runner declarado e validado pelo runner "
-                "aceita família desconhecida"
+                "só override de papel aceita família desconhecida"
             )
-        try:
-            validate_runner_model(runner, model, spec.get("effort"), role=key)
-        except ProfileError as exc:
-            raise ProfileError(str(exc)) from exc
+        runner = spec.get("runner")
+        if isinstance(runner, str) and runner:
+            try:
+                validate_runner_model(runner, model, spec.get("effort"), role=key)
+            except ProfileError as exc:
+                raise ProfileError(str(exc)) from exc
+        elif harness == "opencode":
+            try:
+                validate_runner_model("opencode", model, spec.get("effort"), role=key)
+            except ProfileError as exc:
+                raise ProfileError(str(exc)) from exc
+        else:
+            raise ProfileError(
+                f"família desconhecida do modelo {model!r} em {key}: "
+                "exige runner declarado que valide o modelo (no harness opencode o papel "
+                "nativo é validado pelo check_model do OpenCode)"
+            )
         recorded = spec.get("family")
         if recorded is not None and recorded != family:
             raise ProfileError(
@@ -315,13 +332,13 @@ def _check_family_pairs(harness: str, level: str, roles: dict) -> None:
 
     A única exceção é a tupla pinada em `FAMILY_EXCEPTIONS`; qualquer outro par da
     mesma família (inclusive vindo da própria tabela base) é erro citando as chaves.
-    Família desconhecida (`unknown:<prefixo>`) só passa em override com runner que valide
-    o modelo; nunca é igual a uma família conhecida, mas dois papéis com o mesmo
-    `unknown:<prefixo>` são da mesma família.
+    Família desconhecida (`unknown:<prefixo>`) só passa em override validado pelo runner
+    (com runner declarado; ou nativo do harness OpenCode); nunca é igual a uma família
+    conhecida, mas dois papéis com o mesmo `unknown:<prefixo>` são da mesma família.
     """
     prefix = f"agents.{harness}.{level}"
     families = {
-        role: _role_family(spec, f"{prefix}.{role}")
+        role: _role_family(harness, spec, f"{prefix}.{role}")
         for role, spec in roles.items()
         if isinstance(spec, dict)
     }
@@ -418,8 +435,20 @@ def _normalize_override_entry(raw, *, default_role=None, default_reason=None) ->
             f"runner inválido no override: {clean['runner']!r} "
             f"(esperado {', '.join(RUNNERS)} ou vazio para nativo)"
         )
-    reason = clean.get("reason") or str(default_reason or "").strip()
-    clean["reason"] = reason or DEFAULT_OVERRIDE_REASON
+    if "reason" in clean:
+        if not clean["reason"]:
+            raise ProfileError(
+                f"motivo do override do papel {clean['role']!r} não pode ser vazio"
+            )
+        reason = clean["reason"]
+    else:
+        reason = str(default_reason or "").strip()
+        if not reason:
+            raise ProfileError(
+                f"override do papel {clean['role']!r} exige motivo explícito do autor "
+                "(--override-reason ou reason/override_reason no JSON)"
+            )
+    clean["reason"] = reason
     return clean
 
 
@@ -519,6 +548,10 @@ def collect_run_overrides(
     default_reason = (
         str(reason).strip() if isinstance(reason, str) and reason.strip() else file_reason
     )
+    if not raw_entries:
+        if default_reason:
+            raise ProfileError("--override-reason exige --override ou --override-file")
+        return []
     return [
         _normalize_override_entry(entry, default_reason=default_reason)
         for entry in raw_entries
@@ -561,6 +594,12 @@ def apply_overrides_to_profile(
         if role in seen:
             raise ProfileError(f"override repetido para o papel {role!r} em {key}")
         seen.add(role)
+        if role in ("orchestrator", "orchestrator_risk"):
+            raise ProfileError(
+                f"override de {role!r} recusado em {key} (D2/D6): o orquestrador é sempre a "
+                "sessão que invocou a skill, detectado em state.orchestrator; a tabela só "
+                "recomenda"
+            )
         if role not in roles or not isinstance(roles[role], dict):
             raise ProfileError(
                 f"override de papel desconhecido {role!r} em {key} "

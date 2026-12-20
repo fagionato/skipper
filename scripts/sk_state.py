@@ -936,6 +936,11 @@ def validate_profile(
         if not isinstance(spec, dict):
             continue
         if "override" in spec:
+            if role in ("orchestrator", "orchestrator_risk"):
+                raise ValueError(
+                    f"{role}: override recusado (D2/D6): o orquestrador é sempre a sessão "
+                    "que invocou a skill, detectado em state.orchestrator; a tabela só recomenda"
+                )
             if spec.get("override") is not True:
                 raise ValueError(f"{role}: override deve ser true")
             reason = spec.get("override_reason")
@@ -987,11 +992,14 @@ def validate_profile(
             raise ValueError(str(exc)) from exc
     for role, spec in roles.items():
         model = str((spec or {}).get("model"))
-        if (spec or {}).get("override") is True and (spec or {}).get("runner"):
+        if (spec or {}).get("override") is True and (
+            (spec or {}).get("runner") or harness == "opencode"
+        ):
+            runner = (spec or {}).get("runner") or "opencode"
             try:
                 import sk_profiles
                 sk_profiles.validate_runner_model(
-                    spec["runner"], model, spec.get("effort"), role=role
+                    runner, model, spec.get("effort"), role=role
                 )
             except sk_profiles.ProfileError as exc:
                 raise ValueError(str(exc)) from exc
@@ -1247,6 +1255,8 @@ def cmd_init(args) -> int:
     override_file = getattr(args, "override_file", None)
     override_reason = getattr(args, "override_reason", None)
     has_overrides = bool(override_specs or override_file)
+    if override_reason is not None and not has_overrides:
+        die("--override-reason exige --override ou --override-file")
     config_agents = (
         loaded_config.get("agents") if isinstance(loaded_config, dict) else None
     )

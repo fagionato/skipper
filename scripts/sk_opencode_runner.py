@@ -6,8 +6,9 @@ resultado como evidência e confere a sessão real exportada. Para o implementad
 `completed` com árvore limpa e o cabeçalho do relatório final no texto final; o resto vira
 `incomplete`.
 `verify` repete essa conferência, `probe` valida a cadeia inteira antes do `init`, `status` mostra
-implementadores ainda ativos. Somente biblioteca padrão; o OpenCode e o sandbox-exec do macOS são
-externos.
+implementadores ainda ativos. O validador de perfil/override (`check_model`) aceita esforço
+(variante) em `low|medium|high|xhigh|max`; o catálogo do OpenCode no probe confirma o modelo.
+Somente biblioteca padrão; o OpenCode e o sandbox-exec do macOS são externos.
 """
 
 import argparse
@@ -53,7 +54,8 @@ AUXILIARY_AGENTS = {"compaction", "summary", "title"}
 # Mesmo formato do sk_unit.UNIT_RE: prefixo(s) + número final (US-001, CC-SPIKE-003).
 UNIT_ID = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+")
 MODEL_ID = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+")
-VARIANT_ID = re.compile(r"[A-Za-z0-9_.-]*")
+# Esforços/variantes aceitos pelo validador do runner; o catálogo do OpenCode no probe confirma.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH", re.I)
 SAFE_ENV = (
@@ -846,9 +848,12 @@ def terminate(proc):
 
 
 def check_model(model, effort):
-    variant = effort or ""
-    if not MODEL_ID.fullmatch(str(model or "")) or not VARIANT_ID.fullmatch(variant):
-        raise Usage("modelo precisa de provider/model e variante simples")
+    variant = str(effort or "")
+    if not MODEL_ID.fullmatch(str(model or "")) or variant not in EFFORTS:
+        raise Usage(
+            "modelo precisa de provider/model e variante em "
+            f"{', '.join(EFFORTS)}"
+        )
 
 
 def resolve_profile(args):
