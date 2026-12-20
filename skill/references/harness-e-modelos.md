@@ -192,10 +192,10 @@ restrições do run nunca citam o orquestrador.
   fraco; árbitro fora da ordem é tratado como teto. Quando o árbitro escreve, você confere o
   briefing devolvido antes de apresentar.
 - `init` exige `--effort` (e grava `harness`/`session_id`/`model`/`effort` em `state.orchestrator`);
-  com `--harness codex` exige também `--profile-file` e `--model` igual a um dos orquestradores do
-  perfil (`orchestrator` ou `orchestrator_risk`); nos demais harnesses o `--model` gravado é o
-  modelo efetivo da sessão. `--harness dsh` grava `dsh` real; Muse orquestrador grava
-  `muse` e usa `harness-muse.md` (probes, retomada e cota).
+  com `--harness codex` exige também `--profile-file` (perfil confirmado), mas o `--model` gravado é o
+  efetivo da sessão, como nos demais harnesses — divergência do orquestrador recomendado da tabela
+  vira aviso no `check-orchestrator` (D2/D6). `--harness dsh` grava `dsh` real; Muse orquestrador
+  grava `muse` e usa `harness-muse.md` (probes, retomada e cota).
 
 ### Orquestrador único do run
 
@@ -229,8 +229,9 @@ run inteiro, sem nova pergunta e sem troca de sessão entre unidades.
    `roles.orchestrator` (mesmo modelo/esforço/runner). Com o escopo gravado no estado, a seleção de
    papéis usa esse orquestrador para todas as unidades (no Codex, `sk_codex_profile.py roles`).
 5. **Sessão antes do `init`.** Se a sessão atual não estiver no modelo/esforço do orquestrador único
-   escolhido, peça ao autor que troque modelo/esforço na sessão **antes** do `init` (no Codex o
-   `init` exige `--model` igual ao orquestrador do perfil). Nunca troque a sessão por conta própria.
+   escolhido, peça ao autor que troque modelo/esforço na sessão **antes** do `init`. Nunca troque a
+   sessão por conta própria; o `init` grava o `--model`/`--effort` efetivos da sessão (a tabela só
+   recomenda, D6).
 6. **Recusa ao orquestrador único.** O autor pode recusar: nesse caso não grave
    `orchestrator_scope` e cada unidade continua usando o orquestrador do seu nível
    (`orchestrator`/`orchestrator_risk`). Ao chegar a uma unidade cujo orquestrador difere da sessão

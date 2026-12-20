@@ -20,9 +20,10 @@ O perfil resolvido com `sk_profiles.py resolve --harness codex` traz:
 | Fallback do implementador | — (não há fallback no Codex) | — |
 
 A tabela e os overrides `[agents.codex.<nível>.<papel>]` são descritos em
-[`harness-e-modelos.md`](harness-e-modelos.md). O `init --harness codex` exige `--profile-file` e
-`--model` igual ao modelo de `orchestrator` ou `orchestrator_risk` do perfil; a sessão é o UUID em
-`CODEX_THREAD_ID`. Fila mista que peça orquestradores diferentes: no Codex, o default pronto é
+[`harness-e-modelos.md`](harness-e-modelos.md). O `init --harness codex` exige `--profile-file`
+(perfil confirmado), mas `--model`/`--effort` são os efetivos da sessão — a tabela só recomenda
+(D6), e divergência vira aviso no `check-orchestrator`; a sessão é o UUID em `CODEX_THREAD_ID`.
+Fila mista que peça orquestradores diferentes: no Codex, o default pronto é
 `sk_codex_profile.py defaults --run-wide-orchestrator` (regra em `harness-e-modelos.md`
 § Orquestrador único do run).
 

@@ -102,7 +102,7 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
   "error": null,                       // quando status=error:
                                        // {step, message, unit, evidence, at}
   "questions": [],                     // D7: perguntas dedicadas [{question_id, reason: review_extra,
-                                       //   unit, review_key, round, question, status: waiting|answered,
+                                       //   unit, review_key, cycle, round, question, status: waiting|answered,
                                        //   asked_at, answered_at, answer, answer_file, step?}]
   "reviews": {},                       // orçamento/rodadas por unidade ou "<ID>#<etapa>":
                                        // {unit, key, cycles:[{cycle, opened_at, legacy_rounds,
@@ -334,13 +334,15 @@ Ao parar para falar com o autor:
   Restrições do run nunca citam o orquestrador.
 - **D7 — rodada extra só por pergunta dedicada.** `sk_state.py ask-extra-round --run "$RUN_DIR"
   --unit <ID> --round <N> [--step <ETAPA>] [--question "<texto>"]` cria em `state.questions` uma
-  pergunta `reason: review_extra` (status `waiting`, com `question_id`, `unit`/`review_key` e
-  `round`) e grava `waiting` (`reason: review_extra`) + `status: waiting_user`; para etapa de
-  bug use `--unit <BUG-NNN> --step <E1>` ou `--unit <BUG-NNN>#E1`. A resposta do autor volta
-  pelo `resume --answer-file` normal, que guarda `answer` e `question_id`. `review-begin
-  --author-approved`, `review-final --start --author-approved` (rodada ≥3 e rodadas de
-  extensão) e `step --author-approved` exigem que exista essa pergunta respondida para
-  aquela unidade/rodada e que o texto de `--author-approved` seja igual à resposta gravada;
+  pergunta `reason: review_extra` (status `waiting`, com `question_id`, `unit`/`review_key`,
+  `cycle` e `round`; o `cycle` é o atual de `state.reviews`, ou `--cycle N` explícito) e grava
+  `waiting` (`reason: review_extra`) + `status: waiting_user`; para etapa de bug use `--unit
+  <BUG-NNN> --step <E1>` ou `--unit <BUG-NNN>#E1`. A resposta do autor volta pelo `resume
+  --answer-file` normal, que guarda `answer` e `question_id`. `review-begin --author-approved`,
+  `review-final --start --author-approved` (rodada ≥3 e rodadas de extensão) e `step
+  --author-approved` exigem que exista essa pergunta respondida para aquela
+  unidade/rodada/ciclo e que o texto de `--author-approved` seja igual à resposta gravada;
+  aprovação de um ciclo não vale no ciclo seguinte;
   sem isso recusam (`review_approval_required`, sem gravar `error`). `continue`/`pode
   seguir` e qualquer resposta de `resume_confirm` nunca valem (o texto também é recusado se
   for retomada genérica). A pergunta respondida e seu `question_id` ficam no registro da

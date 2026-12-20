@@ -177,8 +177,9 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      (seções fixas) e emite `None → running`. Exige `--effort` (além de `--model` e
      `--orchestrator-session`) e grava o orquestrador efetivo da sessão em
      `state.orchestrator`; a tabela só recomenda. Se `--harness codex`, exige
-     `--profile-file` e `--model` igual ao orquestrador do perfil. `--harness dsh` grava
-     `dsh` real (não é mais shim do Codex).
+     `--profile-file` (perfil confirmado), e `--model`/`--effort` gravados são os efetivos
+     da sessão (divergência do recomendado vira aviso no `check-orchestrator`). `--harness
+     dsh` grava `dsh` real (não é mais shim do Codex).
    - `constraints` e `decisions` são listas JSON; use os valores literais do autor.
 
 7. **Registre no log** com `sk_state.py log --run "$RUN_DIR" --tag init "<texto>"` (ou
