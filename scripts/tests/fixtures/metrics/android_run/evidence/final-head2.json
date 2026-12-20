@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "role": "reviewer",
+  "runner": "claude-cli-restricted",
+  "model": "claude-reviewer",
+  "effort": "high",
+  "status": "completed",
+  "session": "aaaaaaaa-0000-0000-0000-000000000002",
+  "transcript": "__RUN__/transcripts/reviewer-head2.jsonl",
+  "verification": {
+    "match": true,
+    "session": "aaaaaaaa-0000-0000-0000-000000000002",
+    "transcript": "__RUN__/transcripts/reviewer-head2.jsonl"
+  }
+}

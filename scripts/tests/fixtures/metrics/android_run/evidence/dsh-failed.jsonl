@@ -1,0 +1,2 @@
+{"type": "session", "sessionId": "session-11111111-1111-1111-1111-111111111111", "cwd": "/demo/worktree"}
+{"type": "final", "sessionId": "session-11111111-1111-1111-1111-111111111111", "reason": {"kind": "error"}, "text": ""}

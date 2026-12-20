@@ -282,9 +282,12 @@ modelo.
 `sk_metrics.py collect --run "$RUN_DIR" --unit <ID> --write` lê tokens por papel sem imprimir
 prompt, resposta nem credencial; ausência de fonte vira `tokens: null` com motivo, nunca estimativa
 nem zero. A forma de atribuir a sessão depende do runner/harness e está na referência respectiva:
-Claude Code (transcrição do orquestrador/subagente), OpenCode (`step_finish` em `evidence/` ou
+Claude Code (transcrição do orquestrador/subagente; `claude-native`/`claude-cli-*` contam como
+Claude e rodada sem transcript vira `n/d` com aviso), OpenCode (`step_finish` em `evidence/` ou
 `session export`), Codex (`token_count` do rollout ou eventos do runner), Muse (`session.jsonl`),
-DSH (`assistant/message usage` em `session.v4.jsonl.zstd`). Registre em `queue[i].agents`
-`role`, `runner`, `session`, `model`, `effort`, `started_at`, `ended_at` e `result_file` (e `call`
-quando for árbitro); runner Muse/DSH sem sessão no estado também usam o fim do agente para
-atribuição.
+DSH (`status`/`step_end usage` do `dsh --json` em `evidence/` ou `assistant/message usage` em
+`session.v4.jsonl.zstd`, somando todas as execuções da sessão `session-<uuid>`). Registre em
+`queue[i].agents` `role`, `runner`, `session`, `model`, `effort`, `started_at`, `ended_at` e
+`result_file` (e `call` quando for árbitro); runner Muse/DSH sem sessão no estado também usam o
+fim do agente para atribuição. Rodadas rev/fix e a reconstrução de revisores sem entrada em
+`queue[i].agents` seguem a regra de `runbook-execucao.md` §6.7.

@@ -1,0 +1,2 @@
+{"type": "session", "sessionId": "session-22222222-2222-2222-2222-222222222222", "cwd": "/demo/outra"}
+{"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": {"inputTokens": 999, "outputTokens": 999, "cacheReadTokens": 999}}

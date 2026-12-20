@@ -15,7 +15,10 @@ Fontes de tokens por harness:
   como alternativa, `turn.completed` com `usage` nos eventos do runner.
 - Muse: bloco `usage` de cada chamada no `session.jsonl` em `$MUSE_HOME/sessions/<ano>/<mês>/<dia>/<uuid>/`
   (índice `$MUSE_HOME/session-index.db`, `sessions.workspace_root` = worktree da unidade).
-- DSH: `usage` dos eventos `assistant/message` no `session.v4.jsonl.zstd` em
+- DSH: `usage` (`inputTokens`/`outputTokens`/`cacheReadTokens`/`cacheWriteTokens`) dos eventos
+  `status`/`step_end` do `dsh --json` em `<RUN_DIR>/evidence/*.jsonl` (a sessão `session-<uuid>`
+  soma todas as execuções do mesmo agente: implementação e correções) ou, na falta, dos eventos
+  `assistant/message` no `session.v4.jsonl.zstd` em
   `$DSH_HOME/sessions/--<cwd>--/session-<uuid>/` (descomprimido por `zstd -dc`; sem o binário, `n/d`).
 
 Muse e DSH não deixam o modelo ler esses logs: aqui só se lê o arquivo local e se somam contadores —
@@ -38,12 +41,15 @@ import sk_claude_profile as claude_profile  # noqa: E402
 import sk_config  # noqa: E402
 import sk_state  # noqa: E402
 
-SCHEMA = 1
+SCHEMA = 2  # 2: rodadas derivadas de state.reviews/delivery e consumo DSH por sessão
 TOKEN_FIELDS = ("input", "output", "cache_read", "cache_write")
 SEVERITY_ORDER = ("blocker", "critical", "major", "medium", "minor", "low", "nit")
 ROLE_ORDER = ("orquestrador", "implementador", "revisor", "árbitro")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 CLAUDE_AGENT_RE = re.compile(r"^[0-9a-f]{8,40}$")
+DSH_SESSION_RE = re.compile(
+    r"^session-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 LOG_LINE_RE = re.compile(r"^- \[(\d\d):(\d\d):(\d\d)\] \[([^\]]+)\]")
 
 
@@ -414,6 +420,7 @@ def find_codex_rollout(session, home=None):
 
 def find_claude_subagent(agent_id, projects=None):
     projects = projects or claude_profile.projects_dir()
+    agent_id = re.sub(r"^agent-", "", str(agent_id or ""))
     if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", agent_id or ""):
         return None
     found = sorted(projects.glob(f"*/*/subagents/agent-{agent_id}.jsonl"))
@@ -576,6 +583,52 @@ def parse_dsh_session(lines):
     return result
 
 
+def parse_dsh_events(lines):
+    """Consumo dos eventos JSONL do `dsh --json`/sessão DSH.
+
+    No `evidence/` do run, cada passo fecha com `status`/`step_end` e `usage`; na sessão, cada
+    resposta é um `assistant/message` com `data.usage`. Um contador por evento (dedupe pela chave
+    turno/passo/contagens). `inputTokens` já é a parte não cacheada (total = input+output+cacheRead).
+    """
+    seen, result = set(), []
+    for entry in _json_lines(lines):
+        kind = entry.get("type")
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        model = None
+        if kind == "status" and entry.get("phase") == "step_end":
+            usage = entry.get("usage")
+            turn, step = entry.get("turn"), entry.get("step")
+        elif kind == "assistant/message":
+            usage = data.get("usage")
+            turn, step = data.get("turn"), data.get("step")
+            message = data.get("message") if isinstance(data.get("message"), dict) else {}
+            if isinstance(message.get("model"), str):
+                model = message["model"]
+        else:
+            continue
+        if not isinstance(usage, dict) or ("inputTokens" not in usage and "outputTokens" not in usage):
+            continue
+        key = (
+            entry.get("seq"), parse_ts(entry.get("time")), turn, step,
+            _int(usage.get("inputTokens")), _int(usage.get("outputTokens")),
+            _int(usage.get("cacheReadTokens")), _int(usage.get("cacheWriteTokens")),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append({
+            "ts": parse_ts(entry.get("time")),
+            "input": _int(usage.get("inputTokens")),
+            "output": _int(usage.get("outputTokens")),
+            "cache_read": _int(usage.get("cacheReadTokens")),
+            "cache_write": _int(usage.get("cacheWriteTokens")),
+            "reasoning": _int(usage.get("reasoningTokens")) or None,
+            "model": model,
+            "key": key,
+        })
+    return result
+
+
 START_SLACK = 120.0
 END_SLACK = 600.0
 TIE_SLACK = 5.0
@@ -704,6 +757,49 @@ def find_dsh_sessions(worktree, home=None):
     return picked
 
 
+def find_dsh_evidence_files(session, run_dir):
+    """Arquivos `.jsonl` de `dsh --json` no run cujo evento `session` traz o `session-<uuid>`.
+
+    Aceita `sessionId` (evento do `dsh --json`) ou `id` (log de sessão) e procura no arquivo
+    inteiro, não só nas primeiras linhas, para não perder o cabeçalho de sessão.
+    """
+    session = str(session or "")
+    if not DSH_SESSION_RE.match(session):
+        return []
+    root = Path(run_dir) / "evidence"
+    if not root.is_dir():
+        return []
+    found = []
+    for path in sorted(root.rglob("*.jsonl")):
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if '"session"' not in line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (isinstance(entry, dict) and entry.get("type") == "session"
+                            and (entry.get("sessionId") == session
+                                 or entry.get("id") == session)):
+                        found.append(path)
+                        break
+        except OSError:
+            continue
+    return found
+
+
+def find_dsh_session_logs(session, home=None):
+    session = str(session or "")
+    if not DSH_SESSION_RE.match(session):
+        return []
+    root = (home or dsh_home()) / "sessions"
+    if not root.is_dir():
+        return []
+    return sorted(root.glob(f"*/{session}/session.v4.jsonl.zstd"))
+
+
 class Sources:
     """Resolve amostras de tokens por sessão; guarda cache e índice das evidências do run."""
 
@@ -732,6 +828,17 @@ class Sources:
                         break
             self._index = index
         return self._index
+
+    def _file_path(self, value):
+        if not value:
+            return None
+        path = Path(str(value)).expanduser()
+        if path.is_absolute():
+            return path if path.is_file() else None
+        for candidate in (self.run_dir / path, path):
+            if candidate.is_file():
+                return candidate
+        return None
 
     def _cached(self, key, loader):
         if key not in self._cache:
@@ -766,7 +873,7 @@ class Sources:
 
     def codex_session(self, session, transcript=None):
         def load():
-            path = Path(transcript) if transcript and Path(transcript).is_file() else None
+            path = self._file_path(transcript)
             path = path or find_codex_rollout(session, self.codex)
             if path:
                 samples = parse_codex_rollout(read_lines(path))
@@ -782,13 +889,16 @@ class Sources:
 
     def claude_subagent(self, agent_id, transcript=None):
         def load():
-            path = Path(transcript) if transcript and Path(transcript).is_file() else None
-            path = path or find_claude_subagent(agent_id, self.projects)
+            path = self._file_path(transcript)
             if not path:
-                raise MetricsError("transcrição do subagente Claude ausente")
+                path = find_claude_subagent(agent_id, self.projects)
+            if not path and UUID_RE.match(str(agent_id or "")):
+                path = find_claude_transcript(str(agent_id), self.projects)
+            if not path:
+                raise MetricsError("transcrição do agente Claude indisponível ou ambígua")
             return parse_claude_lines(read_lines(path)), "claude subagent"
 
-        return self._cached(("cl", agent_id, str(transcript)), load)
+        return self._cached(("cl", str(agent_id or ""), str(transcript)), load)
 
     def claude_orchestrator(self, path):
         return self._cached(("clo", str(path)), lambda: (parse_claude_lines(read_lines(path)), "claude orchestrator"))
@@ -853,6 +963,52 @@ class Sources:
 
         return self._cached(("dsf", str(path)), load)
 
+    def dsh_session(self, session, transcript=None):
+        """Consumo de todas as execuções da sessão DSH (`session-<uuid>`).
+
+        Prioriza os eventos JSONL de `dsh --json` em `<RUN_DIR>/evidence/` (somando os arquivos
+        do mesmo `sessionId`, implementação e correções); sem eles, lê o `.zstd` da sessão em
+        `$DSH_HOME/sessions/*/session-<uuid>/`. A soma é da sessão inteira, sem recortar pela
+        janela de um agente (o estado pode guardar só a última execução do mesmo agente).
+        """
+        def load():
+            paths = find_dsh_evidence_files(session, self.run_dir)
+            samples, used = [], []
+            for path in paths:
+                try:
+                    part = parse_dsh_events(read_lines(path))
+                except OSError:
+                    continue
+                if not part:
+                    continue
+                used.append(path)
+                # Cada arquivo é uma execução/processo: turnos podem reiniciar em 1, então a
+                # dedupe é só dentro do arquivo (parse_dsh_events), nunca entre arquivos.
+                samples.extend(part)
+            if samples:
+                extra = f" +{len(used) - 1}" if len(used) > 1 else ""
+                return samples, f"evidence/{used[0].name}{extra}"
+
+            transcript_path = self._file_path(transcript)
+            if transcript_path:
+                if str(transcript_path).lower().endswith(".zstd"):
+                    return self.dsh_file(transcript_path)
+                samples = parse_dsh_events(read_lines(transcript_path))
+                if not samples:
+                    raise MetricsError("transcrição DSH sem `usage`")
+                return samples, "dsh transcript"
+
+            logs = find_dsh_session_logs(session)
+            if len(logs) == 1:
+                return self.dsh_file(logs[0])
+            if len(logs) > 1:
+                raise MetricsError("log da sessão DSH ambíguo em $DSH_HOME")
+            if not DSH_SESSION_RE.match(str(session or "")):
+                raise MetricsError(f"formato de sessão DSH inválido ({str(session)[:16]}…)")
+            raise MetricsError("sessão DSH sem evidência no run e sem log em $DSH_HOME")
+
+        return self._cached(("dss", str(session), str(transcript)), load)
+
     def codex_orchestrator(self, session):
         return self.codex_session(session)
 
@@ -869,6 +1025,8 @@ def runner_kind(runner):
     name = Path(first).name
     if name in ("muse", "dsh", "codex", "claude", "opencode"):
         return name
+    if name.startswith("claude-"):
+        return "claude"
     return None
 
 
@@ -908,6 +1066,13 @@ def origin_kind(path):
                     if isinstance(payload, dict) and "event" in payload:
                         return "muse"
                     kind = entry.get("type")
+                    if kind == "session" and (
+                        DSH_SESSION_RE.match(str(entry.get("sessionId") or ""))
+                        or DSH_SESSION_RE.match(str(entry.get("id") or ""))
+                    ):
+                        return "dsh"
+                    if kind == "status" and isinstance(entry.get("usage"), dict):
+                        return "dsh"
                     if kind in ("session_meta", "response_item", "event_msg", "turn_context"):
                         return "codex"
                     if kind in ("assistant", "user", "system") and "message" in entry:
@@ -923,6 +1088,8 @@ def session_kind(session, transcript=None, origin=None):
     from_path = origin_kind(origin if origin is not None else transcript)
     if from_path:
         return from_path
+    if DSH_SESSION_RE.match(session):
+        return "dsh"
     if session.startswith("ses_"):
         return "opencode"
     if CLAUDE_AGENT_RE.match(session):
@@ -975,6 +1142,118 @@ def find_unit(state, unit):
         if item.get("id") == unit:
             return item
     raise MetricsError(f"unidade {unit} não está na fila do run")
+
+
+def _round_count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def unit_rounds(state, item):
+    """Rodadas de revisão/correção da unidade a partir do estado real.
+
+    Revisão: rodadas concluídas em `state.reviews` (chaves `<ID>` e `<ID>#<etapa>`, incluindo
+    `legacy_rounds` importados) mais revisões finais concluídas em `delivery.reviews`
+    (`status: completed`). Tentativas canceladas/em andamento/falhas não contam como rodada.
+    Correção: rodada de revisão concluída que pediu mudanças e foi seguida de correção — em
+    `state.reviews`, uma rodada regular não aprovada com rodada posterior; em `delivery.reviews`,
+    uma revisão final concluída não `APROVAR` seguida de tentativa com `correction_round` maior
+    (>= 2) ou `correction_of` apontando para ela. Revisão não aprovada sem correção posterior
+    não conta, e `delivery.correction_round` cru nunca é o valor de `fix` (ele começa em 1 e
+    conta orçamento, não correções executadas). Sem `delivery`, soma-se o contador legado
+    `rounds.fix` e o `rounds.fix` das etapas do plano de bug; unidade antiga sem dados válidos
+    devolve `review` e `fix` ambos `None` (n/d).
+    """
+    reviews = state.get("reviews") if isinstance(state, dict) else None
+    unit_id = str(item.get("id") or "") if isinstance(item, dict) else ""
+    review = 0
+    regular_corrections = 0
+    found = False
+    if isinstance(reviews, dict) and unit_id:
+        for key, entry in reviews.items():
+            key = str(key)
+            if key != unit_id and not key.startswith(unit_id + "#"):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            found = True
+            ordered = []
+            for cycle in entry.get("cycles") or []:
+                if not isinstance(cycle, dict):
+                    continue
+                legacy = _round_count(cycle.get("legacy_rounds"))
+                if legacy:
+                    review += legacy
+                for record in cycle.get("rounds") or []:
+                    if isinstance(record, dict):
+                        ordered.append(record)
+                        if record.get("status") == "completed":
+                            review += 1
+            for pos, record in enumerate(ordered):
+                if record.get("status") != "completed":
+                    continue
+                result = str(record.get("result") or "").strip().lower()
+                if result and result != "approved" and pos + 1 < len(ordered):
+                    regular_corrections += 1
+
+    delivery = item.get("delivery") if isinstance(item, dict) else None
+    delivery_corrections = 0
+    if isinstance(delivery, dict):
+        found = True
+        records = [r for r in delivery.get("reviews") or [] if isinstance(r, dict)]
+        for record in records:
+            if record.get("status") == "completed":
+                review += 1
+        for pos, record in enumerate(records):
+            if record.get("status") != "completed":
+                continue
+            verdict = str(record.get("verdict") or "").strip().upper()
+            if not verdict or verdict == "APROVAR":
+                continue
+            current = _round_count(record.get("correction_round"))
+            review_id = record.get("id")
+            for later in records[pos + 1:]:
+                later_round = _round_count(later.get("correction_round"))
+                if review_id and later.get("correction_of") == review_id:
+                    delivery_corrections += 1
+                    break
+                if (later_round is not None and later_round >= 2
+                        and (current is None or later_round > current)):
+                    delivery_corrections += 1
+                    break
+
+    legacy = item.get("rounds") if isinstance(item, dict) else None
+    legacy_review = _round_count(legacy.get("review")) if isinstance(legacy, dict) else None
+    legacy_fix = _round_count(legacy.get("fix")) if isinstance(legacy, dict) else None
+    plan_fix = None
+    plan = item.get("execution_plan") if isinstance(item, dict) else None
+    if isinstance(plan, dict):
+        total = 0
+        has_plan_rounds = False
+        for step in plan.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            step_rounds = step.get("rounds") if isinstance(step.get("rounds"), dict) else {}
+            value = _round_count(step_rounds.get("fix"))
+            if value is not None:
+                has_plan_rounds = True
+                total += value
+        if has_plan_rounds:
+            plan_fix = total
+
+    if not found:
+        if legacy_review is None and legacy_fix is None and plan_fix is None:
+            return {"review": None, "fix": None}
+        if legacy_fix is None and plan_fix is None:
+            fix = None
+        else:
+            fix = (legacy_fix or 0) + (plan_fix or 0)
+        return {"review": legacy_review, "fix": fix}
+
+    if isinstance(delivery, dict):
+        fix = regular_corrections + delivery_corrections
+    else:
+        fix = regular_corrections + (legacy_fix or 0) + (plan_fix or 0)
+    return {"review": review, "fix": fix}
 
 
 def unit_window(state, item, log_events):
@@ -1160,9 +1439,9 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
         "turns": None,
         "source": None,
     }
-    if not session and kind in ("muse", "dsh"):
-        # Muse interativo e DSH não gravam id de sessão no estado: a sessão foi atribuída pelo fim
-        # do agente. O runner Muse grava o UUID e cai na resolução direta por sessão, abaixo.
+    if not session and kind in ("muse", "dsh") and not transcript:
+        # Muse interativo e DSH antigo não gravam id de sessão no estado: a sessão foi atribuída
+        # pelo fim do agente. DSH com `session-<uuid>` resolve direto pela sessão, abaixo.
         if session_path is None:
             warnings.append(f"{label}: sessão do {kind.upper()} não encontrada para a worktree")
             return entry
@@ -1180,11 +1459,34 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
         entry["source"] = source
         entry["session_file"] = str(session_path)
         return entry
-    if not session:
-        warnings.append(f"{label}: agente sem sessão registrada; tokens indisponíveis")
+    if not session and not transcript:
+        mission = agent.get("call") or agent.get("review_round")
+        detail = f"; revisão {mission}" if mission is not None else ""
+        if entry["papel"] == "revisor":
+            warnings.append(
+                f"{label}: transcrição do revisor indisponível (sem sessão/transcript{detail}); "
+                "tokens não medidos"
+            )
+        else:
+            warnings.append(
+                f"{label}: agente sem sessão nem transcrição{detail}; tokens indisponíveis"
+            )
         return entry
     if blocked:
-        warnings.append(f"{label}: sessão compartilhada com outra entrada sem started_at; tokens atribuídos só à primeira")
+        warnings.append(f"{label}: sessão compartilhada com outra entrada; tokens atribuídos só à primeira")
+        return entry
+    if kind == "dsh":
+        try:
+            samples, source = sources.dsh_session(str(session or ""), transcript)
+        except (MetricsError, OSError) as exc:
+            warnings.append(f"{label}: {exc}")
+            return entry
+        models = sorted({s["model"] for s in samples if s.get("model")})
+        if models:
+            entry["observed_models"] = models
+        entry["tokens"] = sum_samples(samples)
+        entry["turns"] = len(samples)
+        entry["source"] = source
         return entry
     if kind is None and claude_ambiguous:
         warnings.append(
@@ -1196,11 +1498,14 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
         if kind == "opencode":
             samples, source = sources.opencode(str(session))
         elif kind == "codex":
-            samples, source = sources.codex_session(str(session), verification.get("transcript"))
+            samples, source = sources.codex_session(str(session), transcript)
         elif kind == "claude":
-            samples, source = sources.claude_subagent(str(session), verification.get("transcript"))
+            samples, source = sources.claude_subagent(str(session or ""), transcript)
         elif kind == "muse":
-            samples, source = sources.muse_session(str(session))
+            if transcript and Path(transcript).is_file():
+                samples, source = sources.muse_file(transcript)
+            else:
+                samples, source = sources.muse_session(str(session))
         else:
             raise MetricsError(f"formato de sessão desconhecido ({str(session)[:12]}…)")
     except (MetricsError, OSError) as exc:
@@ -1297,6 +1602,237 @@ def aggregate_roles(entries):
     return roles
 
 
+def _is_reviewer_agent(agent):
+    return (
+        isinstance(agent, dict)
+        and normalize_role(agent.get("profile_role") or agent.get("role")) == "revisor"
+    )
+
+
+def _read_run_json(value, run_dir):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path(run_dir) / path
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _derived_review_agent(record, run_dir):
+    """Entrada sintética de revisor a partir de uma rodada concluída do estado.
+
+    Usa `result_file` (quando a rodada o aponta) para achar `session`/`transcript`/`runner`; sem
+    transcrição a entrada continua e vira `tokens: null` com aviso, nunca erro.
+    """
+    record = record if isinstance(record, dict) else {}
+    result = _read_run_json(record.get("result_file"), run_dir) or {}
+    verification = result.get("verification") if isinstance(result.get("verification"), dict) else {}
+    record_verification = record.get("verification") if isinstance(record.get("verification"), dict) else {}
+    transcript = (
+        record.get("transcript")
+        or record_verification.get("transcript")
+        or result.get("transcript")
+        or verification.get("transcript")
+    )
+    session = (
+        record.get("session")
+        or record_verification.get("session")
+        or record.get("agent_id")
+        or result.get("session")
+        or verification.get("session")
+    )
+    agent = {
+        "role": record.get("role") or result.get("role") or "reviewer",
+        "runner": result.get("runner") or record.get("runner"),
+        "session": session,
+        "model": result.get("model") or record.get("model"),
+        "effort": result.get("effort") or record.get("effort"),
+        "started_at": record.get("started_at") or result.get("started_at"),
+        "ended_at": record.get("ended_at") or result.get("ended_at") or result.get("finished_at"),
+        "call": record.get("reviewer_id") or record.get("review_id") or record.get("id"),
+        "profile_role": record.get("profile_role"),
+    }
+    if transcript:
+        agent["verification"] = {"transcript": str(transcript)}
+    if record.get("reviewer_id"):
+        agent["mission"] = str(record["reviewer_id"])[:80]
+    return agent
+
+
+def _review_candidate(record, run_dir, regular=False):
+    result = _read_run_json(record.get("result_file"), run_dir) or {}
+    verification = result.get("verification") if isinstance(result.get("verification"), dict) else {}
+    record_verification = record.get("verification") if isinstance(record.get("verification"), dict) else {}
+    ids = set()
+    for value in (record.get("id"), record.get("review_id"), record.get("reviewer_id"), record.get("call")):
+        if value is not None and str(value).strip():
+            ids.add(str(value))
+    delivery_info = result.get("delivery") if isinstance(result.get("delivery"), dict) else {}
+    if delivery_info.get("review_id"):
+        ids.add(str(delivery_info["review_id"]))
+    sessions = set()
+    for value in (
+        record.get("session"), record_verification.get("session"), record.get("agent_id"),
+        result.get("session"), verification.get("session"),
+    ):
+        if value is not None and str(value).strip():
+            sessions.add(str(value))
+    transcripts = set()
+    for value in (
+        record.get("transcript"), record_verification.get("transcript"),
+        result.get("transcript"), verification.get("transcript"),
+    ):
+        if value is not None and str(value).strip():
+            transcripts.add(str(value))
+            path = Path(str(value)).expanduser()
+            if not path.is_absolute():
+                path = Path(run_dir) / path
+            transcripts.add(str(path))
+    result_files = set()
+    if record.get("result_file"):
+        raw = str(record["result_file"])
+        result_files.add(raw)
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = Path(run_dir) / path
+        result_files.add(str(path))
+    return {
+        "record": record,
+        "regular": regular,
+        "ids": ids,
+        "round": _round_count(record.get("round")) if regular else None,
+        "sessions": sessions,
+        "transcripts": transcripts,
+        "result_files": result_files,
+        "result": result,
+        "run_dir": Path(run_dir),
+    }
+
+
+def _agent_matches_candidate(agent, candidate):
+    if not isinstance(agent, dict):
+        return False
+    call = agent.get("call") or agent.get("review_id") or agent.get("reviewer_id")
+    if call is not None and str(call) in candidate["ids"]:
+        return True
+    mission = agent.get("mission")
+    if mission and any(ident and len(ident) >= 4 and ident in str(mission)
+                       for ident in candidate["ids"]):
+        return True
+    if candidate["round"] is not None:
+        agent_round = agent.get("review_round")
+        if _round_count(agent_round) == candidate["round"]:
+            return True
+    session = agent.get("session")
+    if session is not None and str(session) in candidate["sessions"]:
+        return True
+    verification = agent.get("verification") if isinstance(agent.get("verification"), dict) else {}
+    transcript = agent.get("transcript") or verification.get("transcript")
+    if transcript is not None:
+        text = str(transcript)
+        if text in candidate["transcripts"]:
+            return True
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = candidate["run_dir"] / path
+        if str(path) in candidate["transcripts"]:
+            return True
+    result_file = agent.get("result_file")
+    if result_file is not None:
+        text = str(result_file)
+        if text in candidate["result_files"]:
+            return True
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = candidate["run_dir"] / path
+        if str(path) in candidate["result_files"]:
+            return True
+    return False
+
+
+def _overlap(a_start, a_end, c_start, c_end):
+    if None in (a_start, a_end, c_start, c_end):
+        return False
+    return a_start < c_end and c_start < a_end
+
+
+def derived_review_agents(state, item, run_dir):
+    """Revisores das rodadas concluídas que faltam em `queue[i].agents`.
+
+    Cobre rodadas regulares (`state.reviews`, chaves `<ID>`/`<ID>#etapa`) e revisões finais
+    (`delivery.reviews`) concluídas. Revisores já registrados são reconhecidos por
+    `call`/`review_id`/`reviewer_id`, `review_round`, `mission`, `session`, `transcript` ou
+    `result_file` (e, por último, sobreposição de horário); só as rodadas sem entrada
+    registrada são sintetizadas, sem duplicar as já existentes.
+    """
+    if not isinstance(item, dict):
+        return []
+    existing_agents = [a for a in (item.get("agents") or []) if _is_reviewer_agent(a)]
+    candidates = []
+    unit_id = str(item.get("id") or "")
+    reviews = state.get("reviews") if isinstance(state, dict) else None
+    if isinstance(reviews, dict) and unit_id:
+        for key in sorted(str(k) for k in reviews):
+            if key != unit_id and not key.startswith(unit_id + "#"):
+                continue
+            entry = reviews.get(key)
+            if not isinstance(entry, dict):
+                continue
+            for cycle in entry.get("cycles") or []:
+                if not isinstance(cycle, dict):
+                    continue
+                for record in cycle.get("rounds") or []:
+                    if isinstance(record, dict) and record.get("status") == "completed":
+                        candidates.append(_review_candidate(record, run_dir, regular=True))
+    delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else None
+    if isinstance(delivery, dict):
+        for record in delivery.get("reviews") or []:
+            if isinstance(record, dict) and record.get("status") == "completed":
+                candidates.append(_review_candidate(record, run_dir, regular=False))
+
+    matched = set()
+    for agent in existing_agents:
+        for index, candidate in enumerate(candidates):
+            if index in matched:
+                continue
+            if _agent_matches_candidate(agent, candidate):
+                matched.add(index)
+                break
+    # Fallback por horário: apenas para revisores sem correspondência explícita.
+    for agent in existing_agents:
+        if any(_agent_matches_candidate(agent, candidates[i]) for i in matched):
+            continue
+        a_start = parse_ts(agent.get("started_at"))
+        a_end = parse_ts(agent.get("ended_at") or agent.get("finished_at"))
+        if a_start is None or a_end is None:
+            continue
+        options = []
+        for index, candidate in enumerate(candidates):
+            if index in matched:
+                continue
+            record = candidate["record"]
+            if candidate["regular"]:
+                c_start = parse_ts(record.get("reserved_at") or record.get("started_at"))
+                c_end = parse_ts(record.get("completed_at") or record.get("ended_at"))
+            else:
+                c_start = parse_ts(record.get("started_at"))
+                c_end = parse_ts(record.get("ended_at"))
+            if _overlap(a_start, a_end, c_start, c_end):
+                options.append(index)
+        if len(options) == 1:
+            matched.add(options[0])
+
+    derived = []
+    for index, candidate in enumerate(candidates):
+        if index not in matched:
+            derived.append(_derived_review_agent(candidate["record"], run_dir))
+    return derived
+
+
 def collect_unit(run_dir, unit, since=None, until=None, sources=None, transcript_override=None):
     run_dir = Path(run_dir)
     state = load_state(run_dir)
@@ -1315,8 +1851,20 @@ def collect_unit(run_dir, unit, since=None, until=None, sources=None, transcript
             o_start, o_end, _ = unit_window(state, other, log_events)
             if None not in (start, end, o_start, o_end) and o_start < end and start < o_end:
                 warnings.append(f"janela da unidade sobrepõe a de {other.get('id')}: a fatia do orquestrador pode incluir trabalho dela")
-    agents = item.get("agents") or []
+    agents = list(item.get("agents") or [])
+    agents.extend(derived_review_agents(state, item, run_dir))
     windows, blocked = shared_windows(agents)
+    dsh_seen = {}
+    for index, agent in enumerate(agents):
+        if not isinstance(agent, dict):
+            continue
+        session = str(agent.get("session") or "")
+        verification = agent.get("verification") if isinstance(agent.get("verification"), dict) else {}
+        kind = runner_kind(agent.get("runner")) or session_kind(session, verification.get("transcript"))
+        if kind == "dsh" and DSH_SESSION_RE.match(session):
+            first = dsh_seen.setdefault(session, index)
+            if first != index:
+                blocked.add(index)
     spans = agent_windows(agents)
     assigned = assign_sessions(agents, item.get("worktree"), run_dir)
     entries = [
@@ -1334,7 +1882,7 @@ def collect_unit(run_dir, unit, since=None, until=None, sources=None, transcript
                           item.get("worktree"), picked[1] if picked else None)
         )
     findings = item.get("findings") or []
-    rounds = item.get("rounds") if isinstance(item.get("rounds"), dict) else {}
+    rounds = unit_rounds(state, item)
     pr = item.get("pr") if isinstance(item.get("pr"), dict) else None
     return {
         "schema": SCHEMA,
@@ -1416,8 +1964,10 @@ def load_unit_metrics(run_dir, sources=None):
         if path.is_file():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-            except ValueError:
+            except (OSError, ValueError):
                 data = None
+        if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+            data = None
         if data is None:
             data = collect_unit(run_dir, unit, sources=sources)
             computed.append(unit)
@@ -1543,7 +2093,10 @@ def render_markdown(report):
         for warning in data.get("warnings") or []:
             notes.append(f"- {data['unit']}: {warning}")
     if report["computed_on_the_fly"]:
-        notes.append("- calculado na hora (sem `metrics/<ID>.json`): " + ", ".join(report["computed_on_the_fly"]))
+        notes.append(
+            "- calculado na hora (sem `metrics/<ID>.json` no schema atual): "
+            + ", ".join(report["computed_on_the_fly"])
+        )
     if notes:
         out += ["", "### Avisos", ""] + notes
     return "\n".join(out) + "\n"
@@ -1570,7 +2123,7 @@ def summarize_run(run_dir, compute_missing=False):
     findings, review_rounds, fix_rounds, units_metrics = {}, [], [], []
     for item in queue:
         merge_findings(findings, count_findings(item.get("findings")))
-        rounds = item.get("rounds") if isinstance(item.get("rounds"), dict) else {}
+        rounds = unit_rounds(state, item)
         recorded = bool(item.get("findings") or item.get("agents")) or any(
             isinstance(v, int) and v > 0 for v in rounds.values()
         )
@@ -1578,6 +2131,8 @@ def summarize_run(run_dir, compute_missing=False):
             review_rounds.append(rounds["review"])
             fix_rounds.append(rounds.get("fix") if isinstance(rounds.get("fix"), int) else 0)
         data = read_json(metrics_path(run_dir, item["id"])) if item.get("id") else None
+        if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+            data = None
         if data is None and compute_missing and item.get("id"):
             try:
                 data = collect_unit(run_dir, item["id"])

@@ -1,0 +1,4 @@
+{"type": "session", "sessionId": "session-11111111-1111-1111-1111-111111111111", "cwd": "/demo/worktree"}
+{"type": "status", "phase": "turn_start", "turn": 2}
+{"type": "status", "phase": "step_end", "turn": 2, "step": 1, "usage": {"inputTokens": 30, "outputTokens": 5, "totalTokens": 335, "cacheReadTokens": 300}}
+{"type": "final", "sessionId": "session-11111111-1111-1111-1111-111111111111", "reason": {"kind": "completed"}, "text": "ok"}

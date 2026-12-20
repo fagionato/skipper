@@ -513,6 +513,411 @@ class S6aReviewMetricsTests(unittest.TestCase):
         self.assertTrue(any("ambígua" in w for w in data["warnings"]))
 
 
+class F6MetricsTests(unittest.TestCase):
+    """F6: rodadas reais, DSH `session-<uuid>` e revisor Claude nativo."""
+
+    DSH_SID = "session-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.projects = self.root / "projects"
+        self.codex = self.root / "codex"
+        self.projects.mkdir()
+        self.codex.mkdir()
+
+    def make_run(self, state, evidence=None, run_log="# run\n\n## Log\n"):
+        run = self.root / "run"
+        run.mkdir(exist_ok=True)
+        (run / "evidence").mkdir(exist_ok=True)
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (run / "RUN_LOG.md").write_text(run_log, encoding="utf-8")
+        for name, content in (evidence or {}).items():
+            path = run / "evidence" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        return run
+
+    def sources(self, run):
+        return m.Sources(run, projects=self.projects, codex=self.codex, opencode_export=None)
+
+    def copy_fixture(self):
+        fixture = Path(__file__).resolve().parent / "fixtures" / "metrics" / "android_run"
+        run = self.root / "fixture-run"
+        replacements = {"__RUN__": str(run)}
+        for path in sorted(fixture.rglob("*")):
+            if not path.is_file():
+                continue
+            dest = run / path.relative_to(fixture)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            text = path.read_text(encoding="utf-8")
+            for old, new in replacements.items():
+                text = text.replace(old, new)
+            dest.write_text(text, encoding="utf-8")
+        return run
+
+    def test_unit_rounds_from_state_and_legacy(self):
+        state = {
+            "reviews": {
+                "US-1": {"cycles": [{"legacy_rounds": 1, "rounds": [
+                    {"round": 2, "status": "completed", "result": "changes"},
+                    {"round": 3, "status": "cancelled"},
+                ]}]},
+                "US-1#etapa": {"cycles": [{"legacy_rounds": 0, "rounds": [
+                    {"round": 1, "status": "completed", "result": "approved"},
+                    {"round": 2, "status": "reserved"},
+                ]}]},
+            }
+        }
+        item = {
+            "id": "US-1",
+            "rounds": {"review": 0, "fix": 0},
+            "delivery": {"correction_round": 2, "reviews": [
+                {"id": "r1", "status": "completed", "verdict": "MUDANÇAS NECESSÁRIAS"},
+                {"id": "r2", "status": "completed", "verdict": "APROVAR", "correction_round": 2},
+                {"id": "r3", "status": "cancelled"},
+            ]},
+        }
+        self.assertEqual(m.unit_rounds(state, item), {"review": 5, "fix": 2})
+        legacy = {"review": 2, "fix": 1}
+        self.assertEqual(m.unit_rounds({}, {"id": "US-1", "rounds": legacy}),
+                         {"review": 2, "fix": 1})
+        plan_item = {
+            "id": "BUG-1",
+            "rounds": {"review": 0, "fix": 0},
+            "execution_plan": {"steps": [
+                {"rounds": {"review": 0, "fix": 1}},
+                {"rounds": {"review": 0, "fix": 0}},
+            ]},
+        }
+        self.assertEqual(m.unit_rounds({}, plan_item), {"review": 0, "fix": 1})
+
+    def test_android_approved_first_try_has_zero_corrections(self):
+        item = {
+            "id": "US-1",
+            "platform": "android",
+            "rounds": {"review": 0, "fix": 0},
+            "delivery": {"correction_round": 1, "reviews": [
+                {"id": "r1", "status": "completed", "verdict": "APROVAR"},
+            ]},
+        }
+        self.assertEqual(m.unit_rounds({}, item), {"review": 1, "fix": 0})
+
+    def test_unit_rounds_invalid_old_data_is_none_and_unapproved_needs_correction(self):
+        self.assertEqual(m.unit_rounds({}, {"id": "US-1"}), {"review": None, "fix": None})
+        self.assertEqual(
+            m.unit_rounds({}, {"id": "US-1", "rounds": {"review": "x", "fix": False}}),
+            {"review": None, "fix": None},
+        )
+        lone_final = {
+            "id": "US-1",
+            "delivery": {"correction_round": 3, "reviews": [
+                {"id": "r1", "status": "completed", "verdict": "MUDANÇAS NECESSÁRIAS",
+                 "correction_round": 3},
+            ]},
+        }
+        self.assertEqual(m.unit_rounds({}, lone_final), {"review": 1, "fix": 0})
+        lone_regular = {
+            "reviews": {"US-1": {"cycles": [{"rounds": [
+                {"round": 1, "status": "completed", "result": "changes"},
+            ]}]}}
+        }
+        self.assertEqual(m.unit_rounds(lone_regular, {"id": "US-1"}), {"review": 1, "fix": 0})
+
+    def test_dsh_events_parse_step_end_and_dedupe(self):
+        usage = {"inputTokens": 100, "outputTokens": 20, "cacheReadTokens": 300,
+                 "cacheWriteTokens": 5, "totalTokens": 420}
+        lines = jl(
+            {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 2,
+             "usage": {"inputTokens": 7, "outputTokens": 3, "cacheReadTokens": 10}},
+            {"type": "status", "phase": "step_start", "turn": 1, "step": 3},
+        )
+        samples = m.parse_dsh_events(lines)
+        tokens = m.sum_samples(samples)
+        self.assertEqual(len(samples), 2)
+        self.assertEqual((tokens["input"], tokens["output"], tokens["cache_read"],
+                          tokens["cache_write"], tokens["reasoning"]),
+                         (107, 23, 310, 5, None))
+
+    def test_dsh_session_kind_and_evidence_origin(self):
+        self.assertEqual(m.session_kind(self.DSH_SID), "dsh")
+        path = self.root / "dsh-impl.jsonl"
+        path.write_text("\n".join(jl(
+            {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+            {"type": "status", "phase": "step_end", "usage": {"inputTokens": 1, "outputTokens": 1}},
+        )), encoding="utf-8")
+        self.assertEqual(m.origin_kind(path), "dsh")
+        self.assertEqual(m.session_kind("lixo", str(path)), "dsh")
+
+    def test_dsh_session_sums_all_executions_from_evidence(self):
+        run = self.make_run(self._state_with_coder(self.DSH_SID), evidence={
+            "dsh-impl.jsonl": "\n".join(jl(
+                {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1,
+                 "usage": {"inputTokens": 100, "outputTokens": 20, "cacheReadTokens": 1000}},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 2,
+                 "usage": {"inputTokens": 50, "outputTokens": 10, "cacheReadTokens": 500}},
+            )),
+            "dsh-fix-1.jsonl": "\n".join(jl(
+                {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+                {"type": "status", "phase": "step_end", "turn": 2, "step": 1,
+                 "usage": {"inputTokens": 30, "outputTokens": 5, "cacheReadTokens": 300}},
+            )),
+            "dsh-other.jsonl": "\n".join(jl(
+                {"type": "session", "sessionId": "session-00000000-0000-0000-0000-000000000000",
+                 "cwd": "/demo"},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1,
+                 "usage": {"inputTokens": 999, "outputTokens": 999, "cacheReadTokens": 999}},
+            )),
+        })
+        data = m.collect_unit(run, "US-1", sources=self.sources(run))
+        coder = data["agents"][1]
+        # a janela do agente é só a última correção; a sessão soma implementação + correções
+        self.assertEqual((coder["tokens"]["input"], coder["tokens"]["output"],
+                          coder["tokens"]["cache_read"]), (180, 35, 1800))
+        self.assertEqual(coder["turns"], 3)
+        self.assertTrue(coder["source"].startswith("evidence/dsh-"))
+        self.assertTrue(coder["source"].endswith("+1"))
+
+    def test_dsh_session_falls_back_to_dsh_home_and_warns_when_missing(self):
+        run = self.make_run(self._state_with_coder(self.DSH_SID))
+        home = self.root / "dsh-home"
+        log = (home / "sessions" / "--demo--" / self.DSH_SID / "session.v4.jsonl.zstd")
+        log.parent.mkdir(parents=True)
+        log.write_bytes(b"x")
+        lines = jl(
+            {"type": "session", "id": self.DSH_SID, "cwd": "/demo"},
+            {"type": "assistant/message", "seq": 1, "time": 1797694041425,
+             "data": {"turn": 1, "step": 1,
+                      "usage": {"inputTokens": 40, "outputTokens": 7, "cacheReadTokens": 80}}},
+        )
+        with mock.patch.dict(os.environ, {"DSH_HOME": str(home)}), \
+                mock.patch.object(m, "read_compressed_lines", return_value=lines):
+            data = m.collect_unit(run, "US-1", sources=self.sources(run))
+        coder = data["agents"][1]
+        self.assertEqual(coder["tokens"]["input"], 40)
+        self.assertEqual(coder["source"], "dsh session log")
+
+        log.unlink()
+        with mock.patch.dict(os.environ, {"DSH_HOME": str(home)}):
+            missing = m.collect_unit(run, "US-1", sources=m.Sources(
+                run, projects=self.projects, codex=self.codex, opencode_export=None))
+        self.assertIsNone(missing["agents"][1]["tokens"])
+        self.assertTrue(any("DSH" in w for w in missing["warnings"]))
+
+    def test_dsh_duplicate_session_entries_do_not_double_count(self):
+        state = self._state_with_coder(self.DSH_SID)
+        state["queue"][0]["agents"].append({
+            "role": "coder", "runner": "dsh", "session": self.DSH_SID,
+            "started_at": "2026-12-19T16:00:00-03:00",
+            "ended_at": "2026-12-19T16:10:00-03:00",
+        })
+        evidence = {"dsh-impl.jsonl": "\n".join(jl(
+            {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 1,
+             "usage": {"inputTokens": 10, "outputTokens": 2, "cacheReadTokens": 30}},
+        ))}
+        run = self.make_run(state, evidence=evidence)
+        data = m.collect_unit(run, "US-1", sources=self.sources(run))
+        first, second = data["agents"][1], data["agents"][2]
+        self.assertEqual(first["tokens"]["input"], 10)
+        self.assertIsNone(second["tokens"])
+        self.assertTrue(any("sessão compartilhada" in w for w in data["warnings"]))
+        self.assertEqual(data["by_role"]["implementador"]["tokens"]["input"], 10)
+
+    def test_dsh_evidence_counts_restarted_turns_across_files_and_dedupes_within_file(self):
+        usage = {"inputTokens": 10, "outputTokens": 2, "cacheReadTokens": 30}
+        run = self.make_run(self._state_with_coder(self.DSH_SID), evidence={
+            "dsh-impl.jsonl": "\n".join(jl(
+                {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+            )),
+            "dsh-fix-1.jsonl": "\n".join(jl(
+                {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+                {"type": "status", "phase": "step_end", "turn": 1, "step": 1, "usage": usage},
+            )),
+        })
+        data = m.collect_unit(run, "US-1", sources=self.sources(run))
+        coder = data["agents"][1]
+        self.assertEqual((coder["tokens"]["input"], coder["tokens"]["output"],
+                          coder["tokens"]["cache_read"], coder["turns"]),
+                         (20, 4, 60, 2))
+
+    def test_find_dsh_evidence_files_accepts_id_and_late_session_event(self):
+        run = self.root / "late-run"
+        evidence = run / "evidence"
+        evidence.mkdir(parents=True)
+        late = evidence / "late.jsonl"
+        padding = [{"type": "status", "phase": "step_start", "turn": 1, "step": i}
+                   for i in range(12)]
+        late.write_text("\n".join(jl(
+            *padding,
+            {"type": "session", "id": self.DSH_SID, "cwd": "/demo"},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 1,
+             "usage": {"inputTokens": 1, "outputTokens": 1}},
+        )), encoding="utf-8")
+        early = evidence / "early.jsonl"
+        early.write_text("\n".join(jl(
+            {"type": "session", "sessionId": self.DSH_SID, "cwd": "/demo"},
+            {"type": "status", "phase": "step_end", "turn": 1, "step": 1,
+             "usage": {"inputTokens": 1, "outputTokens": 1}},
+        )), encoding="utf-8")
+        other = evidence / "other.jsonl"
+        other.write_text(json.dumps({"type": "session", "sessionId": "session-00000000-0000-0000-0000-000000000000"}) + "\n",
+                         encoding="utf-8")
+        self.assertEqual(m.find_dsh_evidence_files(self.DSH_SID, run), [early, late])
+        self.assertEqual(m.origin_kind(late), "dsh")
+
+    def test_derived_review_agents_synthesizes_only_missing_rounds(self):
+        state = {
+            "reviews": {"US-1": {"cycles": [{"rounds": [
+                {"round": 1, "status": "completed", "reviewer_id": "rev-r1", "result": "changes"},
+                {"round": 2, "status": "completed", "reviewer_id": "rev-r2", "result": "approved"},
+            ]}]}},
+            "queue": [{
+                "id": "US-1",
+                "agents": [
+                    {"role": "coder", "runner": "codex"},
+                    {"role": "reviewer", "call": "rev-r1"},
+                    {"role": "reviewer", "call": "final-2"},
+                ],
+                "delivery": {"reviews": [
+                    {"id": "final-1", "status": "completed", "verdict": "APROVAR"},
+                    {"id": "final-2", "status": "completed", "verdict": "APROVAR"},
+                ]},
+            }],
+        }
+        item = state["queue"][0]
+        derived = m.derived_review_agents(state, item, self.root)
+        self.assertEqual([agent["call"] for agent in derived], ["rev-r2", "final-1"])
+        self.assertEqual(len(item["agents"]), 3)
+        # correspondência por review_round também evita duplicar a rodada registrada
+        item2 = {
+            "id": "US-1",
+            "agents": [{"role": "reviewer", "review_round": 1}],
+            "delivery": {"reviews": [
+                {"id": "final-1", "status": "completed", "verdict": "APROVAR"},
+            ]},
+        }
+        derived2 = m.derived_review_agents(state, item2, self.root)
+        self.assertEqual([agent["call"] for agent in derived2], ["rev-r2", "final-1"])
+
+    def test_fixture_android_run_counts_rounds_dsh_and_native_reviewer(self):
+        run = self.copy_fixture()
+        data = m.collect_unit(run, "US-900", sources=self.sources(run))
+        self.assertEqual(data["rounds"], {"review": 5, "fix": 3})
+        by_role = data["by_role"]
+        self.assertEqual((by_role["implementador"]["tokens"]["input"],
+                          by_role["implementador"]["tokens"]["output"],
+                          by_role["implementador"]["tokens"]["cache_read"],
+                          by_role["implementador"]["tokens"]["cache_write"],
+                          by_role["implementador"]["turns"]),
+                         (200, 39, 2000, 7, 4))
+        reviewer = by_role["revisor"]
+        self.assertFalse(reviewer["complete"])  # três rodadas sem transcrição: n/d com aviso
+        self.assertEqual((reviewer["tokens"]["input"], reviewer["tokens"]["output"],
+                          reviewer["tokens"]["cache_read"], reviewer["tokens"]["cache_write"],
+                          reviewer["turns"]),
+                         (17, 34, 170, 8, 3))
+        missing = [w for w in data["warnings"]
+                   if "transcrição do revisor indisponível" in w]
+        self.assertEqual(len(missing), 3)
+        self.assertTrue(any("revnative1" in w for w in missing))
+        # métricas antigas (schema 1) não seguram o report: recalcula sem gravar no run
+        metrics_file = run / "metrics" / "US-900.json"
+        metrics_file.parent.mkdir()
+        metrics_file.write_text(json.dumps({
+            "schema": 1, "unit": "US-900", "rounds": {"review": 0, "fix": 0},
+            "by_role": {"implementador": {"tokens": None, "turns": None, "agents": 1,
+                                           "complete": False}},
+        }), encoding="utf-8")
+        report = m.build_report(run, self.sources(run))
+        self.assertEqual(report["computed_on_the_fly"], ["US-900"])
+        self.assertEqual(report["units"][0]["rounds"], {"review": 5, "fix": 3})
+        md = m.render_markdown(report)
+        self.assertIn("| US-900 | merged | 5/3 |", md)
+        self.assertIn("Revisor", md)
+        summary = m.summarize_root(self.root)
+        self.assertEqual(summary["avg_review_rounds"], 5)
+        self.assertEqual(summary["avg_fix_rounds"], 3)
+
+    def test_claude_reviewer_runner_variants_and_transcript_only(self):
+        transcript = self.root / "agent-reviewer.jsonl"
+        transcript.write_text("\n".join(jl(
+            claude_line("rm1", "2026-11-01T10:05:00Z", 9, 12, 90, 3),
+        )), encoding="utf-8")
+        state = {
+            "run_id": "r",
+            "created_at": "2026-11-01T09:00:00+00:00",
+            "status": "completed",
+            "orchestrator": {"harness": "claude", "session_id": "local_x", "model": "x"},
+            "queue": [{"id": "US-1", "status": "merged", "agents": [
+                {"role": "reviewer", "runner": "claude-native",
+                 "started_at": "2026-11-01T10:00:00Z", "ended_at": "2026-11-01T10:10:00Z",
+                 "verification": {"transcript": str(transcript)}},
+                {"role": "reviewer_risk", "runner": "claude-cli-restricted",
+                 "session": "bbbbbbbb-0000-0000-0000-000000000001",
+                 "started_at": "2026-11-01T10:00:00Z", "ended_at": "2026-11-01T10:10:00Z",
+                 "verification": {"transcript": str(transcript)}},
+            ]}],
+        }
+        run = self.make_run(state)
+        data = m.collect_unit(run, "US-1", sources=self.sources(run))
+        first, second = data["agents"][1], data["agents"][2]
+        for entry in (first, second):
+            self.assertEqual(entry["papel"], "revisor")
+            self.assertEqual(entry["tokens"]["output"], 12)
+            self.assertEqual(entry["tokens"]["cache_write"], 3)
+            self.assertEqual(entry["source"], "claude subagent")
+        self.assertEqual(data["by_role"]["revisor"]["tokens"]["output"], 24)
+
+    def test_claude_reviewer_without_transcript_is_null_with_clear_warning(self):
+        state = {
+            "run_id": "r",
+            "created_at": "2026-11-01T09:00:00+00:00",
+            "status": "completed",
+            "orchestrator": {"harness": "claude", "session_id": "local_x", "model": "x"},
+            "queue": [{"id": "US-1", "status": "merged", "agents": [
+                {"role": "reviewer", "runner": "claude-native",
+                 "session": "abcdef1234567890",
+                 "started_at": "2026-11-01T10:00:00Z", "ended_at": "2026-11-01T10:10:00Z"},
+                {"role": "reviewer", "runner": "claude-native",
+                 "started_at": "2026-11-01T10:11:00Z", "ended_at": "2026-11-01T10:20:00Z"},
+            ]}],
+        }
+        run = self.make_run(state)
+        data = m.collect_unit(run, "US-1", sources=self.sources(run))
+        for entry in data["agents"][1:]:
+            self.assertIsNone(entry["tokens"])
+            self.assertIsNone(entry["source"])
+        warnings = data["warnings"]
+        self.assertTrue(any("transcrição do agente Claude indisponível" in w for w in warnings))
+        self.assertTrue(any("transcrição do revisor indisponível" in w for w in warnings))
+
+    def _state_with_coder(self, session):
+        return {
+            "run_id": "r",
+            "created_at": "2026-12-19T11:00:00-03:00",
+            "status": "completed",
+            "orchestrator": {"harness": "claude", "session_id": "local_x", "model": "x"},
+            "queue": [{
+                "id": "US-1", "status": "merged", "platform": "android",
+                "rounds": {"review": 0, "fix": 0},
+                "agents": [{
+                    "role": "coder", "runner": "dsh", "session": session,
+                    "model": "deepseek-v4.1-flash", "effort": "max",
+                    "started_at": "2026-12-19T15:00:00-03:00",
+                    "ended_at": "2026-12-19T15:30:00-03:00",
+                }],
+            }],
+        }
+
+
 class SummaryEscapedTests(unittest.TestCase):
     def test_summary_tolerates_old_run_without_new_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
