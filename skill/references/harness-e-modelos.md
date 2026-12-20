@@ -102,9 +102,10 @@ testado.
 - `implementer_fallback` só existe no nível normal; override de fallback em `complexo` falha fechado.
   Na tabela base, fallback existe nos defaults do Claude Code e do OpenCode; nos demais harnesses
   não há fallback e uma falha de capacidade vai a `waiting_user`.
-- O orquestrador é sempre a sessão em que o autor iniciou o run; `orchestrator_risk` é a
-  recomendação do nível complexo quando a fila tem unidade complexa; se a fila mistura níveis que
-  pedem orquestradores diferentes, veja § Orquestrador único do run.
+- O orquestrador é sempre a sessão que invocou a skill, com o modelo/esforço dela (D6); a
+  tabela (`orchestrator`/`orchestrator_risk`) traz o **recomendado** por nível. O efetivo
+  fica em `state.orchestrator` e é redetectado/regravado em toda invocação manual. Se a
+  fila mistura níveis que pedem recomendados diferentes, veja § Orquestrador único do run.
 - **D1 — unidade complexa sobe os papéis de risco:** unidade complexa usa `implementer_risk`,
   `reviewer_risk` e (se existir) `arbiter_risk`; não existe a assimetria "sobe só o revisor".
   Implementador, revisor e árbitro do nível complexo vêm todos da coluna complexa da tabela.
@@ -136,8 +137,10 @@ testado.
   ```
 
   `--config <toml>` substitui `--repo` quando o adaptador está fora do checkout. `show` imprime a
-  tabela mesclada com os overrides do repositório; `resolve` devolve o perfil no formato de
-  `sk_state.py init --profile-file` (papéis normais + `_risk`, `table_version`, `table_digest`).
+  tabela mesclada com os overrides do repositório, com o orquestrador marcado como
+  **recomendado**; `check-orchestrator` compara o efetivo com esse recomendado. `resolve`
+  devolve o perfil no formato de `sk_state.py init --profile-file` (papéis normais + `_risk`,
+  `table_version`, `table_digest`).
 
 ### Override por repositório
 
@@ -150,17 +153,32 @@ ou incompatibilidade de runner falham fechado (saída 2 citando a chave). `sk_co
 indisponibilidade é tratada por § Falha (ou fallback pré-autorizado no nível normal). Runs antigos
 continuam lendo o `state.profile` que gravaram.
 
-### D2 — orquestrador efetivo
+### D2/D6 — orquestrador efetivo
 
-O orquestrador efetivo é a sessão atual com o modelo/esforço que o autor escolheu. A tabela traz o
-**recomendado**, não uma imposição. No pré-voo, depois de resolver o perfil e antes do `init`,
-rode:
+O orquestrador efetivo é a sessão atual com o modelo/esforço que o autor escolheu (D6). A tabela
+traz o **recomendado**, não uma imposição; `sk_profiles.py show`/`check-orchestrator` tratam o
+orquestrador da tabela como recomendado. Em **toda invocação manual** — run novo (antes do `init`,
+que exige `--model`/`--effort` e os grava em `state.orchestrator`) e `continuar` — detecte o
+modelo/esforço efetivo pela referência do harness e regrave o orquestrador. No pré-voo, depois de
+resolver o perfil e antes do `init`, rode:
 
 ```bash
 python3 "$SKIPPER_DIR/scripts/sk_profiles.py" check-orchestrator --harness "<harness>" \
   --model "<modelo efetivo>" --effort "<esforço efetivo>" [--queue-has-complexo] \
   --repo "$CANONICAL"
 ```
+
+No run já existente (`continuar`), depois da reconciliação e antes de agir, chame:
+
+```bash
+python3 "$SKIPPER_DIR/scripts/sk_state.py" orchestrator --run "$RUN_DIR" \
+  --harness "<harness>" --session "<sessão>" \
+  --model "<modelo efetivo>" --effort "<esforço efetivo>"
+```
+
+O comando regrava `state.orchestrator` (com `effort`) e loga a troca (de → para); nada no
+motor, relatório ou métricas lê o orquestrador de outro lugar que não `state.orchestrator`, e
+restrições do run nunca citam o orquestrador.
 
 - `--queue-has-complexo` deve ser passado quando a fila tem alguma unidade complexa; a comparação
   usa o orquestrador recomendado do nível correspondente (normal ou complexo).
@@ -173,7 +191,8 @@ python3 "$SKIPPER_DIR/scripts/sk_profiles.py" check-orchestrator --harness "<har
   (`low < medium < high < xhigh < max`). Modelo fora da ordem é tratado conservadoramente como mais
   fraco; árbitro fora da ordem é tratado como teto. Quando o árbitro escreve, você confere o
   briefing devolvido antes de apresentar.
-- `init` com `--harness codex` exige `--profile-file` e `--model` igual a um dos orquestradores do
+- `init` exige `--effort` (e grava `harness`/`session_id`/`model`/`effort` em `state.orchestrator`);
+  com `--harness codex` exige também `--profile-file` e `--model` igual a um dos orquestradores do
   perfil (`orchestrator` ou `orchestrator_risk`); nos demais harnesses o `--model` gravado é o
   modelo efetivo da sessão. `--harness dsh` grava `dsh` real; Muse orquestrador grava
   `muse` e usa `harness-muse.md` (probes, retomada e cota).

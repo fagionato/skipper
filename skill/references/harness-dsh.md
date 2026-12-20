@@ -21,11 +21,15 @@ O perfil resolved com `sk_profiles.py resolve --harness dsh` vem da tabela globa
 Regras:
 
 - `init --harness dsh` grava `dsh` real (não é mais shim do Codex); a sessão é
-  `--orchestrator-session "$DSH_SESSION_ID"`, o perfil vem de `--profile-file` e o `--model` é o
-  modelo efetivo da sessão. Não há helper de transcrição do orquestrador DSH: confira
-  modelo/esforço efetivo no runtime/Paseo da sessão e rode
-  `sk_profiles.py check-orchestrator --harness dsh --model "<modelo efetivo>" --effort
-  "<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` (D2: aviso, nunca recusa).
+  `--orchestrator-session "$DSH_SESSION_ID"`, o perfil vem de `--profile-file` e
+  `--model`/`--effort` são os valores efetivos da sessão (`--effort` obrigatório). Não há
+  helper de transcrição do orquestrador DSH: confira modelo/esforço efetivo no
+  runtime/Paseo da sessão e rode `sk_profiles.py check-orchestrator --harness dsh --model
+  "<modelo efetivo>" --effort "<esforço efetivo>" [--queue-has-complexo] --repo
+  "$CANONICAL"` (D2: tabela é o recomendado, aviso nunca recusa). Em toda invocação manual
+  existente (`continuar`), detecte o modelo/esforço efetivo e chame `sk_state.py
+  orchestrator --run "$RUN_DIR" --harness dsh --session "$DSH_SESSION_ID" --model
+  "<modelo efetivo>" --effort "<esforço efetivo>"` antes de `confirm-resume` (D5/D6).
 - **Seleção por unidade (D1):** use `sk_codex_profile.py roles --run "$RUN_DIR" --unit <ID>`; o
   helper aceita perfil DSH e devolve `implementation_role`, `review_role`, `arbiter_role` e as
   specs selecionadas. Unidade complexa (`risco alto`, `[Opus]` ou fundação Android) usa
@@ -140,7 +144,8 @@ Detalhes de sandbox, flags e entrega em [`runner-codex.md`](runner-codex.md).
 
   Use rótulo novo por consulta (`triagem-r1`, `criterios`, `criterios-2`, `prevoo`), nova sessão a
   cada chamada; rótulo já concluído não relança. O revisor externo tem rodada reservada
-  (`sk_state.py review-begin`) e `--review-round`; a 3ª/extra exige `--author-approved` literal.
+  (`sk_state.py review-begin`) e `--review-round`; a 3ª/extra exige pergunta dedicada
+  `review_extra` respondida via `resume` e `--author-approved` igual à resposta gravada (D7).
 - **Papéis DSH/Paseo sem runner (default: `reviewer`, `reviewer_risk`, `arbiter_risk`):** crie um
   workspace Paseo local apontando para a worktree e um agente novo por rodada/chamada via Paseo
   (`create_workspace`/`create_agent` no MCP ou equivalente), sem herdar sessão de outro papel:

@@ -69,9 +69,13 @@ tipo de agente e transcrição. Saída 1 (`match: false`) ou saída 2 (transcri�
 papel externo) é divergência de perfil: pare por § Falha de `harness-e-modelos.md`, nunca troque o
 modelo. Para papel com `runner`, `agent` recusa; a prova é a `verification` do runner. No pré-voo,
 rode `sk_profiles.py check-orchestrator --harness claude --model "<modelo efetivo>" --effort
-"<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2. Em fila mista
-que peça orquestradores diferentes, o pré-voo propõe o orquestrador único do run
-(`harness-e-modelos.md` § Orquestrador único do run).
+"<esforço efetivo>" [--queue-has-complexo] --repo "$CANONICAL"` e siga a decisão D2 (a tabela é
+o orquestrador **recomendado**; o efetivo é a sessão, D6). No run novo, passe o modelo/esforço
+efetivos a `init --model ... --effort ...`; em toda invocação manual existente (`continuar`),
+detecte de novo e chame `sk_state.py orchestrator --run "$RUN_DIR" --harness claude --session
+"$SESSAO" --model "<modelo efetivo>" --effort "<esforço efetivo>"` antes de `confirm-resume`
+(D5). Em fila mista que peça orquestradores diferentes, o pré-voo propõe o orquestrador único do
+run (`harness-e-modelos.md` § Orquestrador único do run).
 
 Se `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` estiver no ambiente, ele sobrescreve as definições nativas;
 resolva o perfil efetivo antes de lançar o papel dependente. Em unidade complexa o implementador é

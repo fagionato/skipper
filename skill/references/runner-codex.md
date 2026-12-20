@@ -87,8 +87,10 @@ lançar, reserve a rodada com `sk_state.py review-begin --run "$RUN_DIR" --unit 
 confere a reserva, grava `launched_at` e exige `--review-round`. Com o orçamento default
 (`delivery.review_budget=2` e `review_extra_with_author=true`), as rodadas permitidas são 1, 2 e a
 extra 3: `--author-approved` é **recusado** nas rodadas dentro do orçamento (1 e 2; `review_scope`,
-saída 2), é **obrigatório** com o texto literal do autor na rodada extra (`budget + 1`, default 3;
-sem ele `review_approval_required`) e não existe rodada 4 (rodada acima de `budget + 1` →
+saída 2), é **obrigatório** com a resposta literal registrada na pergunta dedicada
+`review_extra` (`ask-extra-round` + `resume --answer-file`, D7; "continue"/resposta de
+`resume_confirm` nunca vale) na rodada extra (`budget + 1`, default 3; sem ela
+`review_approval_required`) e não existe rodada 4 (rodada acima de `budget + 1` →
 `review_limit`; com `review_extra_with_author=false` não há rodada extra):
 
 ```bash
@@ -102,7 +104,8 @@ python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID
 O prompt é o template Reviewer (§2); o runner é somente leitura, recusa worktree suja antes de
 iniciar e compara `HEAD`/`git status -uall` antes e depois (mudança → `errors[].type: worktree`).
 A revisão final Android (`--final-review`, com `--correction-round 2|3` e `--author-approved`
-quando aplicável) é um modo separado que dispensa `--review-round`/sessão e importa a prova pelo
+quando aplicável — rodada ≥3/extensão exige a pergunta dedicada `review_extra` respondida via
+`resume`, D7) é um modo separado que dispensa `--review-round`/sessão e importa a prova pelo
 mesmo contrato de `sk_unit.py` (`entrega.md`).
 
 ### Árbitro

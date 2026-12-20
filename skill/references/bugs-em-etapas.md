@@ -101,10 +101,13 @@ ordem:
    `BUG#ETAPA` e leva a etapa a `fixing`; a correção volta ao **mesmo implementador
    daquela etapa**, depois `review` com outro revisor e incremento de `rounds.fix`.
    Limite de revisões por etapa é o do adaptador: por padrão duas rodadas; a rodada extra
-   (quando `review_extra_with_author = true`) / terceira exige o texto literal do autor
-   via `--author-approved` em `fix` ou `review` (fica gravado em
-   `steps[j].author_approval`). Sem aprovação para a rodada extra a recusa é de uso, sem
-   consumir rodada; orçamento todo esgotado grava `error` com `step: review_limit` e
+   (quando `review_extra_with_author = true`) / terceira exige pergunta dedicada
+   `review_extra` daquela etapa/rodada respondida via `resume --answer-file`
+   (`sk_state.py ask-extra-round --run "$RUN_DIR" --unit "<BUG-NNN>" --step "<E1>" --round
+   3`) e `--author-approved` igual à resposta literal gravada, em `fix` ou `review`
+   (fica gravado em `steps[j].author_approval`/`author_approval_question_id`, D7;
+   "continue"/resposta de `resume_confirm` nunca vale). Sem pergunta/aprovação a recusa é
+   de uso, sem consumir rodada; orçamento todo esgotado grava `error` com `step: review_limit` e
    `unit: BUG-NNN#ETAPA` — trate pelo protocolo `error`/`resume --diagnosis-file`
    (`state-e-retomada.md`). Depois do limite, achado restante não trivial exige decisão do
    autor; correção trivial do orquestrador deve ser feita e re-verificada antes de abrir

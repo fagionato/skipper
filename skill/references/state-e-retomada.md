@@ -72,16 +72,17 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
     "worktrees_base": "<raiz>/<run-id>", // --worktrees-base > paths.worktree_root > fórmula padrão
     "origin_main_at_start": "<sha>"
   },
-  "orchestrator": {
+  "orchestrator": {                    // D6: sempre a sessão que invocou; a tabela só recomenda
     "harness": "opencode|claude|codex|dsh|muse",
     "session_id": "<sessão>",
     "model": "<modelo real>",
+    "effort": "<esforço real>",         // gravado pelo init --effort e por `sk_state.py orchestrator`
     "cwd": "<diretório>"
   },
   "profile": {                         // JSON de `sk_profiles.py resolve` (pode ser null em run legado)
     "harness": "...", "source": "...", "table_version": 1, "table_digest": "<sha256>",
     "roles": {
-      "orchestrator": {"model": "...", "effort": "..."},
+      "orchestrator": {"model": "...", "effort": "..."}, // recomendado da tabela (não o efetivo)
       "implementer": {"model": "...", "effort": "...", "runner": "opencode|codex|claude|muse"?},
       "reviewer": {...}, "arbiter": {...},
       "implementer_fallback": {...},   // só no nível normal, se o perfil tiver
@@ -100,6 +101,9 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
   "last_error": null,
   "error": null,                       // quando status=error:
                                        // {step, message, unit, evidence, at}
+  "questions": [],                     // D7: perguntas dedicadas [{question_id, reason: review_extra,
+                                       //   unit, review_key, round, question, status: waiting|answered,
+                                       //   asked_at, answered_at, answer, answer_file, step?}]
   "reviews": {},                       // orçamento/rodadas por unidade ou "<ID>#<etapa>":
                                        // {unit, key, cycles:[{cycle, opened_at, legacy_rounds,
                                        //   rounds:[{round, status: reserved|bound|completed|cancelled,
@@ -202,7 +206,7 @@ Campos adicionados durante o fluxo (não escreva à mão os protegidos):
 
 Campos **protegidos** (recusados por `set`/`push`): `status` saindo de
 `waiting_user`/`error` (só `resume`), gravar `status = error` (só `fail`/review-limit),
-`reviews`, `resume_history`, `error`, `queue.*.rounds` e
+`reviews`, `resume_history`, `error`, `questions`, `queue.*.rounds` e
 `queue.*.execution_plan.steps.*.rounds` (e subchaves), e no Android `delivery`,
 `design_review`, `qa_green_head`, projeções de status/PR de candidato existente e
 respostas de `user_test` (só `needed`/`checklist` antes do candidato). `set`/`push`
@@ -280,8 +284,11 @@ Ao parar para falar com o autor:
    Razões convencionais (texto livre, o script não valida): `question` (dúvida/caso de
    borda/decisão), `user_qa` (QA do autor preparada), `asset_pending` (asset/áudio real
    pendente), `preexisting_branch` (branch/PR já existente para a unidade),
-   `preexisting_failure` (falha determinística na main fora do escopo), `other`. Limite de
-   rodadas de revisão **não** é `waiting_user`: é `error` com `step = review_limit`.
+   `preexisting_failure` (falha determinística na main fora do escopo), `resume_confirm`
+   (confirmação da invocação manual de `continuar`, D5; gravada por `confirm-resume`),
+   `review_extra` (pergunta dedicada para aprovar rodada extra/3ª/extensão, D7; gravada por
+   `ask-extra-round` com `question_id` em `waiting`), `other`. Limite de rodadas de
+   revisão **não** é `waiting_user`: é `error` com `step = review_limit`.
 3. A transição `running → waiting_user` dispara a notificação `needs_user` automaticamente
    (ledger abaixo) com `reason`, perguntas e checklist. Responda ao autor com perguntas
    objetivas (com alternativas quando houver) e/ou checklist do que testar (item + como +
@@ -296,12 +303,48 @@ Ao parar para falar com o autor:
 
    O arquivo precisa existir e ter texto não vazio (vazio mantém a espera, sai != 0, não
    grava histórico). `resume` só vale para `waiting_user`/`error`; registra
-   `resume_history` (`at`, `from_status`, `answer`, `answer_file`, `error`, `waiting`),
-   volta a `status: running`, limpa `waiting`/`error`, atualiza heartbeat e zera
-   `attempts`/`last_attempt_epoch` da recuperação. Em seguida registre a resposta no
+   `resume_history` (`at`, `from_status`, `answer`, `answer_file`, `error`, `waiting`; em
+   `review_extra` também `question_id`/`question_reason`), volta a `status: running`,
+   limpa `waiting`/`error`, atualiza heartbeat e zera `attempts`/`last_attempt_epoch` da
+   recuperação. Se a espera for `reason: review_extra`, `resume` marca a pergunta
+   correspondente em `state.questions` como `answered`, guarda `answer`/`answer_file`/
+   `answered_at` e o `question_id`; resposta de `resume_confirm` (ou "continue"/"pode
+   seguir") **nunca** vira aprovação de rodada extra. `set`/`push` não forjam
+   `questions` (protegido). Em seguida registre a resposta no
    `RUN_LOG.md`; decisões de produto/processo viram documentação canônica
    (`runbook-execucao.md` §6); rearme a retomada (S6d) e continue do ponto exato.
    `set`/`push` **não** tiram o run de `waiting_user`/`error`.
+
+## Orquestrador efetivo (D6) e pergunta dedicada de rodada extra (D7)
+
+- **D6 — orquestrador = sessão que invocou.** A tabela (`profiles/agents.toml`, `sk_profiles.py
+  show`/`check-orchestrator`) traz o orquestrador **recomendado**; o efetivo é sempre a sessão
+  atual, detectado pela referência do harness (S6d) em toda invocação manual. No run novo,
+  `sk_state.py init` exige `--effort` (além de `--model`/`--orchestrator-session`) e grava
+  `state.orchestrator`. Em `continuar`, detecte de novo e rode:
+
+  ```bash
+  python3 "$S/sk_state.py" orchestrator --run "$RUN_DIR" --harness "<H>" \
+    --session "<S>" --model "<M>" --effort "<E>"
+  ```
+
+  O comando regrava `state.orchestrator` (com `effort`, preservando `cwd`/extras) e loga a
+  troca (de → para). Nada no motor, relatório ou métricas (`sk_metrics.py`) lê o orquestrador
+  de outro lugar; runs antigos sem `effort` continuam legíveis (só a ação nova o exige).
+  Restrições do run nunca citam o orquestrador.
+- **D7 — rodada extra só por pergunta dedicada.** `sk_state.py ask-extra-round --run "$RUN_DIR"
+  --unit <ID> --round <N> [--step <ETAPA>] [--question "<texto>"]` cria em `state.questions` uma
+  pergunta `reason: review_extra` (status `waiting`, com `question_id`, `unit`/`review_key` e
+  `round`) e grava `waiting` (`reason: review_extra`) + `status: waiting_user`; para etapa de
+  bug use `--unit <BUG-NNN> --step <E1>` ou `--unit <BUG-NNN>#E1`. A resposta do autor volta
+  pelo `resume --answer-file` normal, que guarda `answer` e `question_id`. `review-begin
+  --author-approved`, `review-final --start --author-approved` (rodada ≥3 e rodadas de
+  extensão) e `step --author-approved` exigem que exista essa pergunta respondida para
+  aquela unidade/rodada e que o texto de `--author-approved` seja igual à resposta gravada;
+  sem isso recusam (`review_approval_required`, sem gravar `error`). `continue`/`pode
+  seguir` e qualquer resposta de `resume_confirm` nunca valem (o texto também é recusado se
+  for retomada genérica). A pergunta respondida e seu `question_id` ficam no registro da
+  rodada (`author_approval_question_id`/`question_id`) e no `resume_history`.
 
 ## Estado `error`
 
@@ -342,7 +385,10 @@ Se `error.step == "review_limit"`, exige **também** `--diagnosis-file <JSON>`:
   um **novo ciclo** de revisão para a chave (`cycles` com `diagnosis`, `fingerprint`,
   orçamento novo) e registra `resume_history` com o diagnóstico. Não use `resume` para
   aumentar orçamento de uma mesma rodada: o diagnóstico descreve a causa e a ação
-  corretiva para o próximo ciclo.
+  corretiva para o próximo ciclo. Em unidade Android, a rodada de extensão aberta pelo
+  diagnóstico (`delivery.correction_extensions`, ex.: rodada 4) continua exigindo a
+  pergunta dedicada `review_extra` daquela rodada respondida via `resume` (D7) antes de
+  `review-final --start --correction-round 4 --author-approved "<resposta>"`.
 
 ## Plano de etapas de bug no estado
 
@@ -354,6 +400,11 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
 
 ## `arm`, `claim` e retomada automática (estado)
 
+- A retomada **automática** (`claim` de cron/heartbeat e watchdog) não usa
+  `confirm-resume` (D5), não pergunta e **não altera nada confirmado** (orquestrador,
+  perfil, decisões, restrições); qualquer mudança confirmada que apareça vira
+  `waiting_user`. `confirm-resume` manual deixa `status: waiting_user` (`resume_confirm`),
+  então `claim` devolve `stop` com o status e não retoma até o OK via `resume`.
 - `sk_state.py arm --run "$RUN_DIR" (--cron-id <id> | --automation-id <id>) --session
   <sessão> [--heartbeat-cron "<5 campos>"] [--timezone "<IANA>"]` só aceita run
   `running`; valida `--cron-id` para harness `claude`/`muse`, `--automation-id` para
@@ -463,7 +514,21 @@ Caso contrário:
    movida, commits inesperados, PR divergente, status incoerente, agente duplicado) →
    `waiting_user` (`question`) com o diagnóstico; não "conserte" estado/git por conta
    própria.
-8. Idempotência: repetir a mesma invocação (`continuar`) não duplica worktree/PR/merge —
+8. **Invocação manual (`continuar`) — depois da reconciliação e antes de agir (D6/D5):**
+   detecte o modelo/esforço efetivo da sessão pela referência do harness (S6d), chame
+   `sk_state.py orchestrator --run "$RUN_DIR" --harness H --session S --model M --effort E`
+   (regrava `state.orchestrator` e loga de → para; a tabela só recomenda) e rode
+   `sk_state.py confirm-resume --run "$RUN_DIR"`. O comando imprime em texto + JSON a fila
+   restante com status de cada unidade, o perfil por papel, o orquestrador gravado, as
+   decisões e restrições e o próximo passo (checkpoint), grava `waiting`
+   (`reason: resume_confirm`) + `status: waiting_user`, dispara `needs_user` e espera o OK
+   do autor via `resume --answer-file` normal. Apresente a confirmação e **encerre o
+   turno**; só depois do OK retome do checkpoint. **Nota de paridade (D5):** isto
+   **supera** a regra herdada da base `ac-executar-fase` "retomadas não perguntam de novo"
+   (confirmação do perfil no início do run, pedido de 2026-10-07). A retomada
+   **automática** (`claim` de cron/heartbeat, watchdog) não usa `confirm-resume`, não
+   pergunta e não altera nada confirmado; qualquer mudança confirmada vira `waiting_user`.
+9. Idempotência: repetir a mesma invocação (`continuar`) não duplica worktree/PR/merge —
    verifique antes de criar/aplicar. Nova chamada com o mesmo escopo de run ativo =
    `continuar`; escopo diferente = recusa + status do ativo; run concluído com o mesmo
    escopo = apenas reporte.
