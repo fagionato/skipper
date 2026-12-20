@@ -124,7 +124,7 @@ qualquer harness (nunca o orquestrador). Os seis runners disponíveis:
 |---|---|---|
 | `opencode` | papéis externos do perfil (varia por harness; ex.: implementador/revisor no Claude Code e Codex) | [`runner-opencode.md`](skill/references/runner-opencode.md) |
 | `codex` | papéis externos com modelo sem provider (ex.: revisor de risco no Claude Code) | [`runner-codex.md`](skill/references/runner-codex.md) |
-| `claude` | `arbiter`/`arbiter_risk` em run OpenCode | [`runner-claude.md`](skill/references/runner-claude.md) |
+| `claude` | `arbiter` em run OpenCode (`arbiter_risk` via `--risk high`) | [`runner-claude.md`](skill/references/runner-claude.md) |
 | `muse` | papéis externos opcionais do Codex e do Claude Code (`muse-ember-1.1`, `high`/`max`) | [`runner-muse.md`](skill/references/runner-muse.md) |
 | `antigravity` | Gemini via `agy`, qualquer papel externo (modelo base sem sufixo, `effort` `low`..`xhigh`) | [`runner-antigravity.md`](skill/references/runner-antigravity.md) |
 | `dsh` | DSH headless, qualquer papel externo (modelo `provider/model`, `effort` `low`..`max`, overlay `--patch`) | [`runner-dsh.md`](skill/references/runner-dsh.md) |
