@@ -58,7 +58,11 @@ Regras do perfil e da seleção:
 - **Overrides:** `[agents.opencode.<normal|complexo>.<papel>]` em `$CANONICAL/.skipper.toml`,
   validados por `sk_config.py --repo "$CANONICAL"`; o runner OpenCode só é aceito para papéis
   externos permitidos pelo validador (no harness OpenCode os papéis nativos não usam
-  `runner: opencode`). Confirme o perfil na tabela apresentada ao autor antes do `init`.
+  `runner: opencode`). Override pontual do run (`sk_profiles.py resolve --override ...` com
+  motivo explícito) também não altera tabela/adaptador; no harness OpenCode um papel nativo
+  (sem `runner`) pode ter família desconhecida (`unknown:<prefixo>`) se o `check_model` do
+  OpenCode validar modelo e esforço em `low|medium|high|xhigh|max`. Confirme o perfil na
+  tabela apresentada ao autor antes do `init`.
 
 Confira o perfil efetivo sempre que o harness expuser o modelo/variante da sessão ou do subagente
 (o OpenCode não tem helper de transcrição do orquestrador nem dos subagentes nativos); divergência

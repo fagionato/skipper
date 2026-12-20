@@ -110,15 +110,19 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    **Override por papel só neste run** (pedido do autor fora da tabela/adaptador, inclusive
    modelo de família que o motor ainda não conhece): acrescente a `resolve` um ou mais
    `--override "role=<papel>,model=<m>,effort=<e>[,runner=<r>]"` (repetível) e/ou
-   `--override-file <json>`, com `--override-reason "<pedido literal do autor>"`; use as
-   mesmas opções em `show` para montar a tabela da confirmação. O override vale só para
-   este run, nunca altera `profiles/agents.toml` nem `.skipper.toml`, é revalidado por
+   `--override-file <json>`, com `--override-reason "<pedido literal do autor>"` (motivo
+   explícito obrigatório; sem motivo o override falha fechado); use as mesmas opções em
+   `show` para montar a tabela da confirmação. `orchestrator`/`orchestrator_risk` não
+   aceitam override (D2/D6: orquestrador é a sessão que invocou a skill). O override vale só
+   para este run, nunca altera `profiles/agents.toml` nem `.skipper.toml`, é revalidado por
    a validação de perfil (`validate_profile`) e pela validação de modelo/esforço do
-   runner declarado (`check_model`), e grava no papel `override: true`, `override_reason`
-   e (quando o modelo
-   é de família desconhecida e o runner validou) `family: "unknown:<prefixo>"`. Família
-   desconhecida sem runner declarado é recusada; `unknown:<prefixo>` nunca é igual a
-   família conhecida, mas dois papéis com o mesmo `unknown:<prefixo>` são iguais (a regra
+   runner declarado (`check_model`; no OpenCode o esforço é `low|medium|high|xhigh|max`), e
+   grava no papel `override: true`, `override_reason` e (quando o modelo é de família
+   desconhecida e o runner validou) `family: "unknown:<prefixo>"`. No harness `opencode`,
+   o override nativo (sem `runner`) de família desconhecida é validado pelo `check_model`
+   do OpenCode; `runner: opencode` continua recusado nesse harness. Fora desse caso,
+   família desconhecida sem runner declarado é recusada; `unknown:<prefixo>` nunca é igual
+   a família conhecida, mas dois papéis com o mesmo `unknown:<prefixo>` são iguais (a regra
    revisor/árbitro ≠ implementador continua). Detalhes e formato do JSON em
    `harness-e-modelos.md` § Override por papel só no run.
 

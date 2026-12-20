@@ -18,7 +18,12 @@ revalidando o perfil com a política de família e exigindo `runner: opencode` n
 `sk_profiles.py resolve`/`sk_state.py init` recusa o runner
 em papel/harness/modelo fora dessa lista, citando a chave; modelo da OpenAI nunca vai pelo runner
 OpenCode (use `runner-codex.md`). O perfil confirmado manda no modelo/variante; o runner nunca
-inventa modelo nem troca por fallback.
+inventa modelo nem troca por fallback. Na validação de perfil/override (`check_model`,
+`validate_profile`) o esforço/variante aceito é `low|medium|high|xhigh|max`; o
+catálogo do OpenCode em execução continua sendo a fonte final do modelo escolhido. No harness
+`opencode`, um override de papel nativo (sem `runner`) com família desconhecida é aceito quando
+esse `check_model` valida modelo/esforço; `runner: opencode` continua recusado dentro do próprio
+harness `opencode` (os papéis nativos de lá não usam esse runner).
 
 Pré-requisitos: `opencode` no `PATH` com credencial do provider já guardada (`opencode auth list`;
 o runner nunca lê nem imprime a chave); no macOS, `sandbox-exec` disponível (sem ele o contexto

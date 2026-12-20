@@ -161,19 +161,29 @@ python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness "<harness>" \
   `--override-file` aceita JSON: lista de objetos com `role`, `model`, `effort`, opcionais
   `runner`/`reason`, ou `{"reason": "...", "overrides": [...]}` (também aceita um mapa
   `{"<papel>": {...}}`). `--override-reason` (ou `reason`/`override_reason` no JSON) é o texto
-  do autor exibido na confirmação; omitir `runner` preserva o runner do papel na tabela e
+  do autor exibido na confirmação e é **obrigatório**: override sem motivo explícito falha
+  fechado (não há motivo sintetizado). Omitir `runner` preserva o runner do papel na tabela e
   `runner=` vazio torna o papel nativo.
+- `orchestrator` e `orchestrator_risk` **não aceitam override** (D2/D6): o orquestrador é
+  sempre a sessão que invocou a skill, detectado e regravado em `state.orchestrator`; a tabela
+  só recomenda. `apply_overrides_to_profile` e `validate_profile` recusam o override nesses
+  papéis citando D2/D6.
 - O override é aplicado sobre o perfil resolvido e revalidado por `sk_state.validate_profile`
   (regras de papel/runner e regra de família) **e** pela validação de modelo/esforço que cada
-  runner já expõe (`check_model` em `sk_<runner>_runner.py`). O papel gravado no perfil fica com
+  runner já expõe (`check_model` em `sk_<runner>_runner.py`). No runner OpenCode o esforço
+  (variante) precisa estar em `low|medium|high|xhigh|max`; o catálogo do OpenCode no probe
+  continua sendo a fonte final do modelo escolhido. O papel gravado no perfil fica com
   `override: true` e `override_reason: "<texto do autor>"`; papel inexistente, campo/runner
   inválido ou validação do runner recusada falham fechado (saída 2 citando a chave, sem gravar
   run). A tabela e o adaptador nunca são alterados.
 - **Família desconhecida:** modelo que não é `deepseek`/`glm`/`gpt`/`claude`/`muse`/`gemini` é
   aceito no override **quando o papel declara `runner` e a validação desse runner aprova o
-  modelo/esforço**; o perfil grava a família como `unknown:<prefixo>` (primeiro segmento
-  alfanumérico do nome do modelo, sem provider: `foo-1.0` → `unknown:foo`). Sem runner
-  declarado, ou se o runner recusar o modelo/esforço, o override falha fechado.
+  modelo/esforço**; no harness `opencode`, o override nativo (sem `runner`) também é aceito
+  quando o `check_model` do OpenCode aprova modelo/esforço (`runner: opencode` continua
+  recusado dentro do harness `opencode`, que só aceita papéis nativos). O perfil grava a
+  família como `unknown:<prefixo>` (primeiro segmento alfanumérico do nome do modelo, sem
+  provider: `foo-1.0` → `unknown:foo`). Sem runner declarado fora do harness `opencode`, ou se
+  o runner recusar o modelo/esforço, o override falha fechado.
 - **Regra de família:** continua valendo que revisor e árbitro nunca têm a família do
   implementador do mesmo nível. `unknown:<prefixo>` nunca é considerada igual a uma família
   conhecida (mesmo que o prefixo coincida com o nome dela), mas dois papéis com o mesmo
@@ -298,6 +308,8 @@ registrado como `unknown:<prefixo>` — ver § Override por papel só no run). A
 `table_version`; dois papéis da mesma família (inclusive dois `unknown:<prefixo>` iguais) falham
 fechado citando as chaves `agents.<harness>.<nível>.<papel>` e
 `agents.<harness>.<nível>.implementer`. `unknown:<prefixo>` nunca é igual a uma família conhecida.
+No harness `opencode`, família desconhecida em override nativo (sem `runner`) é validada pelo
+`check_model` do OpenCode.
 
 Há **uma exceção registrada e pinada no código**: no Claude Code, nível `complexo`, o `arbiter_risk`
 `claude-opus-5-5` compartilha a família `claude` com o `implementer_risk` `claude-opus-5-5`
