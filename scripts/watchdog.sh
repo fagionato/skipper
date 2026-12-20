@@ -157,9 +157,14 @@ while :; do
   now="$(date +%s)"
   # Espera por limite/cota no meio do passo: não injeta retomada antes do reset.
   waiting_reason="$(state_get waiting.reason)"
-  waiting_reset="$(num_or_zero "$(state_get waiting.reset_at_epoch)")"
+  waiting_reset=""
   case "$waiting_reason" in
     quota_wait|rate_limit)
+      waiting_reset="$(state_get waiting.reset_at_epoch)"
+      if ! printf '%s' "$waiting_reset" | grep -Eq '^[0-9]+$' || [ "$waiting_reset" -le 0 ]; then
+        log "espera por limite ($waiting_reason) sem reset_at_epoch válido; fail closed (invalid_limit)"
+        exit 1
+      fi
       if [ "$waiting_reset" -gt "$now" ]; then
         log "espera por limite ($waiting_reason) até $waiting_reset; watchdog não injeta antes do reset"
         [ "$ONCE" = 1 ] && exit 0
@@ -222,14 +227,6 @@ print("yes" if os.environ["SID"] in data else "no")' 2>/dev/null || echo err)"
       last_attempt="$now"
       idle_since=""
     else
-      case "$waiting_reason" in
-        quota_wait|rate_limit)
-          if [ "$waiting_reset" -gt 0 ] && [ "$waiting_reset" -le "$now" ]; then
-            python3 "$STATE_PY" set --run "$RUN_DIR" waiting null >/dev/null 2>&1 || true
-            state_log "limit" "retomada automática pelo watchdog após reset do limite ($waiting_reason)"
-          fi
-          ;;
-      esac
       body="$(RUN_DIR="$RUN_DIR" python3 -c '
 import json, os
 run_dir = os.environ["RUN_DIR"]
@@ -263,6 +260,15 @@ print(json.dumps({"text": text}))')"
       if [ $rc -eq 0 ]; then
         log "retomada injetada em $sid (ocioso ${idle_for}s, heartbeat ${hb_for}s)"
         state_log "watchdog" "retomada automática injetada (ocioso ${idle_for}s)"
+        case "$waiting_reason" in
+          quota_wait|rate_limit)
+            if [ "$waiting_reset" -gt 0 ] && [ "$waiting_reset" -le "$now" ]; then
+              if python3 "$STATE_PY" set --run "$RUN_DIR" waiting null >/dev/null 2>&1; then
+                state_log "limit" "retomada automática pelo watchdog após reset do limite ($waiting_reason)"
+              fi
+            fi
+            ;;
+        esac
         python3 "$STATE_PY" set --run "$RUN_DIR" watchdog.last_resume_at "\"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\"" >/dev/null 2>&1 || true
         resumes="$(num_or_zero "$(state_get watchdog.resumes)")"
         python3 "$STATE_PY" set --run "$RUN_DIR" watchdog.resumes $((resumes + 1)) >/dev/null 2>&1 || true

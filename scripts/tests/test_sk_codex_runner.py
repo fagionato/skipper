@@ -354,6 +354,13 @@ class CodexRunner(CodexRunnerBase):
         self.assertEqual(evidence["status"], "failed")
         self.assertEqual(evidence["limit"], result["limit"])
 
+    def test_quota_text_in_agent_report_with_local_error_is_not_limit(self):
+        self.spec(scenario="touch", text="Relatório: quota exceeded; rate_limit; HTTP 429")
+        code, result = self.review()
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["status"], "failed")
+        self.assertIsNone(result["limit"])
+
     def test_completed_round_is_not_relaunched(self):
         self.assertEqual(self.review()[0], 0)
         code, result = self.review()

@@ -130,13 +130,35 @@ def execute(argv, cwd, timeout_s):
 
 
 def limit_of(data, stderr):
-    """Classifica assinatura de limite/cota no JSON do `agy` ou no stderr (AGY_ERROR)."""
-    if not data and not (stderr or "").strip():
+    """Classifica só a fonte de erro do provedor (`status`/`error` do `agy` ou stderr do CLI).
+
+    Nunca usa `response`/texto final do agente nem os problemas locais do runner (somente
+    leitura violada, ação negada etc.).
+    """
+    texts = []
+    if isinstance(data, dict):
+        status = str(data.get("status") or "").strip()
+        error = data.get("error")
+        finished = str(data.get("finished_reason") or "").strip().lower()
+        if status in ("", "SUCCESS") and not error and finished != "error":
+            return None
+        texts.append({
+            "status": status or None,
+            "error": error,
+            "finished_reason": data.get("finished_reason"),
+        })
+        if (stderr or "").strip():
+            texts.append(stderr)
+    elif data is None:
+        if not (stderr or "").strip():
+            return None
+        texts.append(stderr)
+    else:
         return None
     try:
         import sk_quota
 
-        return sk_quota.classify_limit([data, stderr], provider=RUNNER)
+        return sk_quota.classify_limit(texts, provider=RUNNER)
     except Exception:
         return None
 

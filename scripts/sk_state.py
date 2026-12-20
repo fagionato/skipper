@@ -2077,6 +2077,7 @@ def _parse_limit_reset_at(raw):
         raise ValueError(f"reset-at ISO inválido: {raw!r}") from exc
     if parsed.tzinfo is None:
         raise ValueError("reset-at exige timezone no ISO (offset ou Z)")
+    parsed = parsed.replace(microsecond=0)
     normalized = parsed.isoformat(timespec="seconds")
     epoch = parsed.timestamp()
     if isinstance(epoch, float) and epoch.is_integer():

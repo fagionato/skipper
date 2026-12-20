@@ -79,6 +79,11 @@ if spec["scenario"] == "limit":
                        "result": "rate limit reached; resets 4:40pm (America/Sao_Paulo)",
                        "is_error": True, "terminal_reason": "api_error"}}), flush=True)
     sys.exit(1)
+if spec["scenario"] == "max_turns":
+    print(json.dumps({{"type": "result", "session_id": sid,
+                       "result": "Relatório final: quota exceeded; rate_limit; HTTP 429",
+                       "is_error": True, "terminal_reason": "max_turns"}}), flush=True)
+    sys.exit(1)
 print(json.dumps({{"type": "result", "session_id": sid, "is_error": False,
                    "terminal_reason": "completed",
                    "result": spec.get("text", "OK")}}), flush=True)
@@ -318,6 +323,17 @@ class MuseRunner(unittest.TestCase):
         evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
         self.assertEqual(evidence["status"], "failed")
         self.assertEqual(evidence["limit"], result["limit"])
+
+    def test_quota_text_in_agent_report_on_max_turns_is_not_limit(self):
+        self.spec(scenario="max_turns")
+        code, result = self.run_implementer()
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["status"], "failed")
+        self.assertIsNone(result["limit"])
+        self.assertNotIn("_provider_error_texts", result)
+        evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
+        self.assertIsNone(evidence["limit"])
+        self.assertNotIn("_provider_error_texts", evidence)
 
     def prompt_text(self, result):
         path = Path(result["result_file"])

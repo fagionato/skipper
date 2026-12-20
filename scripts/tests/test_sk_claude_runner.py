@@ -71,6 +71,9 @@ if spec["scenario"] == "silent":
 if spec["scenario"] == "limit":
     emit({{"type": "result", "session_id": sid, "result": "Agent terminated early due to an API error: You've hit your 5-hour limit · resets 4:40pm (America/Sao_Paulo) (error type rate_limit, HTTP 429, request id req_000, model sent to the API: claude-sonnet-5-5)", "is_error": True, "terminal_reason": "api_error", "modelUsage": {{}}, "permission_denials": []}})
     sys.exit(1)
+if spec["scenario"] == "max_turns":
+    emit({{"type": "result", "session_id": sid, "result": spec.get("text", "Relatório final: quota exceeded; rate_limit; HTTP 429"), "is_error": True, "terminal_reason": "max_turns", "modelUsage": {{}}, "permission_denials": []}})
+    sys.exit(1)
 if spec["scenario"] == "error":
     emit({{"type": "result", "session_id": sid, "result": "modelo desconhecido", "is_error": True,
            "terminal_reason": "api_error", "modelUsage": {{}}, "permission_denials": []}})
@@ -283,6 +286,20 @@ class ClaudeRunner(unittest.TestCase):
         evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
         self.assertEqual(evidence["status"], "failed")
         self.assertEqual(evidence["limit"], result["limit"])
+
+    def test_quota_text_in_agent_report_on_max_turns_is_not_limit(self):
+        self.spec(
+            scenario="max_turns",
+            text="Relatório final: quota exceeded; rate_limit; HTTP 429",
+        )
+        code, result = self.arbitrate()
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["status"], "failed")
+        self.assertIsNone(result["limit"])
+        self.assertNotIn("_provider_error_texts", result)
+        evidence = json.loads(Path(result["result_file"]).read_text(encoding="utf-8"))
+        self.assertIsNone(evidence["limit"])
+        self.assertNotIn("_provider_error_texts", evidence)
 
     def test_dirty_worktree_is_refused_before_launch(self):
         (self.repo / "README.md").write_text("sujo\n", encoding="utf-8")

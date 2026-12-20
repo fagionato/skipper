@@ -190,6 +190,69 @@ class LimitClassifierTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(quota.classify_limit(value))
 
+    def test_loose_quota_and_429_texts_are_false_positives(self):
+        examples = (
+            "error: test failed with exit code 429 ms elapsed",
+            "AssertionError in quota check: expected 90 got 80",
+            "Updated docs for quota handling and rate_limit classification.",
+            'AGY_ERROR: {"short_error":"NOT_FOUND (code 404): model not found",'
+            '"status":"NOT_FOUND","error_code":404}',
+            "Failed to load antigravity runner config: permission denied",
+        )
+        for text in examples:
+            with self.subTest(text=text):
+                self.assertIsNone(quota.classify_limit(text))
+                self.assertIsNone(quota.classify_limit(text, provider="antigravity"))
+
+    def test_required_limit_signatures_and_structured_429(self):
+        for text in (
+            "quota reached",
+            "quota exceeded",
+            "quota exhausted",
+            "individual quota",
+            "insufficient_quota",
+            "provider.quota",
+        ):
+            with self.subTest(text=text):
+                result = quota.classify_limit(text)
+                self.assertEqual(result["kind"], "quota")
+                self.assertIn(result["provider"], ("unknown", "opencode", "antigravity"))
+        self.assertEqual(
+            quota.classify_limit("rate_limit exceeded")["kind"], "rate_limit"
+        )
+        self.assertEqual(
+            quota.classify_limit("upstream HTTP 429")["kind"], "rate_limit"
+        )
+        structured = quota.classify_limit({"error": {"message": "x", "status": 429}})
+        self.assertEqual(structured["kind"], "rate_limit")
+        self.assertEqual(
+            quota.classify_limit({"error": {"code": 429, "message": "x"}})["kind"],
+            "rate_limit",
+        )
+
+    def test_relative_reset_with_conjunctions_sums_all_parts(self):
+        tz = ZoneInfo("America/Sao_Paulo")
+        now = datetime(2026, 12, 20, 17, 0, tzinfo=tz)
+        result = quota.classify_limit(
+            "rate_limit exceeded; resets in 2 hours and 30 minutes",
+            now=now,
+            timezone="America/Sao_Paulo",
+        )
+        self.assertEqual(result["kind"], "rate_limit")
+        self.assertEqual(result["reset_at"], "2026-12-20T19:30:00-03:00")
+
+    def test_inline_iso_reset_in_free_text(self):
+        result = quota.classify_limit(
+            "rate_limit exceeded; resets at 2026-12-20T16:40:00-03:00"
+        )
+        self.assertEqual(result["kind"], "rate_limit")
+        self.assertEqual(result["reset_at"], "2026-12-20T16:40:00-03:00")
+        naive = quota.classify_limit(
+            "rate_limit exceeded; resets at 2026-12-20T16:40:00",
+            timezone="America/Sao_Paulo",
+        )
+        self.assertEqual(naive["reset_at"], "2026-12-20T16:40:00-03:00")
+
     def test_invalid_explicit_timezone_fails_closed_for_reset(self):
         result = quota.classify_limit(AGY_STDOUT, now=EPOCH, timezone="Fuso/Nao/Existe")
         self.assertEqual(result["kind"], "quota")
@@ -484,6 +547,78 @@ class WaitLimitStateTests(unittest.TestCase):
         self.assertEqual(saved["waiting"]["reason"], "question")
 
 
+def watchdog_fixture(base, waiting, post_exit=0):
+    run = base / "run"
+    run.mkdir()
+    state = base_state()
+    state["orchestrator"] = {"harness": "opencode", "session_id": "ses-orch"}
+    state["recovery"] = None
+    if waiting is not None:
+        state["waiting"] = waiting
+    sk_state.save_state(run, state)
+    fake = base / "opencode"
+    fake.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if "/api/experimental/usage/limits" in args:
+    print(Path(os.environ["QUOTA_FIXTURE"]).read_text())
+elif "/api/session/active" in args:
+    print('{"data": {}}')
+elif "post" in args:
+    with open(os.environ["PROMPTS_LOG"], "a") as fh:
+        fh.write("prompt\\n")
+    print(os.environ.get("POST_OUTPUT", "{}"))
+    sys.exit(int(os.environ.get("POST_EXIT", "0")))
+else:
+    print('{}')
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    fixture = base / "quota.json"
+    fixture.write_text(
+        json.dumps({
+            "data": {
+                "go": {
+                    "rolling": {"percent": 10, "resetsAt": (time.time() + 3600) * 1000},
+                    "weekly": {"percent": 20, "resetsAt": (time.time() + 3600) * 1000},
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+    prompts = base / "prompts.log"
+    env = {
+        **os.environ,
+        "PATH": str(base) + os.pathsep + os.environ["PATH"],
+        "QUOTA_FIXTURE": str(fixture),
+        "PROMPTS_LOG": str(prompts),
+        "POST_EXIT": str(post_exit),
+        "POST_OUTPUT": "erro simulado" if post_exit else "{}",
+    }
+    return run, env, prompts
+
+
+def limit_waiting(reset_epoch=None):
+    waiting = {
+        "reason": "rate_limit",
+        "kind": "rate_limit",
+        "provider": "claude",
+        "unit": "US-123",
+        "role": "implementer",
+        "reset_at": "2026-12-20T16:40:00-03:00",
+        "since": "2026-12-19T12:00:00-03:00",
+        "session": "ses-impl",
+        "questions": [],
+        "checklist": [],
+    }
+    if reset_epoch is not None:
+        waiting["reset_at_epoch"] = reset_epoch
+    return waiting
+
+
 class LimitSentinelAndWatchdogTests(unittest.TestCase):
     def test_sentinel_suppresses_stall_during_limit_wait_and_alerts_after_wake(self):
         old = EPOCH - 20000
@@ -580,6 +715,51 @@ else:
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(prompts.read_text(encoding="utf-8").splitlines(), ["prompt"])
             self.assertIsNone(sk_state.load_state(run)["waiting"])
+
+    def test_watchdog_keeps_waiting_when_resume_post_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            waiting = limit_waiting(int(time.time()) - 10)
+            run, env, prompts = watchdog_fixture(base, waiting, post_exit=1)
+            proc = subprocess.run(
+                [
+                    "bash", str(SCRIPTS / "watchdog.sh"), str(run), "--once",
+                    "--stall", "0", "--cooldown", "0",
+                ],
+                env=env, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(prompts.exists())
+            saved = sk_state.load_state(run)
+            self.assertEqual(saved["waiting"], waiting)
+            log = (run / "watchdog.log").read_text(encoding="utf-8")
+            self.assertIn("falha ao injetar retomada", log)
+            self.assertNotIn("retomada automática pelo watchdog", log)
+
+    def test_watchdog_fails_closed_without_valid_reset_at_epoch(self):
+        for label, mutate in (
+            ("ausente", lambda w: w.pop("reset_at_epoch", None)),
+            ("inválido", lambda w: w.__setitem__("reset_at_epoch", "abc")),
+            ("zero", lambda w: w.__setitem__("reset_at_epoch", 0)),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                waiting = limit_waiting(int(time.time()) - 10)
+                mutate(waiting)
+                run, env, prompts = watchdog_fixture(base, waiting)
+                proc = subprocess.run(
+                    [
+                        "bash", str(SCRIPTS / "watchdog.sh"), str(run), "--once",
+                        "--stall", "0", "--cooldown", "0",
+                    ],
+                    env=env, capture_output=True, text=True, timeout=20,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(prompts.exists())
+                saved = sk_state.load_state(run)
+                self.assertEqual(saved["waiting"], waiting)
+                log = (run / "watchdog.log").read_text(encoding="utf-8")
+                self.assertIn("fail closed (invalid_limit)", log)
 
 
 if __name__ == "__main__":

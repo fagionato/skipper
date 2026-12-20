@@ -305,7 +305,7 @@ def absorb(line, result):
     elif kind in ("error", "turn.failed"):
         error = event.get("error") if kind == "turn.failed" else event
         message = (error or {}).get("message") if isinstance(error, dict) else error
-        entry = {"type": kind, "message": str(message)[:500]}
+        entry = {"type": kind, "message": str(message)[:500], "source": "provider"}
         if isinstance(error, dict):
             for key in (
                 "code", "status", "resets_at", "resetsAt", "reset_at", "resetAt",
@@ -450,7 +450,15 @@ def execute(ctx, model, effort, prompt, out_dir, label, run=None, unit=None,
     result.update(status=status, exit_code=code, ended_at=now(),
                   duration_s=round(time.monotonic() - started))
     result["limit"] = (
-        oc.limit_of_errors(result["errors"], stderr_path, RUNNER)
+        oc.limit_of_errors(
+            [
+                entry
+                for entry in result["errors"]
+                if isinstance(entry, dict) and entry.get("source") == "provider"
+            ],
+            stderr_path,
+            RUNNER,
+        )
         if result["status"] != "completed"
         else None
     )

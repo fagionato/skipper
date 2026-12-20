@@ -312,6 +312,11 @@ def verify_session(session, model, effort, worktree, out_dir=None):
 
 # ---------------------------------------------------------------- execução
 
+LOCAL_TERMINAL_REASONS = {
+    "max_turns", "max_steps", "max_budget", "max_tokens", "budget_exceeded",
+    "interrupted", "cancelled", "canceled", "stopped", "aborted", "timeout",
+}
+
 
 def absorb(line, result):
     try:
@@ -336,14 +341,21 @@ def absorb(line, result):
             result["final_text"] = text[: oc.FINAL_TEXT_LIMIT]
         terminal = payload.get("terminal")
         if terminal != "completed":
+            reason = payload.get("reason")
             result["is_error"] = True
             result["errors"].append(
                 {
                     "type": "result",
                     "message": f"{terminal or 'erro'}: "
-                    f"{str(payload.get('reason') or text or '')[:300]}",
+                    f"{str(reason or 'falha')[:300]}",
                 }
             )
+            if reason is not None:
+                reason_text = str(reason)
+                if reason_text.strip().lower() not in LOCAL_TERMINAL_REASONS:
+                    result.setdefault("_provider_error_texts", []).append(
+                        reason_text[: oc.FINAL_TEXT_LIMIT]
+                    )
         else:
             result["is_error"] = False
     elif event.get("type") == "result":
@@ -363,6 +375,11 @@ def absorb(line, result):
                     f"{str(text or '')[:300]}",
                 }
             )
+        terminal = str(event.get("terminal_reason") or "").strip().lower()
+        if result["is_error"] and terminal not in LOCAL_TERMINAL_REASONS:
+            result.setdefault("_provider_error_texts", []).append(
+                str(text or "")[: oc.FINAL_TEXT_LIMIT]
+            )
     elif event.get("type") == "error":
         error = event.get("error") or {}
         message = error.get("message") if isinstance(error, dict) else str(error)
@@ -375,6 +392,9 @@ def absorb(line, result):
                 if key in error:
                     entry[key] = error[key]
         result["errors"].append(entry)
+        result.setdefault("_provider_error_texts", []).append(
+            error if isinstance(error, (dict, list)) else str(message or "")
+        )
     else:
         # Formas alternativas do `--json`: o texto final pode vir como `text`/`result` no topo
         # ou como conteúdo de `message`/`content`. Sem um tipo de conclusão conhecido, quem
@@ -585,13 +605,9 @@ def execute(
         ended_at=now(),
         duration_s=round(time.monotonic() - started),
     )
+    provider_texts = result.pop("_provider_error_texts", [])
     result["limit"] = (
-        oc.limit_of_errors(
-            result["errors"],
-            stderr_path,
-            RUNNER,
-            extra_texts=(result.get("final_text") or "",) if result.get("is_error") else (),
-        )
+        oc.limit_of_errors(provider_texts, stderr_path, RUNNER)
         if result["status"] != "completed"
         else None
     )

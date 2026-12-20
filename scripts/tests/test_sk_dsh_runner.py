@@ -48,6 +48,11 @@ if [ "$FAKE_DSH_LIMIT" = "1" ]; then
   printf '{"type":"final","sessionId":"%s","reason":{"kind":"failed","message":"rate limit reached; resets 4:40pm (America/Sao_Paulo)"},"text":""}\n' "$sid"
   exit 1
 fi
+if [ "$FAKE_DSH_REPORT_QUOTA" = "1" ]; then
+  printf '{"type":"status","phase":"step_end","error":"quota exceeded; rate_limit; HTTP 429"}\n'
+  printf '{"type":"final","sessionId":"%s","reason":{"kind":"tool_error","message":"tool failed"},"text":"Relatório final: quota exceeded; rate_limit; HTTP 429"}\n' "$sid"
+  exit 1
+fi
 if [ "$FAKE_DSH_NO_FINAL" = "1" ]; then
   if [ "$FAKE_DSH_SESSION_FIRST" != "1" ]; then
     printf '{"type":"session","sessionId":"%s","cwd":"%s"}\n' "$sid" "$PWD"
@@ -417,6 +422,15 @@ class FailureTests(RunnerTestBase):
         ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
         self.assertEqual(ev["status"], "failed")
         self.assertEqual(ev["limit"], out["limit"])
+
+    def test_quota_text_in_tool_error_report_is_not_limit(self):
+        os.environ["FAKE_DSH_REPORT_QUOTA"] = "1"
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out["status"], "failed")
+        self.assertIsNone(out["limit"])
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertIsNone(ev["limit"])
 
 
 class DeliveryAndProfileTests(RunnerTestBase):

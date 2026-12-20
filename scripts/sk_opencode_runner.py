@@ -1273,7 +1273,15 @@ def execute(
         duration_s=round(time.monotonic() - started),
     )
     result["limit"] = (
-        limit_of_errors(result["errors"], stderr_path, "opencode")
+        limit_of_errors(
+            [
+                entry
+                for entry in result["errors"]
+                if isinstance(entry, dict) and entry.get("source") == "provider"
+            ],
+            stderr_path,
+            "opencode",
+        )
         if result["status"] != "completed"
         else None
     )
@@ -1324,6 +1332,7 @@ def absorb(line, result, parts, order):
             "type": error.get("type"),
             "message": str(error.get("message"))[:500],
             "status": error.get("status"),
+            "source": "provider",
         }
         for key in (
             "resets_at", "resetsAt", "reset_at", "resetAt", "retry_after", "retryAfter"

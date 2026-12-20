@@ -22,6 +22,14 @@ import sk_state
 FAKE_AGY = """#!/bin/sh
 cat > /dev/null
 if [ -n "$FAKE_AGY_WRITE" ]; then echo x > "$PWD/sujou.txt"; fi
+if [ -n "$FAKE_AGY_QUOTA_REPORT" ]; then
+  if [ -n "$FAKE_AGY_DENIED" ]; then
+    echo '{"conversation_id":"c-1","status":"SUCCESS","response":"Relatório: quota exceeded; rate_limit; HTTP 429","num_turns":1,"denied_actions":["shell"]}'
+  else
+    echo '{"conversation_id":"c-1","status":"SUCCESS","response":"Relatório: quota exceeded; rate_limit; HTTP 429","num_turns":1}'
+  fi
+  exit 0
+fi
 if [ -n "$FAKE_AGY_QUOTA" ]; then
   echo '{"conversation_id":"c-1","status":"ERROR","response":"","error":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 163h43m41s.","finished_reason":"error"}'
   echo 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): quota","status":"RESOURCE_EXHAUSTED","error_code":429,"retryable":true}' >&2
@@ -87,6 +95,8 @@ class RunnerTest(unittest.TestCase):
         os.environ.pop("SKIPPER_AGY", None)
         os.environ.pop("FAKE_AGY_WRITE", None)
         os.environ.pop("FAKE_AGY_QUOTA", None)
+        os.environ.pop("FAKE_AGY_QUOTA_REPORT", None)
+        os.environ.pop("FAKE_AGY_DENIED", None)
 
     def run_cli(self, *extra):
         out = StringIO()
@@ -143,6 +153,22 @@ class RunnerTest(unittest.TestCase):
         evidence = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
         self.assertEqual(evidence["status"], "failed")
         self.assertEqual(evidence["limit"], out["limit"])
+
+    def test_quota_text_in_agent_report_is_not_limit_on_local_failures(self):
+        os.environ["FAKE_AGY_QUOTA_REPORT"] = "1"
+        os.environ["FAKE_AGY_WRITE"] = "1"
+        code, out = self.run_cli("--role", "reviewer")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out["status"], "failed")
+        self.assertIsNone(out["limit"])
+        self.assertTrue(any("somente leitura" in p for p in out["problems"]))
+
+        os.environ.pop("FAKE_AGY_WRITE")
+        os.environ["FAKE_AGY_DENIED"] = "1"
+        code, out = self.run_cli("--role", "reviewer")
+        self.assertEqual(code, 1, out)
+        self.assertIsNone(out["limit"])
+        self.assertTrue(any("negadas" in p for p in out["problems"]))
 
     def test_rejects_suffixed_model(self):
         out = StringIO()

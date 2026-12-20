@@ -62,28 +62,39 @@ _RE_AGY_MARKER = re.compile(
     re.I,
 )
 _RE_QUOTA_LIMIT = re.compile(
-    r"\bquota\b|\binsufficient_quota\b|\binsufficient\s+(?:account\s+)?funds\b|"
-    r"\bout\s+of\s+(?:credits|funds)\b",
+    r"\bprovider\.quota\b|\binsufficient_quota\b|\bindividual\s+quota\b|"
+    r"\bquota\s+(?:limit\s+)?(?:reached|exceeded|exhausted)\b|"
+    r"\b(?:reached|exceeded|exhausted|hit)\s+(?:your\s+)?"
+    r"(?:usage\s+|monthly\s+|daily\s+|weekly\s+)?quota\b|"
+    r"\byou(?:'ve| have)\s+(?:reached|hit|exhausted)\s+(?:your\s+)?quota\b|"
+    r"\bhit\s+your\s+[^.\n]{0,60}\bquota\b|\bout\s+of\s+quota\b",
     re.I,
 )
 _RE_RATE_LIMIT = re.compile(
-    r"rate[_\s-]?limit(?:ed|_error)?|too\s+many\s+requests|"
-    r"resource[_ ]exhausted|"
-    r"\bhttp\s*429\b|\b(?:status|status_code|error_code|code)\b[\"'\s:=]*429\b|"
-    r"[\"']status[\"']\s*:\s*429\b|"
-    r"\busage\s+limit\b|\bhit\s+your\s+[^.\n]{0,60}\blimit\b|"
-    r"\blimit\s+(?:reached|exceeded|exhausted)\b|"
-    r"\b(?:5|five)[-\s]?hour\s+limit\b|"
-    r"\bout\s+of\s+(?:credits|quota|limits)\b",
+    r"\brate[_\s-]?limit\s+(?:reached|exceeded|exhausted|hit)\b|"
+    r"\b(?:usage|rate)\s+limit\s+(?:reached|exceeded|exhausted)\b|"
+    r"\bhit\s+your\s+[^.\n]{0,60}\blimit\b|"
+    r"\b(?:reached|exceeded|exhausted)\s+(?:your\s+)?(?:usage\s+|rate\s+)?limit\b|"
+    r"\btoo\s+many\s+requests\b|"
+    r"\bresource[_ ]exhausted\b|"
+    r"\bhttp\s*(?:status\s*)?429\b|"
+    r"\b429\s+too\s+many\s+requests\b|"
+    r"\bstatus(?:\s+code)?\s*[:=]?\s*429\b|"
+    r"[\"'](?:status|status_code|error_code|http_status)[\"']\s*:\s*\"?429\b",
     re.I,
 )
-_RE_RELATIVE_RESET = re.compile(
-    r"\b(?:resets?|try\s+again|retry)\s+in\s+"
-    r"(?:(?P<days>\d+)\s*d(?:ays?)?\s*)?"
-    r"(?:(?P<hours>\d+)\s*h(?:ours?|rs?)?\s*)?"
-    r"(?:(?P<minutes>\d+)\s*m(?:in(?:utes?)?)?\s*)?"
-    r"(?:(?P<seconds>\d+)\s*s(?:ec(?:onds?)?)?)?",
+_RE_RELATIVE_RESET_START = re.compile(
+    r"\b(?:resets?|try\s+again|retry)\s+in\s+",
     re.I,
+)
+_RE_DURATION_TOKEN = re.compile(
+    r"(?P<value>\d+)\s*"
+    r"(?P<unit>days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s)(?![A-Za-z])",
+    re.I,
+)
+_RE_INLINE_ISO_RESET = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?\b"
 )
 _RE_ABSOLUTE_RESET = re.compile(
     r"\b(?:resets?|try\s+again|available\s+again)\s*(?:at\s+)?"
@@ -126,7 +137,7 @@ def _payload_text(value, depth=0):
     return ""
 
 
-def _collect_limit_strings(value, out, depth=0):
+def _collect_limit_strings(value, out, depth=0, key=None):
     if depth > 24:
         return
     if isinstance(value, bytes):
@@ -136,16 +147,47 @@ def _collect_limit_strings(value, out, depth=0):
         if not stripped:
             return
         if "\n" in stripped:
-            out.extend(line.strip() for line in stripped.splitlines() if line.strip())
-            out.append(stripped)
+            out.extend(
+                (key, line.strip()) for line in stripped.splitlines() if line.strip()
+            )
+            out.append((key, stripped))
         else:
-            out.append(stripped)
+            out.append((key, stripped))
     elif isinstance(value, dict):
-        for item in value.values():
-            _collect_limit_strings(item, out, depth + 1)
+        for item_key, item in value.items():
+            _collect_limit_strings(
+                item, out, depth + 1, str(item_key).strip().lower()
+            )
     elif isinstance(value, (list, tuple)):
         for item in value:
-            _collect_limit_strings(item, out, depth + 1)
+            _collect_limit_strings(item, out, depth + 1, key)
+
+
+def _payload_has_status_429(value, depth=0):
+    if depth > 24:
+        return False
+    if isinstance(value, dict):
+        for key, item in value.items():
+            normalized = str(key).strip().lower()
+            if normalized in (
+                "status", "status_code", "statuscode", "error_code", "errorcode",
+                "http_status", "httpstatus", "code",
+            ):
+                if isinstance(item, int) and not isinstance(item, bool) and item == 429:
+                    return True
+                if isinstance(item, str):
+                    text = item.strip().lower()
+                    if text == "429" or text.startswith("429 ") or text == "too many requests":
+                        return True
+            if isinstance(item, (dict, list, tuple)) and _payload_has_status_429(
+                item, depth + 1
+            ):
+                return True
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if _payload_has_status_429(item, depth + 1):
+                return True
+    return False
 
 
 def _detect_limit_provider(text, hint=None):
@@ -172,34 +214,58 @@ def _detect_limit_provider(text, hint=None):
     return "unknown"
 
 
-def _kind_from_limit_text(text, provider):
-    if provider == "antigravity" and (
-        _RE_AGY_MARKER.search(text) or _RE_RATE_LIMIT.search(text) or _RE_QUOTA_LIMIT.search(text)
-    ):
+def _kind_from_limit_text(text, provider, structured_429=False):
+    quota_match = _RE_QUOTA_LIMIT.search(text)
+    rate_match = bool(_RE_RATE_LIMIT.search(text)) or bool(structured_429)
+    if quota_match is None and not rate_match:
+        return None
+    if provider == "antigravity":
         return "quota"
-    if _RE_QUOTA_LIMIT.search(text):
+    if quota_match is not None:
         return "quota"
-    if _RE_RATE_LIMIT.search(text):
-        return "rate_limit"
-    return None
+    return "rate_limit"
 
 
 def _relative_reset_seconds(text):
-    match = _RE_RELATIVE_RESET.search(text)
-    if not match:
+    start = _RE_RELATIVE_RESET_START.search(text)
+    if not start:
         return None
-    values = [match.group(name) for name in ("days", "hours", "minutes", "seconds")]
-    if not any(value is not None for value in values):
-        return None
-    numbers = [int(value) if value is not None else 0 for value in values]
-    return numbers[0] * 86400 + numbers[1] * 3600 + numbers[2] * 60 + numbers[3]
+    pos = start.end()
+    total = 0
+    found = False
+    while pos < len(text):
+        while pos < len(text):
+            spaces = re.match(r"\s+", text[pos:])
+            if spaces:
+                pos += spaces.end()
+                continue
+            connector = re.match(r"(?:,|;|\band\b|\be\b)", text[pos:], re.I)
+            if connector and found:
+                pos += connector.end()
+                continue
+            break
+        token = _RE_DURATION_TOKEN.match(text, pos)
+        if not token:
+            break
+        value = int(token.group("value"))
+        unit = token.group("unit").lower()
+        if unit.startswith("d"):
+            total += value * 86400
+        elif unit.startswith("h"):
+            total += value * 3600
+        elif unit.startswith("m"):
+            total += value * 60
+        else:
+            total += value
+        found = True
+        pos = token.end()
+    return total if found else None
 
 
 def _has_reset_text(text):
-    match = _RE_RELATIVE_RESET.search(text)
-    if match and any(
-        match.group(name) is not None for name in ("days", "hours", "minutes", "seconds")
-    ):
+    if _relative_reset_seconds(text) is not None:
+        return True
+    if _RE_INLINE_ISO_RESET.search(text):
         return True
     return bool(_RE_ABSOLUTE_RESET.search(text))
 
@@ -355,6 +421,18 @@ def _extract_limit_reset(payload, combined, now_epoch, timezone_name):
     seconds = _relative_reset_seconds(combined)
     if seconds is not None:
         return _format_limit_epoch(now_epoch + seconds, explicit_zone)
+    iso_match = _RE_INLINE_ISO_RESET.search(combined)
+    if iso_match:
+        try:
+            parsed = datetime.fromisoformat(iso_match.group(0).replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(
+                    tzinfo=explicit_zone or _local_tzinfo(now_epoch)
+                )
+            return parsed.isoformat(timespec="seconds")
     match = _RE_ABSOLUTE_RESET.search(combined)
     if match:
         zone_name = (match.group("zone") or "").strip()
@@ -373,14 +451,26 @@ def _extract_limit_reset(payload, combined, now_epoch, timezone_name):
     return None
 
 
-def _select_limit_raw(payload, combined, provider):
+def _select_limit_raw(payload, combined, provider, structured_429=False):
     candidates = []
     _collect_limit_strings(payload, candidates)
+    message_keys = {
+        "error", "short_error", "message", "result", "text", "response", "detail",
+        "error_description", "description", "failure", "reason", "stderr", "raw",
+    }
     best, best_score = None, -1
-    for candidate in candidates:
-        if _kind_from_limit_text(candidate, provider) is None:
+    for key, candidate in candidates:
+        match_kind = _kind_from_limit_text(candidate, provider) is not None
+        messagey = key is None or key in message_keys
+        if not match_kind and not messagey:
             continue
-        score = 2
+        if not match_kind and not any(ch.isalpha() for ch in candidate):
+            continue
+        score = 0
+        if match_kind:
+            score += 5
+        if messagey:
+            score += 4
         if _has_reset_text(candidate):
             score += 4
         if len(candidate) >= 25:
@@ -393,7 +483,7 @@ def _select_limit_raw(payload, combined, provider):
             best, best_score = candidate, score
     if best is None:
         for line in combined.splitlines():
-            if _kind_from_limit_text(line, provider) is not None:
+            if _kind_from_limit_text(line, provider, structured_429) is not None:
                 best = line
                 break
     if best is None:
@@ -431,14 +521,15 @@ def classify_limit(value, *, now=None, timezone=None, provider=None):
         else:
             now_epoch = float(now)
         provider_name = _detect_limit_provider(combined, provider)
-        kind = _kind_from_limit_text(combined, provider_name)
+        structured_429 = _payload_has_status_429(payload)
+        kind = _kind_from_limit_text(combined, provider_name, structured_429)
         if kind not in LIMIT_KINDS:
             return None
         try:
             reset_at = _extract_limit_reset(payload, combined, now_epoch, timezone)
         except Exception:
             reset_at = None
-        raw = _select_limit_raw(payload, combined, provider_name)
+        raw = _select_limit_raw(payload, combined, provider_name, structured_429)
         return {
             "kind": kind,
             "provider": provider_name,

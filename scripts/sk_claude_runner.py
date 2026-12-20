@@ -264,6 +264,11 @@ def verify_session(session, model, effort, worktree, root=None):
 
 # ---------------------------------------------------------------- execução
 
+LOCAL_TERMINAL_REASONS = {
+    "max_turns", "max_steps", "max_budget", "max_tokens", "budget_exceeded",
+    "interrupted", "cancelled", "canceled", "stopped", "aborted", "timeout",
+}
+
 
 def absorb(line, result):
     try:
@@ -301,12 +306,19 @@ def absorb(line, result):
                 "type": "result",
                 "message": f"{result['terminal_reason'] or 'erro'}: {result['final_text'][:300]}",
             })
+        terminal = str(result["terminal_reason"] or "").strip().lower()
+        if result["is_error"] and terminal not in LOCAL_TERMINAL_REASONS:
+            # Result de erro de API/provedor: o campo `result` traz a mensagem do provedor.
+            result.setdefault("_provider_error_texts", []).append(result["final_text"])
     elif kind == "error":
         error = event.get("error")
         message = error.get("message") if isinstance(error, dict) else (
             event.get("message") or error
         )
         result["errors"].append({"type": "error", "message": str(message or "")[:500]})
+        result.setdefault("_provider_error_texts", []).append(
+            error if isinstance(error, (dict, list)) else str(message or "")
+        )
 
 
 def read_stderr(path):
@@ -318,12 +330,12 @@ def read_stderr(path):
 
 
 def limit_of(result, stderr_path):
-    texts = [result.get("errors") or []]
-    if result.get("is_error") or result.get("terminal_reason") not in (None, "completed"):
-        texts.append(result.get("final_text") or "")
+    texts = list(result.get("_provider_error_texts") or [])
     stderr = read_stderr(stderr_path)
     if stderr.strip():
         texts.append(stderr)
+    if not texts:
+        return None
     try:
         import sk_quota
 
@@ -443,7 +455,9 @@ def execute(ctx, model, effort, prompt, out_dir, label, run=None, unit=None,
         status = "failed"
     result.update(status=status, exit_code=code, ended_at=now(),
                   duration_s=round(time.monotonic() - started))
-    result["limit"] = limit_of(result, stderr_path) if status != "completed" else None
+    limit = limit_of(result, stderr_path) if result["status"] != "completed" else None
+    result.pop("_provider_error_texts", None)
+    result["limit"] = limit
     result["verification"] = (
         verify_session(result["session"], model, effort, ctx.worktree)
         if result["session"] else {"match": False, "reasons": ["nenhum evento com sessão"]}

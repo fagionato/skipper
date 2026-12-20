@@ -1175,6 +1175,12 @@ print(json.dumps(result))
         record = runner.read_record(runner.record_path(self.run_dir, "US-999"))
         self.assertEqual(record["status"], "failed")
 
+    def test_quota_text_in_agent_report_is_not_limit_on_incomplete_delivery(self):
+        self.spec(text="Relatório final: quota exceeded; rate_limit; HTTP 429", dirty=True)
+        code, result = self.run_unit()
+        self.assertEqual((code, result["status"]), (1, "incomplete"))
+        self.assertIsNone(result["limit"])
+
     def test_idle_watchdog_kills_a_hung_process(self):
         self.spec(scenario="hang")
         started = time.monotonic()

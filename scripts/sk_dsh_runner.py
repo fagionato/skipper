@@ -269,40 +269,69 @@ def final_text_of(final):
     return ""
 
 
+NON_PROVIDER_REASON_KINDS = {
+    "completed", "cancelled", "canceled", "interrupted", "timeout", "max_turns",
+    "max_steps", "max_budget", "tool_error", "tool_failed", "permission_denied",
+    "read_only_violation", "worktree_changed",
+}
+PROVIDER_ERROR_KEYS = (
+    "type", "error", "message", "reason", "status", "status_code", "error_code",
+    "code", "resets_at", "resetsAt", "reset_at", "resetAt", "retry_after",
+    "retryAfter",
+)
+
+
+def provider_error_payload(entry):
+    """Extrai só o erro estruturado de um evento de erro do provedor (nunca texto final)."""
+    if not isinstance(entry, dict):
+        return None
+    kind = str(entry.get("type") or "").strip().lower()
+    if kind not in ("error", "provider_error", "failed", "failure") and not kind.endswith(
+        ".error"
+    ):
+        return None
+    error = entry.get("error")
+    if isinstance(error, (dict, list)):
+        return error
+    payload = {key: entry[key] for key in PROVIDER_ERROR_KEYS if key in entry}
+    return payload or None
+
+
 def error_entries(events, final):
-    """Eventos que podem carregar a assinatura de limite/cota (exclui o final concluído)."""
+    """Fonte de erro do provedor no stream DSH; exclui texto final e problemas locais."""
     entries = []
-    failed_final = False
+    for entry in events:
+        payload = provider_error_payload(entry)
+        if payload is not None:
+            entries.append(payload)
     if isinstance(final, dict):
         reason = final.get("reason")
-        kind = reason.get("kind") if isinstance(reason, dict) else None
-        failed_final = kind != "completed" or bool(final.get("error"))
-    for entry in events:
-        text_kind = str(entry.get("type") or "").lower()
-        phase = str(entry.get("phase") or "").lower()
-        level = str(entry.get("level") or "").lower()
-        if (
-            text_kind in ("error", "failed", "failure")
-            or "error" in entry
-            or phase == "error"
-            or level in ("error", "fatal")
-        ):
-            entries.append(entry)
-    if isinstance(final, dict) and failed_final and final not in entries:
-        entries.append(final)
+        if isinstance(reason, dict):
+            kind = str(reason.get("kind") or "").strip().lower()
+            if kind and kind != "completed" and kind not in NON_PROVIDER_REASON_KINDS:
+                payload = {
+                    key: reason[key] for key in PROVIDER_ERROR_KEYS if key in reason
+                }
+                if payload:
+                    entries.append(payload)
+        elif isinstance(final.get("error"), (dict, list)):
+            entries.append(final["error"])
     return entries
 
 
 def limit_of(analysis, stderr, stdout):
-    """Classifica o stream/stderr do DSH com o classificador comum (fail-safe)."""
-    if not analysis.get("events") and not (stderr or "").strip():
-        payload = stdout or ""
-    else:
-        payload = [stderr or "", analysis.get("error_entries") or []]
+    """Classifica só erro estruturado/stderr do DSH com o classificador comum (fail-safe)."""
+    payloads = list(analysis.get("error_entries") or [])
+    if (stderr or "").strip():
+        payloads.append(stderr)
+    if not analysis.get("events") and not payloads and (stdout or "").strip():
+        payloads.append(stdout)
+    if not payloads:
+        return None
     try:
         import sk_quota
 
-        return sk_quota.classify_limit(payload, provider=RUNNER)
+        return sk_quota.classify_limit(payloads, provider=RUNNER)
     except Exception:
         return None
 
