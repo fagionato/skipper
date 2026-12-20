@@ -42,13 +42,21 @@ python3 "$SKIPPER_DIR/scripts/sk_antigravity_runner.py" run --run "$RUN_DIR" --r
   tentativa aberta por `review-final --start`; o runner grava `*-final-result.json` no formato
   aceito por `review-final --finish --result`.
 - Saída: `0` ok, `1` falha (status do `agy`, resposta vazia ou worktree alterada por papel
-  somente leitura), `2` uso/capacidade. Evidência em `antigravity-<unidade>-<papel>-<ts>.json`
-  (`conversation_id`, `usage`, git antes/depois) e texto final em `.md`.
+  somente leitura), `2` uso/capacidade, `4` limite/cota detectado (`status: failed`, campo
+  `limit` na evidência e no JSON de saída; o `probe` também devolve `limit` e sai `4`).
+  Evidência em `antigravity-<unidade>-<papel>-<ts>.json` (`conversation_id`, `usage`, git
+  antes/depois, `limit`) e texto final em `.md`.
 - Trailer de commit do implementador: `Co-Authored-By: Gemini <modelo> <noreply@google.com>`.
 
 ## Limites conhecidos
 
 - O JSON do `agy` não informa o modelo efetivo: a verificação registra o modelo **pedido** +
   `status: SUCCESS` (`verification.method = requested-model+agy-status`).
-- **Sem guarda de cota nem pausa** antes de estourar a cota (decisão do autor, 2026-12-19,
-  enquanto avalia o modelo). Erro de cota aparece como falha da execução: trate pelo runbook §3.
+- **Sem guarda preventiva de cota nem pausa** antes de estourar a cota (decisão do autor,
+  2026-12-19). Se a cota estourar no meio da chamada, o runner classifica a assinatura
+  (`status: ERROR` com `Individual quota reached... Resets in 163h43m41s.` no stdout ou
+  `AGY_ERROR`/`RESOURCE_EXHAUSTED` 429 no stderr) pelo `sk_quota.classify_limit`, grava
+  `limit` (`kind: quota`, `provider: antigravity`, `reset_at` relativo convertido para ISO com
+  timezone) e sai `4` para o orquestrador registrar a espera pelo reset (`wait-limit`) em vez
+  de falha genérica; trate pelo runbook §3 e por [`cotas-e-pausa.md`](cotas-e-pausa.md) §
+  Limite/cota no meio do passo.

@@ -262,9 +262,12 @@ Só troque de implementador por **capacidade** quando o perfil confirmado tiver
 confirmação do run. Unidade complexa nunca usa fallback: usa `implementer_risk` e, se este falhar
 por capacidade, vai a `waiting_user`. O gatilho, o registro e o retorno ao papel primário estão na
 referência do harness/runner (por exemplo `harness-claude.md` § Fallback do implementador e
-`runner-opencode.md` § Falha de capacidade). `verification.match: false`, sandbox/agente ausente ou
-política divergente **não** são falha de capacidade: pare com `waiting_user` (§ Falha) e não troque
-modelo.
+`runner-opencode.md` § Falha de capacidade). Saída `4` com `limit` e `reset_at` conhecido (limite/
+cota no meio do passo) **não** dispara fallback: registre a espera com `sk_state.py wait-limit` e
+retome o mesmo passo/papel/modelo no reset (guia em `cotas-e-pausa.md` § Limite/cota no meio do
+passo); o teto de espera excedido vira pergunta ao autor. `verification.match: false`,
+sandbox/agente ausente ou política divergente **não** são falha de capacidade: pare com
+`waiting_user` (§ Falha) e não troque modelo.
 
 ## Falha
 

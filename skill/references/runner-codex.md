@@ -142,9 +142,14 @@ pré-voo/manual); `--dry-run` imprime argv/ambiente/perfil de sandbox sem inicia
 explícitos e só o árbitro de pré-voo dispensa `--unit`. A saída JSON tem a mesma forma da do
 runner OpenCode: `status`, `errors`, `session` (UUID do
 Codex), `final_text` (texto final do evento `agent_message`), `verification`, `git`, `delivery`,
-`result_file`, `quota`. Códigos: `0` = `completed` e `verification.match`; `1` = falha/incompleto/
-divergência; `2` = uso/perfil inválido; `10` = cota bloqueada (`quota_paused`, sem iniciar modelo);
-`20` = run parado (`run_stopped`). Para implementador, `delivery.complete` exige árvore limpa e
+`result_file`, `quota`, `limit`. Códigos: `0` = `completed` e `verification.match`; `1` =
+falha/incompleto/divergência; `2` = uso/perfil inválido; `4` = limite/cota detectado (`status:
+failed` e `limit` preenchido no resultado/evidência, inclusive no probe); `10` = cota bloqueada
+(`quota_paused`, sem iniciar modelo); `20` = run parado (`run_stopped`). `limit` vem do
+classificador comum sobre erros `turn.failed`/`error` e stderr do Codex (mensagem de usage/rate
+limit, HTTP 429, `try again at ...` ou campo `resetsAt`), com `provider: codex`, `kind:
+quota|rate_limit` e `reset_at` ISO com offset (ou `null` quando o erro não informa horário). Para
+implementador, `delivery.complete` exige árvore limpa e
 `## Relatório final` como primeira linha não vazia do `final_text` com corpo; senão o status vira
 `incomplete`. Também falha a rodada que muda de branch ou reescreve o commit inicial, que sai sem
 `turn.completed`/resposta final (`incomplete`) ou cuja transcrição divirja. Corrija/retome com
@@ -228,11 +233,15 @@ desambiguação; sem sessão/rollout o token vira `null` com aviso, nunca zero.
 
 O runner chama `sk_quota.check --run "$RUN_DIR"` antes de lançar `run` (com `--run`), e
 `quota_block` no `probe`/pré-voo; saída `10` (`quota_paused`) ou `20` (`run_stopped`) não inicia
-modelo nem aciona fallback. A pausa do run Codex (heartbeat pausado + hook `Stop` +
-`sk_codex_quota.py arm`) e a retomada estão em [`harness-codex.md`](harness-codex.md) § Cota e
-pausa; a regra comum de 90% está em [`cotas-e-pausa.md`](cotas-e-pausa.md). Para o harness Codex,
-o `--run` do implementador/revisor usa o perfil do run; para DSH/Muse os mesmos runners externos
-respeitam a seleção de papel por unidade e a regra de família. Falha de capacidade, modelo/esforço
+modelo nem aciona fallback. Saída `4` com `limit`: use o classificador de
+[`cotas-e-pausa.md`](cotas-e-pausa.md) § Limite/cota no meio do passo; com `reset_at` dentro do
+teto, `sk_state.py wait-limit` grava a espera e o `claim` relança o mesmo passo/papel/modelo/sessão
+no reset; sem reset conhecido, segue a regra de capacidade. A pausa do run Codex (heartbeat
+pausado + hook `Stop` + `sk_codex_quota.py arm`) e a retomada estão em
+[`harness-codex.md`](harness-codex.md) § Cota e pausa; a regra comum de 90% está em
+[`cotas-e-pausa.md`](cotas-e-pausa.md). Para o harness Codex, o `--run` do
+implementador/revisor usa o perfil do run; para DSH/Muse os mesmos runners externos respeitam a
+seleção de papel por unidade e a regra de família. Falha de capacidade, modelo/esforço
 divergente, sandbox ausente ou `verification.match: false` → `waiting_user` (`other`) se não houver
 fallback pré-autorizado aplicável (só nível normal, unidade sem `[Opus]`/fundação Android; ver
 referência do harness); nunca troca silenciosa.

@@ -159,11 +159,18 @@ Limites de execução: `--timeout-minutes` (padrão 180) encerra como `timeout`;
 pré-voo/manual), `--dry-run` imprime argv/ambiente/perfil de sandbox sem iniciar e `--session`
 continua a sessão do implementador. A saída JSON traz `status` (`completed`, `incomplete`,
 `failed`, `timeout`, `stalled`, `interrupted`), `errors`, `session` (`ses_…`), `final_text`,
-`verification`, `git` (`head`, `branch`, `dirty_files`, `dirty_paths`), `delivery`, `result_file` e
-`quota` (quando houve check). Códigos de saída: `0` = `completed` **e** `verification.match`; `1`
-= falha/incompleto/divergência de perfil; `2` = uso/perfil inválido/política do agente; `10` = cota
-bloqueada (`quota_paused`, o modelo não foi iniciado); `20` = run parado (`run_stopped`). Cota
-bloqueada nunca aciona fallback. No Claude Code, se o runner foi lançado em Bash em segundo plano,
+`verification`, `git` (`head`, `branch`, `dirty_files`, `dirty_paths`), `delivery`, `result_file`,
+`quota` (quando houve check) e `limit` (classificador de limite/cota; `null` fora de falha de
+limite). Códigos de saída: `0` = `completed` **e** `verification.match`; `1`
+= falha/incompleto/divergência de perfil; `2` = uso/perfil inválido/política do agente; `4` =
+limite/cota detectado (`status: failed` e `limit` preenchido; o probe também devolve `limit` e sai
+`4`); `10` = cota bloqueada (`quota_paused`, o modelo não foi iniciado); `20` = run parado
+(`run_stopped`). O classificador reusa o formato dos erros do OpenCode já vistos no runner:
+evento `{"type":"error","error":{"type":"provider.quota"|...,"message":...,"status":402|429,
+"resets_at":...}}` (inclusive campos `resets_at`/`resetsAt` em segundos/milissegundos, como nos
+leitores nativos de cota), com `provider: opencode`, `kind: quota|rate_limit` e `reset_at` ISO com
+offset ou `null` (ex.: saldo insuficiente sem horário de reset). Cota bloqueada nunca aciona
+fallback. No Claude Code, se o runner foi lançado em Bash em segundo plano,
 o arquivo de saída traz o JSON seguido de `[exited with code N]`: leia com `Read` (ou corte a
 última linha antes de `json.load`), não faça parse direto do arquivo inteiro.
 
@@ -266,4 +273,8 @@ CREDENTIAL/AUTH — são recusados), `PWD` fixado na worktree e
   `implementer_fallback` **somente** no nível normal, unidade sem `[Opus]`/fundação Android e se o
   autor tiver pré-autorizado; o harness decide o lançamento nativo do fallback (ver
   `harness-claude.md`/`harness-opencode.md`). Sem fallback, erro de capacidade → `waiting_user`.
-  O guard de cota (saída 10) nunca aciona fallback.
+  O guard de cota (saída 10) nunca aciona fallback. Quando o erro é limite/cota com reset
+  conhecido, o runner sai `4` com `limit` (`kind`, `provider`, `reset_at`); registre a espera com
+  `sk_state.py wait-limit` para retomar o mesmo passo/papel/modelo/sessão no reset (se o reset
+  passar do teto vira pergunta ao autor; se `reset_at` for `null`, é a regra de capacidade acima).
+  A parada por limite não troca o modelo.

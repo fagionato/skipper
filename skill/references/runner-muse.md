@@ -143,12 +143,15 @@ vira `failed` (`errors[].type: worktree`). Este runner só faz rodada de revisor
 
 A saída JSON traz `status` (`completed`/`incomplete`/`failed`/`timeout`/`stalled`/`interrupted`),
 `errors`, `session` (UUID), `final_text`, `verification`, `git`, `delivery`, `result_file`,
-`max_steps`, `read_only` e `quota` quando houve check. Limites: `--timeout-minutes` (padrão 180)
-→ `timeout`; `--idle-minutes` (padrão 30) → `stalled`; `--max-steps` (padrão 100, vira
-`--max-model-steps`); `--out-dir` guarda evidência fora do run (pré-voo/manual) e `--dry-run` mostra
-argv/ambiente sem iniciar o Muse. Códigos: `0` = `completed` e
-`verification.match`; `1` = falha/incompleto/divergência; `2` = uso/perfil inválido; `10` =
-cota bloqueada (`quota_paused`, sem iniciar modelo); `20` = run parado (`run_stopped`).
+`max_steps`, `read_only`, `limit` e `quota` quando houve check. Limites: `--timeout-minutes`
+(padrão 180) → `timeout`; `--idle-minutes` (padrão 30) → `stalled`; `--max-steps` (padrão 100,
+vira `--max-model-steps`); `--out-dir` guarda evidência fora do run (pré-voo/manual) e `--dry-run`
+mostra argv/ambiente sem iniciar o Muse. Códigos: `0` = `completed` e
+`verification.match`; `1` = falha/incompleto/divergência; `2` = uso/perfil inválido; `4` =
+limite/cota detectado no resultado/eventos de erro (inclusive `run.terminal.completed` falho) ou
+stderr (`status: failed` e `limit` preenchido com `provider: muse`; o probe também devolve
+`limit` e sai `4`); `10` = cota bloqueada (`quota_paused`, sem iniciar modelo); `20` = run parado
+(`run_stopped`).
 
 A verificação exporta a sessão real com `muse export --session <UUID> --out <arquivo>`:
 `check_export` exige que a sessão exportada (quando listada) seja a UUID da chamada, o modelo
@@ -200,6 +203,9 @@ O runner chama `sk_quota.check --run "$RUN_DIR"` antes do `run` e `sk_quota.coll
 probe/pré-voo; saída `10` (`quota_paused`) ou `20` (`run_stopped`) não inicia o modelo nem aciona
 fallback. A fonte `muse` é inferida dos modelos `muse-*`/`runner: muse` e o leitor é
 `muse usage --json` (schema 1, `allowance.window`/`weekly`), com fallback para amostra recente e
-aviso; regra comum em [`cotas-e-pausa.md`](cotas-e-pausa.md). Falha de capacidade, modelo/esforço
+aviso; regra comum em [`cotas-e-pausa.md`](cotas-e-pausa.md). Limite/cota no meio da chamada
+(classificado do resultado/erros/stderr com `provider: muse`) sai `4` com `limit`: com reset
+conhecido use `sk_state.py wait-limit` para retomar o mesmo passo/papel/modelo/sessão no reset;
+sem reset, aplica-se a regra de capacidade. Falha de capacidade, modelo/esforço
 divergente ou `verification.match: false` → `waiting_user` (`other`) com o diagnóstico; o Codex
 não tem fallback default e o runner nunca troca o modelo em silêncio.

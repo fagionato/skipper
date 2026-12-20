@@ -130,7 +130,10 @@ Uso e flags: `watchdog.sh <run-dir> [--poll 1800] [--stall 600] [--cooldown 600]
   `sk_quota.py check --run "$RUN_DIR"`. Se a cota está bloqueada (saída `10`), ele não injeta
   retomada, registra e volta a dormir; a espera de cota não conta como estagnação do run, e quando
   a cota libera ele zera a ociosidade e o cooldown. Saída `20` (run parado/desarmado) encerra o
-  watchdog.
+  watchdog. Se houver `waiting` de limite/cota (`quota_wait`/`rate_limit`) com
+  `reset_at_epoch` no futuro, ele também não injeta retomada antes do reset; ao retomar depois
+  do reset, limpa a espera expirada e injeta o prompt para continuar do checkpoint (ver
+  [`cotas-e-pausa.md`](cotas-e-pausa.md) § Limite/cota no meio do passo).
 - Depois consulta `/api/session/active` da API local do OpenCode: se a sessão
   `orchestrator.session_id` estiver ativa (ocupada), nada é feito e a ociosidade é zerada. Quando a
   sessão fica **ociosa** além de `--stall` (padrão 600 s) com o heartbeat também parado além de
