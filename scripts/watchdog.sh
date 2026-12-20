@@ -155,6 +155,18 @@ while :; do
 
   # Consultas podem atravessar a virada de um segundo; compare o release com a hora atual.
   now="$(date +%s)"
+  # Espera por limite/cota no meio do passo: não injeta retomada antes do reset.
+  waiting_reason="$(state_get waiting.reason)"
+  waiting_reset="$(num_or_zero "$(state_get waiting.reset_at_epoch)")"
+  case "$waiting_reason" in
+    quota_wait|rate_limit)
+      if [ "$waiting_reset" -gt "$now" ]; then
+        log "espera por limite ($waiting_reason) até $waiting_reset; watchdog não injeta antes do reset"
+        [ "$ONCE" = 1 ] && exit 0
+        sleep "$POLL"; continue
+      fi
+      ;;
+  esac
   sid="$(state_get orchestrator.session_id)"
   if [ -z "$sid" ]; then
     log "sem orchestrator.session_id no estado; nova tentativa"
@@ -210,6 +222,14 @@ print("yes" if os.environ["SID"] in data else "no")' 2>/dev/null || echo err)"
       last_attempt="$now"
       idle_since=""
     else
+      case "$waiting_reason" in
+        quota_wait|rate_limit)
+          if [ "$waiting_reset" -gt 0 ] && [ "$waiting_reset" -le "$now" ]; then
+            python3 "$STATE_PY" set --run "$RUN_DIR" waiting null >/dev/null 2>&1 || true
+            state_log "limit" "retomada automática pelo watchdog após reset do limite ($waiting_reason)"
+          fi
+          ;;
+      esac
       body="$(RUN_DIR="$RUN_DIR" python3 -c '
 import json, os
 run_dir = os.environ["RUN_DIR"]

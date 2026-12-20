@@ -34,6 +34,7 @@ REASONS = {
     "stalled": "o run está parado",
     "cron_missed": "o cron da sessão não executou o claim em 2× a cadência",
     "quota_wake_missed": "a espera de cota acabou e a sessão não acordou",
+    "limit_wake_missed": "a espera por limite/cota acabou e a sessão não acordou",
 }
 
 
@@ -151,6 +152,19 @@ def quota_wake_at(state):
     return None
 
 
+def limit_wake_at(state):
+    waiting = state.get("waiting") if isinstance(state, dict) else None
+    if isinstance(waiting, dict) and waiting.get("reason") in ("quota_wait", "rate_limit"):
+        wake_at = waiting.get("reset_at_epoch")
+        if (
+            isinstance(wake_at, (int, float))
+            and not isinstance(wake_at, bool)
+            and math.isfinite(wake_at)
+        ):
+            return wake_at
+    return None
+
+
 def cron_missed_deadline(state):
     """Prazo (arm + 2× cadência) sem primeira execução do cron, ou None."""
     rec = state.get("recovery") if isinstance(state, dict) else None
@@ -183,13 +197,20 @@ def cron_missed_deadline(state):
 
 
 def assess(state, life, now, stall):
-    """None (saudável) ou o motivo da estagnação: 'stalled' | 'cron_missed' | 'quota_wake_missed'."""
+    """None (saudável) ou o motivo da estagnação: 'stalled' | 'cron_missed' |
+    'quota_wake_missed' | 'limit_wake_missed'."""
     wake_at = quota_wake_at(state)
     if wake_at is not None:
         if now <= wake_at + QUOTA_WAKE_GRACE_SECONDS:
             return None
         if life < wake_at:
             return "quota_wake_missed"
+    limit_wake = limit_wake_at(state)
+    if limit_wake is not None:
+        if now <= limit_wake + QUOTA_WAKE_GRACE_SECONDS:
+            return None
+        if life < limit_wake:
+            return "limit_wake_missed"
     deadline = cron_missed_deadline(state)
     if deadline is not None and now >= deadline:
         return "cron_missed"
@@ -200,6 +221,8 @@ def stagnation_since(state, life, reason):
     """Instante em que a estagnação começou (base da idade e dos degraus de aviso)."""
     if reason == "quota_wake_missed":
         return max(life, quota_wake_at(state) + QUOTA_WAKE_GRACE_SECONDS)
+    if reason == "limit_wake_missed":
+        return max(life, limit_wake_at(state) + QUOTA_WAKE_GRACE_SECONDS)
     if reason == "cron_missed":
         return cron_missed_deadline(state) or life
     return life
