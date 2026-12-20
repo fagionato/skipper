@@ -293,7 +293,7 @@ começa em 1). Rodadas concluídas sem revisor em `queue[i].agents` ganham entra
   valida `## Veredito`/`APROVAR`|`MUDANÇAS NECESSÁRIAS`, lê o estado real da worktree
   (`git` com head/branch/dirty_files), monta `delivery` (`review_id` + `candidate`) e
   registra `verification: {match, method: "native-subagent", model, effort}` com o
-  modelo/esforço do papel revisor do perfil; recusa tentativa/vale inexistente
+  modelo/esforço do papel revisor do perfil; recusa tentativa/candidato inexistente
   (`review_stale`), snapshot ausente (`review_snapshot_missing`) e tentativa já encerrada.
   Worktree alterada/suja gera resultado `failed` e o `--finish` não o aprova.
   `--start` exige run `running`, candidato válido, nenhuma tentativa anterior em

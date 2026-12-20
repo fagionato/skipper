@@ -380,8 +380,8 @@ Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada cr
 6. Documentação: aprendizado claramente devido ({{docs.canonical_short}})? Regra viva só na US?{{/if}}
 
 Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
-orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
-`report-reviewer-<n>.md`.
+{{#if final_review}}orquestrador captura a resposta do subagente nativo com `sk_unit.py review-final --native-result --review-id <RID> --text-file <F>` (ou `--finish <RID> --text-file <F>`).{{else}}orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
+`report-reviewer-<n>.md`.{{/if}}
 Formato da resposta (obrigatório):
 ## Veredito
 APROVAR

@@ -39,8 +39,7 @@ que o diff tocar. Audite:
 6. Documentação: aprendizado claramente devido (docs/spec/EXEMPLO-SPEC.md, docs/ARQ-EXEMPLO.md, …)? Regra viva só na US?
 
 Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
-orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
-`report-reviewer-<n>.md`.
+orquestrador captura a resposta do subagente nativo com `sk_unit.py review-final --native-result --review-id <RID> --text-file <F>` (ou `--finish <RID> --text-file <F>`).
 Formato da resposta (obrigatório):
 ## Veredito
 APROVAR

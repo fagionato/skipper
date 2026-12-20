@@ -215,7 +215,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    renderize o papel `reviewer`/`reviewer_round` pelo estado com
    `sk_handoff.py render --role reviewer_round --run "$RUN_DIR" --unit <ID> --round <N>`
    (`§2`), grave o relatório do revisor nativo com
-   `sk_unit.py review-report --round <N> --text-file <F>` (ou `--stdin`), vincule o revisor com
+   `sk_unit.py review-report --run "$RUN_DIR" --unit <ID> --round <N> --text-file <F>` (ou
+   `--stdin`), vincule o revisor com
    `sk_state.py review-bind --round <N> --reviewer-id <id>` e registre
    `sk_state.py review-complete --round <N> --report <arquivo> --result approved|changes`. Faça a **triagem por regra** (blocker/
    major aceitos por padrão; nit rejeitado; árbitro nos casos do runbook § Árbitro;
