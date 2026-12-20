@@ -233,6 +233,7 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
     return {
         "android_candidate": _has_android_candidate(config),
         "reviewer_round": role == "reviewer_round",
+        "final_review": role == "final_review",
         "review_extra_with_author": extra,
         "review_budget_nondefault": not (budget == 2 and extra is True),
         "review_round3_extra": max_rounds >= 3 and budget < 3,
@@ -983,6 +984,7 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
 KNOWN_CONDITIONS = {
     "android_candidate",
     "reviewer_round",
+    "final_review",
     "review_extra_with_author",
     "review_budget_nondefault",
     "review_round3_extra",
@@ -1245,24 +1247,6 @@ def _git_output(worktree, *args):
     return (proc.stdout or "").strip()
 
 
-def _sha_before(worktree, stamp):
-    if not worktree or not str(stamp or "").strip():
-        return None
-    try:
-        proc = subprocess.run(
-            [
-                "git", "-C", str(worktree), "log", "--first-parent",
-                f"--before={stamp}", "--format=%H", "-1", "HEAD",
-            ],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        return None
-    value = (proc.stdout or "").strip().splitlines()
-    return value[0] if proc.returncode == 0 and value else None
-
-
 def _review_round_for_delivery(review, reviews, seen=None):
     correction = review.get("correction_round")
     if isinstance(correction, int) and not isinstance(correction, bool) and correction >= 1:
@@ -1321,7 +1305,13 @@ def _round_findings(item, round_no):
         if raw_round == round_no:
             add(entry)
     if not findings and unrounded:
-        # Estado antigo/manual sem campo `round`: usa os achados registrados como da rodada.
+        if round_no != 1:
+            raise HandoffError(
+                f"achados sem campo `round` no estado não podem ser atribuídos com segurança "
+                f"à rodada {round_no}; registre `round` em queue.<i>.findings para montar "
+                f"reviewer_round da rodada {round_no + 1}"
+            )
+        # Estado antigo/manual sem campo `round`: sem ambiguidade apenas na rodada 1.
         for entry in unrounded:
             add(entry)
     for review in reviews:
@@ -1540,16 +1530,14 @@ def state_handoff_data(
                 if candidate:
                     previous_sha = candidate
                     break
-            if not previous_sha:
-                previous_sha = _sha_before(worktree, previous_round.get("completed_at"))
         previous_sha = (
             str(overrides.get("run.previous_sha") or "").strip()
             or previous_sha
         )
         if not previous_sha:
             raise HandoffError(
-                f"rodada {current_round - 1} sem SHA registrado (review-begin novo grava "
-                "head_sha); passe --var run.previous_sha=<sha> para renderizar"
+                f"rodada {current_round - 1} sem head_sha registrado (run antigo/sem "
+                "review-begin atual); passe --var run.previous_sha=<sha> para renderizar"
             )
         values["run.round"] = str(current_round)
         values["run.previous_sha"] = previous_sha
