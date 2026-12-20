@@ -131,6 +131,8 @@ class BugQueueTests(unittest.TestCase):
                 str(root),
                 "--orchestrator-session",
                 "teste",
+                "--effort",
+                "high",
             ]
         )
         with contextlib.redirect_stdout(io.StringIO()) as out:

@@ -450,6 +450,8 @@ class GitRefAndNextTests(CcPlanTestBase):
                 repo,
                 "--orchestrator-session",
                 "ses-teste",
+                "--effort",
+                "high",
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             state_path = root / "run-cc" / "state.json"

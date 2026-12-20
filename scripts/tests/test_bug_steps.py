@@ -160,6 +160,15 @@ class BugStepsTests(unittest.TestCase):
         approval = "Autor autorizou a 3ª rodada de review do BUG-224 na conversa"
         with self.assertRaises(SystemExit):
             self.step("fix")  # limite padrão: 2 revisões
+        opened = self.call(
+            "ask-extra-round", "--unit", "BUG-224", "--step", "E1", "--round", "3"
+        )
+        self.assertEqual(opened, 0)
+        answer = self.run / "approval.txt"
+        answer.write_text(approval, encoding="utf-8")
+        self.assertEqual(
+            self.call("resume", "--answer-file", str(answer)), 0
+        )
         self.step("fix", **{"author-approved": approval})
         self.step("review", **{"author-approved": approval})
         stage = self.load()["queue"][0]["execution_plan"]["steps"][0]

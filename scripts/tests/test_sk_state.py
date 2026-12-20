@@ -112,7 +112,7 @@ class InitWorktreesBaseTests(unittest.TestCase):
         proc = sk_state_script(
             "init", "--root", root, "--run-id", "run-1",
             "--scope", "teste", "--kind", "single", "--canonical", canonical,
-            "--orchestrator-session", "ses_local", *extra,
+            "--orchestrator-session", "ses_local", "--effort", "high", *extra,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         run_dir = Path(proc.stdout.strip())
@@ -196,6 +196,7 @@ class PlatformQueueStateTests(unittest.TestCase):
                 "init", "--root", root, "--run-id", "run-plataforma",
                 "--scope", "teste", "--kind", "phase", "--queue-file", queue_file,
                 "--canonical", canonical, "--orchestrator-session", "ses_local",
+                "--effort", "high",
             )
             self.assertEqual(init.returncode, 0, init.stderr)
             run_dir = Path(init.stdout.strip())
@@ -701,6 +702,8 @@ class ErrorStateTests(unittest.TestCase):
                     str(canonical),
                     "--orchestrator-session",
                     "ses",
+                    "--effort",
+                    "high",
                 ]
             )
             init_dir = Path(tmp) / "runs-init" / "r-init"
@@ -855,6 +858,8 @@ class MuseOrchestratorStateTests(unittest.TestCase):
                 "muse",
                 "--model",
                 "muse-ember-1.1",
+                "--effort",
+                "high",
                 "--profile-file",
                 profile_file,
             )

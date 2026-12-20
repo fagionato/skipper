@@ -86,6 +86,7 @@ class AdapterLigadoTests(Base):
                 "--queue-file", str(queue_file),
                 "--canonical", str(self.can),
                 "--orchestrator-session", "ses_local",
+                "--effort", "high",
                 *extra,
             ],
             capture_output=True, text=True,

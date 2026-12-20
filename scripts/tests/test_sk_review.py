@@ -124,6 +124,24 @@ class ReviewBase(unittest.TestCase):
         self.bind(round_no, reviewer)
         return self.complete(round_no, report_path, result)
 
+    def approve_extra(self, unit="US-001", round_no=3, answer="autorizo a rodada extra", step=None):
+        args = [
+            "ask-extra-round",
+            "--run",
+            self.run_dir,
+            "--unit",
+            unit,
+            "--round",
+            str(round_no),
+        ]
+        if step:
+            args += ["--step", step]
+        opened = self.ok(*args)
+        answer_file = self.root / f"answer-{opened['question_id']}.txt"
+        answer_file.write_text(answer, encoding="utf-8")
+        self.ok("resume", "--run", self.run_dir, "--answer-file", answer_file)
+        return opened
+
 
 class ReviewBudgetTests(ReviewBase):
     def test_reserva_antes_do_revisor_budget_2_e_extra_com_autor(self):
@@ -154,8 +172,11 @@ class ReviewBudgetTests(ReviewBase):
         self.assertIsNone(state.get("error"))
         self.assertEqual(len(state["reviews"]["US-001"]["cycles"][0]["rounds"]), 2)
         self.assertEqual(state["queue"][0]["rounds"]["review"], 2)
-        # Com a aprovação literal do autor, a rodada extra é reservada.
+        # Com a pergunta dedicada review_extra respondida via resume, a rodada extra é
+        # reservada usando o texto literal da resposta.
+        question = self.approve_extra("US-001", 3, "autorizo a terceira")
         third = self.begin("US-001", "--author-approved", "autorizo a terceira")
+        self.assertEqual(third["author_approval_question_id"], question["question_id"])
         self.assertEqual(third["round"], 3)
         self.assertTrue(third["extra_author_round"])
         self.bind(3, "rev-3")
@@ -347,6 +368,7 @@ class ReviewBudgetTests(ReviewBase):
         state = self.state()
         self.assertEqual(state["status"], "running")
         self.assertIsNone(state.get("error"))
+        self.approve_extra("US-001", 3, "autorizo")
         third = self.begin("US-001", "--author-approved", "autorizo")
         self.assertEqual((third["round"], third["extra_author_round"]), (3, True))
 
@@ -742,7 +764,8 @@ class StepBudgetExtraTests(StepBudgetMixin):
         state = self.state()
         self.assertEqual(state["status"], "running")
         self.assertIsNone(state.get("error"))
-        # Aprovação literal na passagem para correção libera a rodada extra.
+        # Aprovação literal registrada na pergunta dedicada review_extra libera a rodada extra.
+        self.approve_extra("BUG-224", 3, "autorizo a extra", step="E1")
         self.step("fix", "E1", "--author-approved", "autorizo a extra")
         self.review("rev-3")
         stage = self.bug()["execution_plan"]["steps"][0]
@@ -776,6 +799,7 @@ class StepBudgetExtraTests(StepBudgetMixin):
         proc = self.step("fix", "E2", expect_ok=False)
         self.assertIn("--author-approved", proc.stderr)
         self.assertEqual(self.state()["status"], "running")
+        self.approve_extra("BUG-224", 3, "autorizo a extra da E2", step="E2")
         self.step("fix", "E2", "--author-approved", "autorizo a extra da E2")
         self.review("rev-6", "E2")
         proc = self.step("fix", "E2", "--author-approved", "nova", expect_ok=False)
