@@ -978,6 +978,24 @@ def _cmd_review_final(ctx, args):
         raise sk_unit_core.Usage(
             "--finish aceita --result <arquivo> OU --text-file <F>, não os dois"
         )
+    text_file = getattr(args, "text_file", None)
+    started_at = getattr(args, "started_at", None)
+    other_mode = bool(
+        getattr(args, "start", False)
+        or getattr(args, "cancel", None)
+        or getattr(args, "triage", None)
+    )
+    if (text_file or started_at) and other_mode:
+        raise sk_unit_core.Usage(
+            "--text-file/--started-at só valem com --native-result ou --finish <REVIEW_ID>"
+        )
+    if started_at and not (
+        getattr(args, "native_result", False)
+        or (getattr(args, "finish", None) and text_file)
+    ):
+        raise sk_unit_core.Usage(
+            "--started-at exige --native-result ou --finish <REVIEW_ID> --text-file <F>"
+        )
     if getattr(args, "native_result", False):
         if not getattr(args, "text_file", None):
             raise sk_unit_core.Usage("--native-result exige --text-file <F>")
