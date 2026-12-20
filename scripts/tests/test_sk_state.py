@@ -36,6 +36,14 @@ def sk_state_script(*args):
     return run(sys.executable, "-B", SCRIPTS / "sk_state.py", *args)
 
 class RuntimeCopyTests(unittest.TestCase):
+    def test_runtime_files_incluem_todos_os_runners_externos(self):
+        runners = sorted(path.name for path in SCRIPTS.glob("sk_*_runner.py"))
+        self.assertIn("sk_antigravity_runner.py", runners)
+        self.assertIn("sk_dsh_runner.py", runners)
+        for name in runners:
+            with self.subTest(runner=name):
+                self.assertIn(name, sk_state.RUNTIME_FILES)
+
     def test_arm_copia_runtime_que_importa_sozinho(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp) / "run"
