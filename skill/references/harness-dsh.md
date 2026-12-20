@@ -274,8 +274,11 @@ declare 0% e não pule a pausa quando outra fonte conhecida estiver bloqueada.
 As métricas dos papéis lançados pelo runner Codex vêm do rollout do Codex (`token_count` em
 `$CODEX_HOME/sessions`). O DSH identifica a sessão como `session-<uuid>` no `sessionId` dos eventos
 `dsh --json` e em `queue[i].agents[].session`; o helper `sk_metrics.py collect` reconhece esse
-formato e soma o consumo de **todas as execuções da mesma sessão** (implementação e correções, todos os arquivos de
-`<RUN_DIR>/evidence/*.jsonl` com aquele `sessionId`, lendo `status`/`step_end` + `usage`). Sem
+formato e soma o consumo de **todas as execuções da mesma sessão** (implementação e correções,
+todos os arquivos de `<RUN_DIR>/evidence/*.jsonl` com aquele `sessionId`/`id` no evento
+`session`, lendo `status`/`step_end` + `usage`; cada arquivo é uma execução independente, com
+dedupe só dentro do arquivo — turnos reiniciando em 1 não se perdem e o cabeçalho é procurado no
+arquivo inteiro). Sem
 evidência no run, cai no log da sessão em
 `$DSH_HOME/sessions/--<cwd>--/session-<uuid>/session.v4.jsonl.zstd` (`assistant/message usage`,
 `zstd -dc`; sem o binário, `n/d`). Agentes antigos sem `session` continuam atribuídos pelo fim
