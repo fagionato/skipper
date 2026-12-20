@@ -1,0 +1,69 @@
+Você é o revisor adversarial da US-001 no app Projeto Exemplo. Não edite nada; audite e reporte.
+
+  Worktree: <ROOT>/repo   Branch: feat/us-001-demo   Plataforma: android
+  Diff:  `git -C <ROOT>/repo log --oneline origin/main..HEAD` e `git -C <ROOT>/repo diff origin/main...HEAD`
+  US:    US-001 em docs/backlog/HISTORIAS.md | Refs: <§1.2, §2.3> | Rodada: 2 | Risco: normal
+
+Bloco da unidade:
+## US-001 — Unidade sintética
+
+Refs: §1.2, §2.3
+**Aceite:**
+- [ ] critério sintético do exemplo
+
+O que o implementador recebeu além da US (decisões já tomadas; não as reabra):
+- Decisões do autor: [{"unit": "US-001", "question": "Qual formato?", "answer": "Formato sintético.", "canonical": "§1.2"}]
+- Não-objetivos: não mudar o módulo legado.
+- Restrições do autor neste run: ["Só Android", "Sem fallback silencioso"]
+- Tipos de achado já rejeitados neste run (não reporte de novo): <docs/HISTORICO-RUN.md § Achados rejeitados>
+
+Onde um defeito mais provavelmente se esconderia nesta unidade (comece por aqui, não pare aqui):
+foco no caminho de erro e no rollback.
+
+Evidência do orquestrador: <build e testes focados: comandos + resultado; `sk_unit.py hygiene` ok>;
+em `android`, `make android-unit`/`make android-parity` (o `make candidate-suite` do SHA roda em paralelo com esta
+revisão; nunca `make check-all`).
+
+Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
+contra ele e os artefatos e fixtures de referência do pacote, sem exigir leitura da docs/spec/EXEMPLO-SPEC.md inteira. Leia as seções da docs/spec/EXEMPLO-SPEC.md citadas e,
+do GUIA-AGENTE.md, § "Regras do exemplo" e § "Testes do exemplo"; docs/QUAL-EXEMPLO.md e docs/DEV-EXEMPLO.md só nas seções
+que o diff tocar. Audite:
+Esta é a rodada 2 (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador:
+- [major] src.txt:1 — quebra o critério sintético
+Achados REJEITADOS na rodada anterior (não reabra nem reporte de novo):
+- [nit] fix.txt:1 — preferência sem impacto
+Commits de correção desde a rodada anterior (`git -C <ROOT>/repo log --oneline d3b21e685dcf9847e2a54d914f02fb297a838b60..HEAD`):
+e87e42d fix: fecha achado aceito
+Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
+`git diff d3b21e685dcf9847e2a54d914f02fb297a838b60..HEAD`, na worktree com `git -C <ROOT>/repo diff d3b21e685dcf9847e2a54d914f02fb297a838b60..HEAD`);
+2) a correção não quebrou nada nem saiu do escopo.
+Não reabra achados rejeitados nem faça nova auditoria geral.
+
+Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
+orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
+`report-reviewer-<n>.md`.
+Formato da resposta (obrigatório):
+## Veredito
+APROVAR
+ou
+## Veredito
+MUDANÇAS NECESSÁRIAS
+## Achados
+1. [blocker|major|minor|nit] <arquivo:linha> — problema — critério/§ afetado — por que importa —
+   correção sugerida.
+(ordem de severidade; "Nenhum." se não houver)
+## Cobertura dos critérios
+- <critério> → evidência encontrada / faltando
+## Guardrails e testes
+- <checagem> → ok / problema (detalhe)
+
+Na linha seguinte a `## Veredito`, escreva só `APROVAR` ou só `MUDANÇAS NECESSÁRIAS` (não use
+`APROVAR | MUDANÇAS NECESSÁRIAS` na mesma linha); é esse texto que o motor reconhece no relatório
+e em `final_text`.
+
+Severidade: blocker = quebra critério, guardrail ou dado do usuário; major = comportamento errado
+alcançável ou critério sem prova real; minor = defeito real de baixo impacto; nit = preferência.
+Blockers e majors impedem o merge. O orquestrador faz a triagem de cada achado: seja específico, cite
+`arquivo:linha` e diga por que importa (achado sem `arquivo:linha` volta como impreciso). Real e fora
+do escopo da unidade → marque "[fora do escopo]" em vez de pedir correção. Não corrija, não marque
+critérios, não crie PR.

@@ -317,7 +317,13 @@ da unidade, nunca ao revisor.
 A higiene mecânica (branch, árvore limpa, commits com trailer, push) não é trabalho do revisor: o
 orquestrador roda `sk_unit.py hygiene` antes de abrir a rodada e só chama o revisor com ela verde.
 
-Antes de lançar o revisor, reserve a rodada com `sk_state.py review-begin --run <RUN_DIR> --unit <ID>`;
+Monte o prompt com `sk_handoff.py render --config <.skipper.toml> --role reviewer|reviewer_round
+--run <RUN_DIR> --unit <ID> [--round <n>] --repo <CANONICAL>` (o estado/git/briefing preenchem
+worktree, decisões, restrições, achados aceitos/rejeitados, commits de correção e delta). No
+harness nativo, devolva o relatório completo no formato exato abaixo e grave-o sem transcrição
+manual com `sk_unit.py review-report --run <RUN_DIR> --unit <ID> --round <n> --text-file <F>`
+(ou `--stdin`), que valida `## Veredito` e grava `report-reviewer-<n>.md`. Antes de lançar o
+revisor, reserve a rodada com `sk_state.py review-begin --run <RUN_DIR> --unit <ID>`;
 depois de obter o id da sessão do revisor, vincule-o com `sk_state.py review-bind --run <RUN_DIR>
 --unit <ID> --round <n> --reviewer-id <id-da-sessão>` e, ao concluir, registre o relatório com
 `sk_state.py review-complete`. O orçamento vem de `[delivery] review_budget` e
@@ -356,9 +362,15 @@ revisão; nunca `{{verify.full}}`).{{else}}.{{/if}}
 {{#if android_candidate}}Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
 contra ele e {{run.android_brief_context}}, sem exigir leitura da {{docs.spec_stem}} inteira. {{/if}}Leia as seções da {{docs.spec_stem}} citadas e,
 do {{docs.agent_rules_name}}, {{guardrails.source}}{{docs.reviewer_docs_clause}}.{{#if harness.reviewer_may_run_tests}} Você pode rodar build e testes focados que não alterem arquivos versionados; não rode a suíte completa.{{/if}} Audite:
-{{#if reviewer_round}}Esta é a rodada {{run.round}} ({{review.rounds_phrase}}). A rodada anterior teve estes achados ACEITOS pelo orquestrador: {{run.accepted_refs}}.
+{{#if reviewer_round}}Esta é a rodada {{run.round}} ({{review.rounds_phrase}}). A rodada anterior teve estes achados ACEITOS pelo orquestrador:
+{{run.accepted_refs}}
+Achados REJEITADOS na rodada anterior (não reabra nem reporte de novo):
+{{run.rejected_refs}}
+Commits de correção desde a rodada anterior (`git -C {{run.wt}} log --oneline {{run.previous_sha}}..HEAD`):
+{{run.correction_commits}}
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
-`git -C {{run.wt}} diff {{run.previous_sha}}..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
+`git diff {{run.previous_sha}}..HEAD`, na worktree com `git -C {{run.wt}} diff {{run.previous_sha}}..HEAD`);
+2) a correção não quebrou nada nem saiu do escopo.
 Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada critério aberto tem implementação correta e evidência real (não tautológica) no diff/testes?
 2. Casos de borda da US e regressões nos subsistemas tocados.
 3. Guardrails: {{guardrails.reviewer_checks}}
@@ -367,9 +379,15 @@ Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada cr
    Código morto, warning novo, arquivo temporário?
 6. Documentação: aprendizado claramente devido ({{docs.canonical_short}})? Regra viva só na US?{{/if}}
 
+Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
+{{#if final_review}}orquestrador captura a resposta do subagente nativo com `sk_unit.py review-final --native-result --review-id <RID> --text-file <F>` (ou `--finish <RID> --text-file <F>`).{{else}}orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
+`report-reviewer-<n>.md`.{{/if}}
 Formato da resposta (obrigatório):
 ## Veredito
-APROVAR | MUDANÇAS NECESSÁRIAS
+APROVAR
+ou
+## Veredito
+MUDANÇAS NECESSÁRIAS
 ## Achados
 1. [blocker|major|minor|nit] <arquivo:linha> — problema — critério/§ afetado — por que importa —
    correção sugerida.
@@ -378,6 +396,10 @@ APROVAR | MUDANÇAS NECESSÁRIAS
 - <critério> → evidência encontrada / faltando
 ## Guardrails e testes
 - <checagem> → ok / problema (detalhe)
+
+Na linha seguinte a `## Veredito`, escreva só `APROVAR` ou só `MUDANÇAS NECESSÁRIAS` (não use
+`APROVAR | MUDANÇAS NECESSÁRIAS` na mesma linha); é esse texto que o motor reconhece no relatório
+e em `final_text`.
 
 Severidade: blocker = quebra critério, guardrail ou dado do usuário; major = comportamento errado
 alcançável ou critério sem prova real; minor = defeito real de baixo impacto; nit = preferência.
@@ -399,11 +421,19 @@ aprovação explícita do autor dada por pergunta dedicada `review_extra` (`ask-
 `false`, não há rodada extra. O orquestrador reserva com
 `review-begin --author-approved "<resposta literal gravada>"`, vincula o id da sessão com
 `review-bind` e registra o relatório com `review-complete`. A rodada estreita usa este mesmo modo:
+`sk_handoff.py render --config <.skipper.toml> --role reviewer_round --run <RUN_DIR> --unit <ID>
+--round <n> --repo <CANONICAL>` preenche do estado/triagem os achados aceitos/rejeitados da rodada
+anterior, os commits de correção e o delta; o bloco estreito do template é:
 
 ```text
-Esta é a rodada <n> (orçamento do adaptador; extra só com aprovação explícita do autor quando habilitada). A rodada anterior teve estes achados ACEITOS pelo orquestrador: <lista com ref>.
+Esta é a rodada <n> (orçamento do adaptador; extra só com aprovação explícita do autor quando habilitada). A rodada anterior teve estes achados ACEITOS pelo orquestrador:
+<achados aceitos com severidade, ref e motivo>
+Achados REJEITADOS na rodada anterior (não reabra nem reporte de novo):
+<achados rejeitados com severidade, ref e motivo>
+Commits de correção desde a rodada anterior:
+<commits desde o SHA da rodada anterior>
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
-`git -C <WT> diff <sha da rodada anterior>..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
+`git diff <sha da rodada anterior>..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.
 Não reabra achados rejeitados nem faça nova auditoria geral.
 ```
 
@@ -412,17 +442,23 @@ Não reabra achados rejeitados nem faça nova auditoria geral.
 
 Este modo é independente das rodadas estreitas 2/3 e depende do perfil de entrega `android_candidate`
 (`[delivery.android]` configurado). Use após fechamento, sync-main, publish e PR; na primeira vez, em
-paralelo com a rodada 1 e o `test-gate` no mesmo SHA. Monte o prompt com o template §2 (auditoria
-completa) e acrescente o bloco `final_review` abaixo.
+paralelo com a rodada 1 e o `test-gate` no mesmo SHA. Monte o prompt com
+`sk_handoff.py render --config <.skipper.toml> --role final_review --run <RUN_DIR> --unit <ID>
+--repo <CANONICAL>`: ele parte do template §2 (auditoria completa) e acrescenta o bloco
+`final_review` abaixo com PR, candidato, head, base e brief preenchidos do estado real.
 
 Depois de uma correção (passo 6 do fluxo de revisão final), a revisão final nova faz a auditoria
-completa **e** substitui a rodada 2 estreita; acrescente `--var run.final_review_correction=1` (e os
-valores de fechamento).
+completa **e** substitui a rodada 2 estreita; acrescente `--var run.final_review_correction=1` (os
+achados e o SHA anteriores vêm do estado quando disponíveis).
 
 Para runner externo, `--final-review` registra identidade e prova automaticamente. Para nativo,
-`review-final --start` precede o lançamento, e `--finish` importa a prova conferida pelo
-orquestrador. Schema/comandos do documento de estado de entrega do run. Cada retry é outra tentativa;
-nunca sobrescreva um resultado ou apague tentativa incompleta antiga.
+`review-final --start` precede o lançamento (ele grava o snapshot da worktree), e
+`review-final --native-result --run <RUN_DIR> --unit <ID> --review-id <RID> --text-file <F>
+[--started-at ISO]` monta o JSON aceito por `--finish` com `verification.method: native-subagent`
+(modelo/esforço do papel no perfil), orquestrador chama `--finish <RID> --result <arquivo>` — ou
+`--finish <RID> --text-file <F>` faz os dois passos. Schema/comandos do documento de estado de
+entrega do run. Cada retry é outra tentativa; nunca sobrescreva um resultado ou apague tentativa
+incompleta antiga.
 
 <!-- role: final_review -->
 ```text
@@ -430,8 +466,11 @@ nunca sobrescreva um resultado ou apague tentativa incompleta antiga.
 Unidade: {{unit.id}}. PR: {{run.pr_repo}}#{{run.pr_number}}, ID estável {{run.pr_id}}.
 Candidato: {{run.candidate_id}}. Head {{run.head_sha}}. Base {{project.main_branch}} {{run.base_sha}}.
 Confira o candidato completo, critérios e integração com essa base. O branch deve permanecer
-limpo e no mesmo SHA durante a revisão. Use o brief {{run.brief_excerpt}}.
-Retorne o veredito e relatório do template §2. Não aprove com evidência incompleta.
+limpo e no mesmo SHA durante a revisão.
+Brief: {{run.brief_excerpt}}
+Retorne o veredito e relatório do template §2, com `## Veredito` em linha própria seguido, na linha
+seguinte, de `APROVAR` ou de `MUDANÇAS NECESSÁRIAS` (formato reconhecido pelo motor).
+Não aprove com evidência incompleta.
 Esta tentativa não autoriza correções adicionais; achados seguem triagem e limite do runbook §4.{{/if}}{{#if run.final_review_correction}}
 
 Fechamento dos achados aceitos. A revisão anterior (rodada 1 e/ou revisão final no SHA {{run.correction_sha}}) teve

@@ -861,7 +861,171 @@ def checked_final_review(ctx):
     return review
 
 
+def _build_native_final_result(ctx, review_id, text_value, started_at=None):
+    """Monta o JSON de resultado da revisão final a partir do texto do revisor nativo.
+
+    Usa o snapshot gravado no `--start` como `git_before`, o estado real da worktree como
+    `git` e o perfil do papel revisor do run para preencher `verification`.
+    """
+    review_id = str(review_id or "").strip()
+    if not review_id:
+        raise sk_unit_core.Usage("--native-result exige --review-id <RID>")
+    state = sk_unit.evidence_state(ctx.unit)
+    candidate = state.get("candidate") if isinstance(state, dict) else None
+    if not isinstance(candidate, dict):
+        raise sk_unit_core.Fail(
+            "candidate_stale", "candidato ausente/invalidado; não há tentativa para concluir"
+        )
+    reviews = state.get("reviews") or []
+    review = next(
+        (r for r in reviews if isinstance(r, dict) and r.get("id") == review_id), None
+    )
+    if (
+        review is None
+        or review.get("candidate_id") != candidate.get("id")
+        or state.get("active_review_id") != review_id
+    ):
+        raise sk_unit_core.Fail(
+            "review_stale", "resultado não identifica a tentativa e o candidato exatos"
+        )
+    if review.get("status") != "running":
+        raise sk_unit_core.Fail(
+            "review_stale", "tentativa não está em andamento; não regrave o resultado"
+        )
+    before = review.get("git_before")
+    if not isinstance(before, dict) or not all(
+        key in before for key in ("head", "branch", "dirty_files")
+    ):
+        raise sk_unit_core.Fail(
+            "review_snapshot_missing",
+            "tentativa sem snapshot do --start; cancele e inicie outra",
+        )
+    role, model, effort = sk_unit.reviewer_profile_spec(ctx.state, ctx.unit)
+    verdict = sk_unit.review_verdict(text_value)
+    if started_at is not None:
+        started = sk_unit.validate_started_at(started_at)
+    else:
+        started = str(review.get("started_at") or sk_state.now_local())
+    wt = ctx.profile.review_worktree(ctx)
+    after = sk_unit.snapshot_worktree(wt)
+    identity = candidate.get("identity") if isinstance(candidate.get("identity"), dict) else {}
+    expected_head = identity.get("head_sha")
+    expected_branch = identity.get("branch")
+    problems = []
+    for label, snapshot in (("git_before", before), ("git", after)):
+        if snapshot.get("head") != expected_head:
+            problems.append(f"{label}.head difere do candidato")
+        if snapshot.get("branch") != expected_branch:
+            problems.append(f"{label}.branch difere do candidato")
+        if snapshot.get("dirty_files") != 0:
+            problems.append(
+                f"{label}.dirty_files={snapshot.get('dirty_files')} (esperado 0)"
+            )
+    if before.get("head") != after.get("head") or before.get("branch") != after.get("branch"):
+        problems.append("worktree mudou durante a revisão")
+    now = sk_state.now_local()
+    result = {
+        "schema": 1,
+        "role": "reviewer",
+        "runner": "native-subagent",
+        "profile_role": role,
+        "model": model,
+        "effort": effort,
+        "started_at": started,
+        "finished_at": now,
+        "ended_at": now,
+        "status": "completed" if not problems else "failed",
+        "delivery": {"review_id": review_id, "candidate": candidate},
+        "git_before": dict(before),
+        "git": after,
+        "verification": {
+            "match": not problems,
+            "method": "native-subagent",
+            "model": model,
+            "effort": effort,
+        },
+        "final_text": text_value,
+    }
+    if problems:
+        result["problems"] = problems
+    raw = (json.dumps(result, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    dest = ctx.run_dir / "evidence" / f"native-final-{review_id}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        try:
+            existing = json.loads(dest.read_bytes())
+        except (OSError, ValueError):
+            existing = None
+        same = isinstance(existing, dict) and all(
+            existing.get(key) == result.get(key)
+            for key in (
+                "delivery", "status", "verification", "started_at",
+                "git_before", "git", "final_text",
+            )
+        )
+        if not same:
+            raise sk_unit_core.Fail(
+                "review_finished",
+                "resultado nativo imutável já existe para essa tentativa",
+            )
+        return existing, dest, verdict
+    dest.write_bytes(raw)
+    return result, dest, verdict
+
+
 def _cmd_review_final(ctx, args):
+    if getattr(args, "result", None) and getattr(args, "text_file", None):
+        raise sk_unit_core.Usage(
+            "--finish aceita --result <arquivo> OU --text-file <F>, não os dois"
+        )
+    text_file = getattr(args, "text_file", None)
+    started_at = getattr(args, "started_at", None)
+    other_mode = bool(
+        getattr(args, "start", False)
+        or getattr(args, "cancel", None)
+        or getattr(args, "triage", None)
+    )
+    if (text_file or started_at) and other_mode:
+        raise sk_unit_core.Usage(
+            "--text-file/--started-at só valem com --native-result ou --finish <REVIEW_ID>"
+        )
+    if started_at and not (
+        getattr(args, "native_result", False)
+        or (getattr(args, "finish", None) and text_file)
+    ):
+        raise sk_unit_core.Usage(
+            "--started-at exige --native-result ou --finish <REVIEW_ID> --text-file <F>"
+        )
+    if getattr(args, "native_result", False):
+        if not getattr(args, "text_file", None):
+            raise sk_unit_core.Usage("--native-result exige --text-file <F>")
+        review_id = getattr(args, "review_id", None)
+        if not review_id:
+            raise sk_unit_core.Usage("--native-result exige --review-id <RID>")
+        value, _raw = sk_unit.read_review_text(args.text_file, False)
+        result, dest, verdict = _build_native_final_result(
+            ctx, review_id, value, getattr(args, "started_at", None)
+        )
+        ctx.log(
+            f"resultado nativo da revisão final {review_id}: veredito {verdict}, "
+            f"status {result['status']} ({dest})"
+        )
+        ctx.out(
+            review_id=review_id,
+            candidate=result["delivery"]["candidate"],
+            delivery=result["delivery"],
+            result=result,
+            result_file=str(dest),
+            verdict=verdict,
+            started_at=result["started_at"],
+            final_text=value,
+            git_before=result["git_before"],
+            git=result["git"],
+            verification=result["verification"],
+            status=result["status"],
+        )
+        ctx.done.append("native_result")
+        return
     if args.triage:
         if not args.findings_file:
             raise sk_unit_core.Usage("--triage exige --findings-file")
@@ -912,6 +1076,8 @@ def _cmd_review_final(ctx, args):
     sk_unit.observe_delivery(ctx)
     sk_unit.checked_integration_checks(ctx)
     if args.start:
+        before = sk_unit.snapshot_worktree(ctx.profile.review_worktree(ctx))
+        started_at = sk_state.now_local()
         ticket = {}
 
         def begin(state):
@@ -919,27 +1085,53 @@ def _cmd_review_final(ctx, args):
             ticket.update(
                 sk_delivery.begin_review(
                     state,
-                    sk_state.now_local(),
+                    started_at,
                     args.correction_round,
                     args.author_approved,
                     approval_state=ctx.state,
                     approval_unit=ctx.unit_id,
                 )
             )
+            record = next(
+                (r for r in state.get("reviews") or [] if r.get("id") == ticket["id"]),
+                None,
+            )
+            if record is not None:
+                record["git_before"] = dict(before)
 
         sk_unit.delivery_update(ctx, begin)
-        ctx.out(review_id=ticket["id"], candidate=sk_unit.evidence_state(ctx.unit)["candidate"])
-        return
-    if not args.result:
-        raise sk_unit_core.Usage(
-            "--finish exige --result com o resultado identificado da tentativa"
+        ctx.out(
+            review_id=ticket["id"],
+            candidate=sk_unit.evidence_state(ctx.unit)["candidate"],
+            git_before=before,
+            started_at=started_at,
         )
-    path = Path(args.result).expanduser()
-    try:
-        raw = path.read_bytes()
-        result = json.loads(raw)
-    except (OSError, ValueError) as exc:
-        raise sk_unit_core.Usage(f"resultado ilegível: {exc}")
+        return
+    text_file = getattr(args, "text_file", None)
+    if text_file:
+        if not args.finish:
+            raise sk_unit_core.Usage("--text-file no review-final exige --finish <REVIEW_ID>")
+        value, _raw = sk_unit.read_review_text(text_file, False)
+        _result, path, _verdict = _build_native_final_result(
+            ctx, args.finish, value, getattr(args, "started_at", None)
+        )
+        try:
+            raw = path.read_bytes()
+            result = json.loads(raw)
+        except (OSError, ValueError) as exc:
+            raise sk_unit_core.Usage(f"resultado nativo ilegível: {exc}")
+    else:
+        if not args.result:
+            raise sk_unit_core.Usage(
+                "--finish exige --result <arquivo> ou --text-file <F> com o resultado "
+                "identificado da tentativa"
+            )
+        path = Path(args.result).expanduser()
+        try:
+            raw = path.read_bytes()
+            result = json.loads(raw)
+        except (OSError, ValueError) as exc:
+            raise sk_unit_core.Usage(f"resultado ilegível: {exc}")
     state = sk_unit.evidence_state(ctx.unit)
     ticket = result.get("delivery") or {}
     if ticket.get("review_id") != args.finish or ticket.get("candidate") != state["candidate"]:

@@ -484,6 +484,7 @@ def begin(
     key: str | None = None,
     legacy_rounds: int | None = None,
     meta: dict | None = None,
+    head_sha: str | None = None,
 ) -> dict:
     """Reserva a próxima rodada antes do lançamento do revisor."""
     unit, entry = _entry(
@@ -526,6 +527,7 @@ def begin(
         "cycle": cycle["cycle"],
         "status": "reserved",
         "reserved_at": now,
+        "head_sha": str(head_sha).strip() if isinstance(head_sha, str) and head_sha.strip() else None,
         "reviewer_id": None,
         "bound_at": None,
         "report_sha256": None,

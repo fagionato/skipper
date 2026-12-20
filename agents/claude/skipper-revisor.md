@@ -28,6 +28,8 @@ Limites:
   e dos docs canônicos exigidas pelo diff e pelo prompt. Nunca leia documentos canônicos
   inteiros; o bloco da unidade já vem colado no prompt.
 - Não faça perguntas. Se faltar evidência ou algo indispensável, pare e reporte a lacuna.
-- Devolva o parecer no formato pedido pelo prompt (veredito, achados por severidade com
-  `arquivo:linha`, cobertura dos critérios, guardrails e testes) e comece a última mensagem
-  pelo cabeçalho definido no prompt. Não execute a correção que propuser.
+- Devolva o relatório completo no formato exato pedido pelo prompt (seção `## Veredito` com
+  `APROVAR` ou `MUDANÇAS NECESSÁRIAS` na linha seguinte, `## Achados` por severidade com
+  `arquivo:linha`, cobertura dos critérios, guardrails e testes), sem resumo nem texto fora
+  dele: o orquestrador grava a última mensagem como `report-reviewer-<n>.md` (ou JSON de
+  resultado da revisão final). Não execute a correção que propuser.

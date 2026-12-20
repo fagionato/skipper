@@ -408,9 +408,16 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   python3 "$S/sk_state.py" review-begin --run "$RUN_DIR" --unit <ID> [--author-approved "<texto literal>"]
   # saída: {round, budget, extra_with_author, used, extra_author_round, ...}
   python3 "$S/sk_state.py" review-bind --run "$RUN_DIR" --unit <ID> --round <N> --reviewer-id "<id-da-sessão>"
+  python3 "$S/sk_unit.py" review-report --run "$RUN_DIR" --unit <ID> --round <N> --text-file "<arquivo>"
   python3 "$S/sk_state.py" review-complete --run "$RUN_DIR" --unit <ID> --round <N> \
-    --report "<arquivo-do-relatório>" --result approved|changes
+    --report "$RUN_DIR/report-reviewer-<N>.md" --result approved|changes
   ```
+
+  No revisor nativo (subagente do harness), o relatório chega como mensagem: grave-o sem
+  transcrição manual com `sk_unit.py review-report --run "$RUN_DIR" --unit <ID> --round <N>
+  --text-file <F>` (ou `--stdin`), que valida `## Veredito` (APROVAR|MUDANÇAS NECESSÁRIAS) e
+  grava `$RUN_DIR/report-reviewer-<N>.md`; repasse esse caminho ao `review-complete`. O
+  comando não sobrescreve rodada concluída com outro texto (`review_immutable`).
 
   O orçamento vem de `[delivery] review_budget` (padrão 2) + `review_extra_with_author`
   (padrão `true`). Com `review_extra_with_author = true` existe a rodada extra
@@ -432,11 +439,20 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   relançar uma rodada reservada já lançada é `review_relaunch` — cancele e reserve outra.
   O resultado do relatório guarda SHA-256 e é imutável; repetir com o mesmo relatório/
   resultado é idempotente, mudar é `review_immutable`.
-- **Prompt do revisor:** `handoff-templates.md` §2, renderizado com `sk_handoff.py render
-  --role reviewer|reviewer_round ...`; ele recebe worktree, branch, diff
-  (`git -C "$WT" log --oneline origin/<main_branch>..HEAD` e `git -C "$WT" diff
-  origin/<main_branch>...HEAD`), bloco da unidade, decisões/não-objetivos/restrições, achados
-  rejeitados do `CONTEXTO.md`, campo 9 do briefing e evidência do orquestrador. Em
+- **Prompt do revisor:** `handoff-templates.md` §2, renderizado a partir do estado/git:
+  `sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role reviewer|reviewer_round
+  --run "$RUN_DIR" --unit <ID> [--round <N>] --repo "$CANONICAL"` (rodada N≥2 estreita:
+  achados aceitos/rejeitados da rodada anterior, commits de correção e delta
+  `git -C "$WT" diff <sha-da-rodada-anterior>..HEAD`; a rodada anterior precisa ter
+  `head_sha` — o `review-begin` atual grava; runs antigos podem passar
+  `--var run.previous_sha=<sha>`). Para revisão final Android:
+  `--role final_review --run "$RUN_DIR" --unit <ID> --repo "$CANONICAL"` preenche PR
+  (`repo#n`, id estável), candidato, head, base e brief e mantém o formato de veredito que o
+  motor reconhece (`## Veredito` + `APROVAR`|`MUDANÇAS NECESSÁRIAS`, `REVIEW_VERDICT_RE`).
+  O prompt traz worktree, branch, diff (`git -C "$WT" log --oneline
+  origin/<main_branch>..HEAD` e `git -C "$WT" diff origin/<main_branch>...HEAD`), bloco da
+  unidade, decisões/não-objetivos/restrições, achados rejeitados do `CONTEXTO.md`, campo 9 do
+  briefing (preenchido do `briefing.md` quando presente) e evidência do orquestrador. Em
   Android, o brief §0.3 é o contexto (cole-o) e o revisor não exige ler a especificação
   inteira. Revisor não edita nada; correções voltam ao implementador. A capacidade
   `reviewer_may_run_tests` vem de `[harness.<nome>]` (padrão `claude=true`, demais
@@ -488,9 +504,11 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
 `sk_unit.py pr` abre o PR com corpo provisório e marca `test_gate_required`; no mesmo SHA
   rode a rodada 1 regular (`review-begin/bind/complete` — em unidade Android regular o
   orçamento vive em `state.reviews`, não em `queue.*.rounds.review`), a **revisão final
-  identificada** (`sk_unit.py review-final --start` → revisor somente leitura → `--finish
-  <review_id> --result <arquivo>`; ou runners oficiais com `--final-review`, S6d) e o
-  **`sk_unit.py test-gate --run "$RUN_DIR" --unit <ID>`** em segundo plano. Espere os três
+  identificada** (`sk_unit.py review-final --start` → revisor somente leitura →
+  `--native-result --review-id <RID> --text-file <F> [--started-at ISO]` → `--finish
+  <RID> --result <arquivo>`, ou `--finish <RID> --text-file <F>` num passo; runners
+  oficiais com `--final-review`, S6d) e o **`sk_unit.py test-gate --run "$RUN_DIR" --unit
+  <ID>`** em segundo plano. Espere os três
   por evento; a triagem do passo 4 é **uma só por SHA**:
   - `test-gate` vermelho vira achado aceito do SHA (`severity: blocker`, ref
     `test-gate:<log>`);
@@ -531,6 +549,12 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   terminou/perdeu>"` cancela tentativa incompleta; `--finish` confere `status:
   completed`, `verification.match: true`, `git_before`/`git` com mesmo head/branch e
   `dirty_files: 0`, e `final_text` com `## Veredito` + `APROVAR`/`MUDANÇAS NECESSÁRIAS`.
+  O `--start` grava o snapshot da worktree (`git_before`) na tentativa; `--native-result`
+  lê o texto do revisor nativo (`--text-file`), monta o JSON com o estado real da worktree
+  (`git`), o ticket da tentativa e `verification.method: native-subagent` (modelo/esforço
+  do papel revisor do perfil), grava `$RUN_DIR/evidence/native-final-<RID>.json` (saída
+  `result_file`) e o orquestrador chama `--finish` normalmente. `--finish <RID> --text-file
+  <F>` faz `--native-result` + `--finish` na mesma chamada.
   O resultado vai para `evidence/final-<review_id>.json` com digest; nunca apague nem
   sobrescreva tentativa anterior. A revisão final nativa só inicia com run `running` e sem
   outra tentativa em andamento. Detalhes em `references/entrega.md`.

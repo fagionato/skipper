@@ -143,7 +143,12 @@ e o diretório `.material/` (no pré-voo, em `--out-dir`). `sk_opencode_runner.p
 `$RUN_DIR`): ao registrar a entrada em `queue[i].agents`, o motor copia automaticamente
 `transcript` de `verification` do `result.json` para `verification.transcript`, sem o
 orquestrador precisar transcrever o caminho; saves genéricos não releem `result_file` e
-caminhos fora do `$RUN_DIR` são ignorados. O transcript headless fica em
+caminhos fora do `$RUN_DIR` são ignorados. No Claude Code nativo, o revisor (rodada ou final)
+não usa este runner: o orquestrador lança `skipper-revisor`, grava o relatório devolvido com
+`sk_unit.py review-report` (rodadas) ou monta o JSON da revisão final com `sk_unit.py
+review-final --native-result --review-id <RID> --text-file <F>` (`verification.method:
+native-subagent`, modelo/esforço do perfil) e fecha com `--finish` — sem transcrição manual
+nem JSON fabricado. O transcript headless fica em
 `projects/*/<session>.jsonl`, não no caminho de subagente nativo
 (`projects/*/*/subagents/agent-<id>.jsonl`). `runner: claude-native`/`claude-cli-*` são
 reconhecidos como Claude; a coleta aceita `verification.transcript` mesmo sem `session`

@@ -802,6 +802,7 @@ def cmd_step(args):
                     key=stage_key,
                     legacy_rounds=legacy_rounds,
                     meta={"stage": step["id"]},
+                    head_sha=_unit_head_sha(state, args.unit),
                 )
             except sk_review.ReviewError as exc:
                 if exc.check == "review_limit":
@@ -2529,6 +2530,28 @@ def _review_guard_running(state: dict, action: str) -> None:
         die(f"{action} exige run running; status atual: {status}")
 
 
+def _unit_head_sha(state: dict, unit_id: str) -> str | None:
+    """SHA atual da worktree da unidade (registrado na rodada; None se indisponível)."""
+    unit = next(
+        (u for u in state.get("queue", []) if isinstance(u, dict) and u.get("id") == unit_id),
+        None,
+    )
+    worktree = str((unit or {}).get("worktree") or "").strip()
+    if not worktree or not Path(worktree).is_dir():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", worktree, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = (proc.stdout or "").strip()
+    return value if proc.returncode == 0 and value else None
+
+
 def cmd_review_begin(args) -> int:
     run_dir = resolve_run_dir(args)
     unit_id = str(args.unit or "").strip()
@@ -2545,6 +2568,7 @@ def cmd_review_begin(args) -> int:
                 config,
                 now_local(),
                 author_approval=getattr(args, "author_approved", None),
+                head_sha=_unit_head_sha(state, unit_id),
             )
         except sk_review.ReviewError as exc:
             if exc.check == "review_limit":

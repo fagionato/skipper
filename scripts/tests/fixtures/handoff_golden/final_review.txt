@@ -34,9 +34,14 @@ que o diff tocar. Audite:
    Código morto, warning novo, arquivo temporário?
 6. Documentação: aprendizado claramente devido (docs/spec/EXEMPLO-SPEC.md, docs/ARQ-EXEMPLO.md, …)? Regra viva só na US?
 
+Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
+orquestrador captura a resposta do subagente nativo com `sk_unit.py review-final --native-result --review-id <RID> --text-file <F>` (ou `--finish <RID> --text-file <F>`).
 Formato da resposta (obrigatório):
 ## Veredito
-APROVAR | MUDANÇAS NECESSÁRIAS
+APROVAR
+ou
+## Veredito
+MUDANÇAS NECESSÁRIAS
 ## Achados
 1. [blocker|major|minor|nit] <arquivo:linha> — problema — critério/§ afetado — por que importa —
    correção sugerida.
@@ -45,6 +50,10 @@ APROVAR | MUDANÇAS NECESSÁRIAS
 - <critério> → evidência encontrada / faltando
 ## Guardrails e testes
 - <checagem> → ok / problema (detalhe)
+
+Na linha seguinte a `## Veredito`, escreva só `APROVAR` ou só `MUDANÇAS NECESSÁRIAS` (não use
+`APROVAR | MUDANÇAS NECESSÁRIAS` na mesma linha); é esse texto que o motor reconhece no relatório
+e em `final_text`.
 
 Severidade: blocker = quebra critério, guardrail ou dado do usuário; major = comportamento errado
 alcançável ou critério sem prova real; minor = defeito real de baixo impacto; nit = preferência.
@@ -57,6 +66,9 @@ Revisão final da entrega Android, somente leitura.
 Unidade: <ID>. PR: <repositório>#<número>, ID estável <pr_id>.
 Candidato: <candidate_id>. Head <SHA completo>. Base main <SHA completo incorporado>.
 Confira o candidato completo, critérios e integração com essa base. O branch deve permanecer
-limpo e no mesmo SHA durante a revisão. Use o brief <conteúdo/trecho do brief compilado>.
-Retorne o veredito e relatório do template §2. Não aprove com evidência incompleta.
+limpo e no mesmo SHA durante a revisão.
+Brief: <conteúdo/trecho do brief compilado>
+Retorne o veredito e relatório do template §2, com `## Veredito` em linha própria seguido, na linha
+seguinte, de `APROVAR` ou de `MUDANÇAS NECESSÁRIAS` (formato reconhecido pelo motor).
+Não aprove com evidência incompleta.
 Esta tentativa não autoriza correções adicionais; achados seguem triagem e limite do runbook §4.

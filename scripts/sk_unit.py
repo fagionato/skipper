@@ -12,6 +12,7 @@ primeiro problema com um diagnóstico em JSON):
   pr          §7.3 portão de completude + PR (reaproveita PR aberto)
   evidence    §5.5 coleta a evidência da suíte pelo perfil de entrega
   artifacts   brief/relatório/revisão da unidade no run dir + `*_path` no estado
+  review-report  grava report-reviewer-<N>.md validado do revisor nativo (ou --stdin)
   design-review  revisão de desenho D-029 (perfil com gate de desenho)
   merge       §7.6 merge do PR pelo perfil + higiene pós-merge
   reconcile   reavalia CI/merge pendente registrado pelo perfil (sem bloquear o turno)
@@ -43,6 +44,7 @@ from __future__ import annotations
 import argparse
 import copy
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -51,6 +53,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -363,6 +366,23 @@ def dirty_files(cwd) -> list[str]:
 def rev(cwd, ref) -> str | None:
     proc = git(cwd, "rev-parse", "--verify", "-q", ref)
     return text(proc) if proc.returncode == 0 else None
+
+
+def snapshot_worktree(worktree) -> dict:
+    """Snapshot mínimo da worktree (head/branch/dirty_files) para provas de revisão."""
+    wt = Path(worktree)
+    head_proc = git(wt, "rev-parse", "HEAD")
+    if head_proc.returncode != 0:
+        raise Usage(f"git rev-parse HEAD falhou em {wt}: {tail(head_proc, 5)}")
+    status_proc = git(wt, "status", "--porcelain")
+    if status_proc.returncode != 0:
+        raise Usage(f"git status falhou em {wt}: {tail(status_proc, 5)}")
+    dirty = [line for line in (status_proc.stdout or "").splitlines() if line.strip()]
+    return {
+        "head": text(head_proc),
+        "branch": branch_of(wt),
+        "dirty_files": len(dirty),
+    }
 
 
 def remote_head(cwd, branch) -> str | None:
@@ -990,6 +1010,149 @@ def cmd_artifacts(ctx: Ctx, args):
     ctx.done.append("artifacts")
     ctx.out(paths=copied)
 
+def read_review_text(text_file=None, use_stdin=False):
+    """Lê o relatório/resultado textual do revisor de arquivo ou stdin (UTF-8)."""
+    if bool(text_file) == bool(use_stdin):
+        raise Usage("informe exatamente um de --text-file <F> ou --stdin")
+    if text_file:
+        path = Path(text_file).expanduser()
+        if not path.is_file():
+            raise Usage(f"--text-file inexistente: {path}")
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise Usage(f"--text-file ilegível: {exc}") from exc
+    else:
+        stream = getattr(sys.stdin, "buffer", None)
+        try:
+            raw = stream.read() if stream is not None else sys.stdin.read().encode("utf-8")
+        except OSError as exc:
+            raise Usage(f"falha ao ler --stdin: {exc}") from exc
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+    try:
+        value = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise Fail("review_report", f"texto do revisor não é UTF-8 válido: {exc}") from exc
+    if not value.strip():
+        raise Fail("review_report", "texto do revisor vazio")
+    return value, raw
+
+
+def review_verdict(text_: str) -> str:
+    match = REVIEW_VERDICT_RE.search(text_ or "")
+    if not match:
+        raise Fail(
+            "review_verdict",
+            "texto do revisor sem `## Veredito` seguido de APROVAR ou MUDANÇAS NECESSÁRIAS",
+        )
+    return match.group(1).upper()
+
+
+def validate_started_at(raw):
+    value = str(raw or "").strip()
+    if not value:
+        raise Usage("--started-at não pode ser vazio")
+    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise Usage(f"--started-at inválido (ISO-8601): {value!r}") from exc
+    return value
+
+
+def reviewer_profile_spec(state, unit):
+    """Papel/modelo/esforço do revisor no perfil do run (normal x risco)."""
+    profile = state.get("profile") if isinstance(state, dict) else None
+    roles = profile.get("roles") if isinstance(profile, dict) else None
+    if not isinstance(roles, dict) or not roles:
+        raise Fail(
+            "review_profile",
+            "run sem perfil confirmado (state.profile.roles); não é possível registrar a verificação",
+        )
+    raw_risk = unit.get("risk")
+    if isinstance(raw_risk, dict):
+        raw_risk = raw_risk.get("level")
+    risk_level = str(raw_risk or "").strip().lower()
+    high_risk = (
+        risk_level in ("alto", "complexo", "high")
+        or bool(unit.get("opus"))
+        or bool(unit.get("opus_marker"))
+        or bool(unit.get("foundation"))
+    )
+    order = ("reviewer_risk", "reviewer") if high_risk else ("reviewer", "reviewer_risk")
+    role = next((name for name in order if isinstance(roles.get(name), dict)), None)
+    if role is None:
+        raise Fail("review_profile", "perfil do run sem papel reviewer/reviewer_risk")
+    spec = roles[role]
+    model = str(spec.get("model") or "").strip()
+    effort = str(spec.get("effort") or "").strip()
+    if not model or not effort:
+        raise Fail("review_profile", f"perfil do run sem model/effort no papel {role}")
+    return role, model, effort
+
+
+def cmd_review_report(ctx: Ctx, args):
+    round_no = getattr(args, "round", None)
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+        raise Usage("review-report exige --round N com N >= 1")
+    value, raw = read_review_text(
+        getattr(args, "text_file", None), bool(getattr(args, "stdin", False))
+    )
+    verdict = review_verdict(value)
+    digest = hashlib.sha256(raw).hexdigest()
+    entry = (ctx.state.get("reviews") or {}).get(ctx.unit_id)
+    if isinstance(entry, dict):
+        cycles = entry.get("cycles") or []
+        cycle = cycles[-1] if cycles and isinstance(cycles[-1], dict) else {}
+        record = next(
+            (
+                item for item in cycle.get("rounds") or []
+                if isinstance(item, dict) and item.get("round") == round_no
+            ),
+            None,
+        )
+        if record and record.get("status") == "completed":
+            pinned = record.get("report_sha256")
+            if pinned and pinned != digest:
+                raise Fail(
+                    "review_immutable",
+                    f"rodada {round_no} já registrada com outro relatório; não sobrescreva",
+                )
+    dest = ctx.run_dir / f"report-reviewer-{round_no}.md"
+    if dest.exists():
+        try:
+            existing = dest.read_bytes()
+        except OSError as exc:
+            raise Usage(f"não foi possível ler {dest}: {exc}") from exc
+        if existing != raw:
+            raise Fail(
+                "review_immutable",
+                f"{dest.name} já existe com outro conteúdo; não sobrescreva",
+            )
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, dest)
+    except OSError as exc:
+        raise Usage(f"não foi possível gravar {dest}: {exc}") from exc
+    result = "approved" if verdict == "APROVAR" else "changes"
+    ctx.log(f"relatório da rodada {round_no} salvo em {dest} (veredito {verdict})")
+    ctx.out(
+        report_path=str(dest),
+        report=str(dest),
+        path=str(dest),
+        round=round_no,
+        verdict=verdict,
+        result=result,
+        digest=digest,
+        sha256=digest,
+        bytes=len(raw),
+    )
+    ctx.done.append("review_report")
+
+
 def cmd_integration_supersede(ctx, args):
     _run_hook(ctx, "integration_capability", "supersede", args)
 
@@ -1139,6 +1302,7 @@ def cmd_qa_green(ctx: Ctx, args):
 HANDLERS = {
     "open": cmd_open, "hygiene": cmd_hygiene, "publish": cmd_publish, "sync-main": cmd_sync_main,
     "pr": cmd_pr, "evidence": cmd_evidence, "artifacts": cmd_artifacts,
+    "review-report": cmd_review_report,
     "design-review": cmd_design_review, "merge": cmd_merge, "reconcile": cmd_reconcile,
     "qa-prepare": cmd_qa_prepare, "qa-green": cmd_qa_green, "review-final": cmd_review_final,
     "integration-supersede": cmd_integration_supersede,
@@ -1177,12 +1341,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--brief", help="brief do pacote Android (teto de delivery.android.brief_max_tokens)")
     p.add_argument("--report", help="relatório do implementador")
     p.add_argument("--review", help="revisão adversarial (última rodada)")
+    p = add("review-report", "grava report-reviewer-<N>.md validado do relatório do revisor")
+    p.add_argument("--round", type=int, required=True, help="número da rodada (>= 1)")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--text-file", help="arquivo com o relatório completo do revisor")
+    source.add_argument("--stdin", action="store_true", help="lê o relatório da entrada padrão")
     p = add("review-final", "tentativa final Android vinculada ao candidato/PR/SHA")
     choice = p.add_mutually_exclusive_group(required=True)
     choice.add_argument("--start", action="store_true")
     choice.add_argument("--finish", metavar="REVIEW_ID")
     choice.add_argument("--cancel", metavar="REVIEW_ID")
     choice.add_argument("--triage", metavar="REVIEW_ID")
+    choice.add_argument("--native-result", action="store_true",
+                        help="monta o JSON de resultado da tentativa a partir do texto do revisor")
+    p.add_argument("--review-id", metavar="REVIEW_ID",
+                   help="tentativa da revisão final (modo --native-result)")
+    p.add_argument("--text-file", help="texto do revisor nativo (com --native-result ou --finish)")
+    p.add_argument("--started-at", help="ISO-8601 do início da revisão (default: --start)")
     p.add_argument("--findings-file")
     p.add_argument("--result")
     p.add_argument("--reason")
