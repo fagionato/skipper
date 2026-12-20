@@ -2,17 +2,24 @@
 """Perfis de agentes do Skipper a partir da tabela global `profiles/agents.toml`.
 
 Uso:
-  sk_profiles.py resolve --harness <claude|codex|opencode|dsh|muse> [--config TOML | --repo DIR]
-  sk_profiles.py show [--harness <h>] [--config TOML | --repo DIR]
+  sk_profiles.py resolve --harness <claude|codex|opencode|dsh|muse> [--config TOML | --repo DIR] \
+      [--override role=...,model=...,effort=...[,runner=...]]... \
+      [--override-file JSON] [--override-reason TEXTO]
+  sk_profiles.py show [--harness <h>] [--config TOML | --repo DIR] [--override ...]...
   sk_profiles.py check-orchestrator --harness H --model M --effort E \
       [--queue-has-complexo] [--config TOML | --repo DIR]
 
 `resolve` devolve o perfil no formato de `sk_state.py init --profile-file`: os papéis do nível
 normal ficam com o nome do papel e os do nível complexo ganham o sufixo `_risk`. O perfil gravado
 traz `table_version`/`table_digest` para os runs antigos continuarem lendo o que gravaram.
-`check-orchestrator` (D2) nunca recusa: divergência vira `status: warn` com saída 0. O
-orquestrador da tabela é o **recomendado**; o efetivo é a sessão detectada em toda invocação
-manual e gravada em `state.orchestrator` (D6).
+`--override` (repetível) e `--override-file` aplicam override pontual por papel só neste run,
+sobre o perfil resolvido; o papel ganha `override: true`, `override_reason` (texto do autor) e o
+override é revalidado por `sk_state.validate_profile` (regras do runner, família e validação de
+modelo/esforço do próprio runner). Família desconhecida só é aceita em override com runner
+declarado que valide o modelo; ela é registrada como `unknown:<prefixo>`. Nunca altera a tabela
+nem o adaptador. `check-orchestrator` (D2) nunca recusa: divergência vira `status: warn` com
+saída 0. O orquestrador da tabela é o **recomendado**; o efetivo é a sessão detectada em toda
+invocação manual e gravada em `state.orchestrator` (D6).
 Falha fechado (saída 2 citando a chave) para harness/papel desconhecido, override inválido e
 família do revisor ou do árbitro igual à do implementador do mesmo nível.
 """
@@ -22,8 +29,10 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import importlib
 import json
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -32,8 +41,11 @@ HARNESSES = ("claude", "codex", "opencode", "dsh", "muse")
 LEVELS = ("normal", "complexo")
 ROLES = ("orchestrator", "implementer", "reviewer", "arbiter", "implementer_fallback")
 OVERRIDE_FIELDS = ("model", "effort", "runner")
+RUN_OVERRIDE_FIELDS = ("role", "model", "effort", "runner", "reason")
 RUNNERS = ("opencode", "codex", "claude", "muse", "antigravity", "dsh")
 EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
+DEFAULT_OVERRIDE_REASON = "pedido do autor"
+_OVERRIDE_PAIR_RE = re.compile(r"(?:^|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 # Única exceção de família da tabela §6.2, pinada nos modelos exatos:
 # (harness, nível, papel, modelo do implementador, modelo do papel).
 FAMILY_EXCEPTIONS = (
@@ -192,7 +204,12 @@ def normalize_overrides(raw_agents, table=None) -> dict:
 
 
 def model_family(model: str) -> str:
-    """Família = provedor/linha (deepseek, glm, gpt/sol/luna, claude, muse, gemini)."""
+    """Família = provedor/linha; modelo fora das famílias conhecidas vira `unknown:<prefixo>`.
+
+    O prefixo é o primeiro segmento alfanumérico do nome do modelo (sem provider), em minúsculas:
+    `foo-1.0` → `unknown:foo`; `acme/foo-2` → `unknown:foo`. Quem chama decide se família
+    desconhecida é aceitável (`_role_family`: só override com runner declarado e validado).
+    """
     if not isinstance(model, str) or not model.strip():
         raise ProfileError(f"modelo inválido para família: {model!r}")
     name = model.strip().rsplit("/", 1)[-1].lower()
@@ -208,7 +225,32 @@ def model_family(model: str) -> str:
         return "muse"
     if name.startswith("gemini-"):
         return "gemini"
-    raise ProfileError(f"família desconhecida do modelo {model!r}")
+    prefix = re.match(r"[a-z0-9]+", name)
+    if not prefix:
+        raise ProfileError(f"família desconhecida do modelo {model!r}")
+    return f"unknown:{prefix.group(0)}"
+
+
+def validate_runner_model(runner: str, model: str, effort: str, *, role: str | None = None) -> None:
+    """Chama a validação de modelo/esforço exposta pelo runner (`check_model`)."""
+    if runner not in RUNNERS:
+        raise ProfileError(
+            f"runner inválido: {runner!r} (esperado {', '.join(RUNNERS)})"
+        )
+    try:
+        module = importlib.import_module(f"sk_{runner}_runner")
+    except Exception as exc:  # pragma: no cover - proteção fail closed de import
+        raise ProfileError(f"runner {runner}: validação indisponível: {exc}") from exc
+    check = getattr(module, "check_model", None)
+    if not callable(check):
+        raise ProfileError(f"runner {runner} não expõe validação check_model")
+    try:
+        check(model, effort)
+    except Exception as exc:
+        prefix = f"{role}: " if role else ""
+        raise ProfileError(
+            f"{prefix}runner {runner} recusou modelo/esforço {model!r} ({effort!r}): {exc}"
+        ) from exc
 
 
 def _merged_levels(harness: str, config, table: dict):
@@ -235,28 +277,63 @@ def _family_pair_allowed(harness, level, role, impl_model, other_model) -> bool:
     return (harness, level, role, impl_model, other_model) in FAMILY_EXCEPTIONS
 
 
+def _role_family(spec: dict, key: str) -> str:
+    """Família do papel; família desconhecida exige override com runner que valide o modelo."""
+    if not isinstance(spec, dict):
+        raise ProfileError(f"{key} sem especificação de papel")
+    model = spec.get("model")
+    try:
+        family = model_family(model)
+    except ProfileError as exc:
+        raise ProfileError(f"família inválida em {key}: {exc}") from exc
+    if family.startswith("unknown:"):
+        runner = spec.get("runner")
+        if spec.get("override") is not True or not isinstance(runner, str) or not runner:
+            raise ProfileError(
+                f"família desconhecida do modelo {model!r} em {key}: "
+                "só override de papel com runner declarado e validado pelo runner "
+                "aceita família desconhecida"
+            )
+        try:
+            validate_runner_model(runner, model, spec.get("effort"), role=key)
+        except ProfileError as exc:
+            raise ProfileError(str(exc)) from exc
+        recorded = spec.get("family")
+        if recorded is not None and recorded != family:
+            raise ProfileError(
+                f"{key}: família registrada {recorded!r} diverge de {family!r}"
+            )
+    elif "family" in spec and spec.get("family") != family:
+        raise ProfileError(
+            f"{key}: família registrada {spec.get('family')!r} diverge de {family!r}"
+        )
+    return family
+
+
 def _check_family_pairs(harness: str, level: str, roles: dict) -> None:
     """Falha fechado se revisor/árbitro repetirem a família do implementador.
 
     A única exceção é a tupla pinada em `FAMILY_EXCEPTIONS`; qualquer outro par da
     mesma família (inclusive vindo da própria tabela base) é erro citando as chaves.
+    Família desconhecida (`unknown:<prefixo>`) só passa em override com runner que valide
+    o modelo; nunca é igual a uma família conhecida, mas dois papéis com o mesmo
+    `unknown:<prefixo>` são da mesma família.
     """
+    prefix = f"agents.{harness}.{level}"
+    families = {
+        role: _role_family(spec, f"{prefix}.{role}")
+        for role, spec in roles.items()
+        if isinstance(spec, dict)
+    }
     implementer = roles.get("implementer")
     if not implementer:
         return
-    prefix = f"agents.{harness}.{level}"
-    try:
-        impl_family = model_family(implementer["model"])
-    except ProfileError as exc:
-        raise ProfileError(f"família inválida em {prefix}.implementer: {exc}") from exc
+    impl_family = families["implementer"]
     for role in ("reviewer", "arbiter"):
         spec = roles.get(role)
         if not spec:
             continue
-        try:
-            family = model_family(spec["model"])
-        except ProfileError as exc:
-            raise ProfileError(f"família inválida em {prefix}.{role}: {exc}") from exc
+        family = families[role]
         if family != impl_family:
             continue
         if _family_pair_allowed(
@@ -281,11 +358,243 @@ def validate_profile_families(profile: dict) -> None:
             level, base_role = "complexo", role[: -len("_risk")]
         else:
             level, base_role = "normal", role
-        if base_role in ("implementer", "reviewer", "arbiter"):
-            levels[level][base_role] = spec
+        levels[level][base_role] = spec
     for level, grouped in levels.items():
         if grouped:
             _check_family_pairs(harness, level, grouped)
+
+
+def _parse_override_text(text: str) -> dict:
+    """`role=...,model=...,effort=...[,runner=...][,reason=...]` → dict cru."""
+    if not isinstance(text, str) or not text.strip():
+        raise ProfileError("--override exige ao menos role, model e effort")
+    matches = list(_OVERRIDE_PAIR_RE.finditer(text))
+    if not matches or matches[0].start() != 0:
+        raise ProfileError(f"--override inválido: {text!r} (use role=...,model=...,effort=...)")
+    parsed = {}
+    for index, match in enumerate(matches):
+        key = match.group(1)
+        if key in parsed:
+            raise ProfileError(f"campo repetido em --override: {key}")
+        start = match.end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        value = text[start:end].strip()
+        if value.endswith(",") and index + 1 == len(matches):
+            value = value[:-1].strip()
+        parsed[key] = value
+    return parsed
+
+
+def _normalize_override_entry(raw, *, default_role=None, default_reason=None) -> dict:
+    if isinstance(raw, str):
+        raw = _parse_override_text(raw)
+    if not isinstance(raw, dict) or not raw:
+        raise ProfileError("override deve ser um objeto com role, model, effort e opcionalmente runner/reason")
+    clean = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            raise ProfileError(f"campo inválido em override: {key!r}")
+        alias = "reason" if key == "override_reason" else key
+        if alias not in RUN_OVERRIDE_FIELDS:
+            raise ProfileError(
+                f"campo desconhecido em override: {key!r} (esperado {', '.join(RUN_OVERRIDE_FIELDS)})"
+            )
+        if alias in clean:
+            raise ProfileError(f"campo repetido em override: {key}")
+        if not isinstance(value, str):
+            raise ProfileError(f"campo {key} do override deve ser texto")
+        clean[alias] = value.strip()
+    if default_role is not None:
+        if clean.get("role") and clean["role"] != default_role:
+            raise ProfileError(
+                f"override da chave {default_role} informa role divergente: {clean['role']!r}"
+            )
+        clean["role"] = default_role
+    for field in ("role", "model", "effort"):
+        if not clean.get(field):
+            raise ProfileError(f"override exige {field} não vazio")
+    if "runner" in clean and clean["runner"] not in ("", *RUNNERS):
+        raise ProfileError(
+            f"runner inválido no override: {clean['runner']!r} "
+            f"(esperado {', '.join(RUNNERS)} ou vazio para nativo)"
+        )
+    reason = clean.get("reason") or str(default_reason or "").strip()
+    clean["reason"] = reason or DEFAULT_OVERRIDE_REASON
+    return clean
+
+
+def _load_override_file(path) -> tuple[list, str]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ProfileError(f"não foi possível ler --override-file {path}: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ProfileError(f"--override-file inválido em {path}: {exc}") from exc
+    file_reason = ""
+    if isinstance(data, list):
+        raw_entries = data
+    elif isinstance(data, dict) and "overrides" in data:
+        unknown = set(data) - {"overrides", "reason", "override_reason"}
+        if unknown:
+            raise ProfileError(
+                f"--override-file tem campo(s) desconhecido(s): {', '.join(sorted(unknown))}"
+            )
+        if not isinstance(data["overrides"], list):
+            raise ProfileError("--override-file: overrides deve ser lista")
+        file_reason = str(data.get("reason") or data.get("override_reason") or "").strip()
+        raw_entries = data["overrides"]
+    elif isinstance(data, dict):
+        if any(key in data for key in ("role", "model", "effort", "runner")):
+            raw_entries = [data]
+        else:
+            raw_entries = []
+            for role, spec in data.items():
+                if not isinstance(spec, dict):
+                    raise ProfileError(
+                        f"--override-file: papel {role!r} deve ser um objeto com model/effort"
+                    )
+                entry = dict(spec)
+                if "role" in entry and entry["role"] != role:
+                    raise ProfileError(
+                        f"--override-file: papel {role!r} informa role divergente: {entry['role']!r}"
+                    )
+                entry["role"] = role
+                raw_entries.append(entry)
+    else:
+        raise ProfileError("--override-file deve conter lista ou objeto de overrides")
+    if not raw_entries:
+        raise ProfileError("--override-file sem overrides")
+    return raw_entries, file_reason
+
+
+def collect_run_overrides(
+    overrides=None, override_file=None, reason=None, *, override_reason=None
+) -> list[dict]:
+    """Normaliza overrides pontuais (CLI/JSON) sem ainda aplicar sobre o perfil."""
+    if reason is None and override_reason is not None:
+        reason = override_reason
+    raw_entries = []
+    file_reason = ""
+    if override_file:
+        loaded, file_reason = _load_override_file(override_file)
+        raw_entries.extend(loaded)
+    if overrides is not None:
+        if isinstance(overrides, dict):
+            if "overrides" in overrides:
+                unknown = set(overrides) - {"overrides", "reason", "override_reason"}
+                if unknown:
+                    raise ProfileError(
+                        "overrides tem campo(s) desconhecido(s): "
+                        f"{', '.join(sorted(unknown))}"
+                    )
+                if not isinstance(overrides["overrides"], list):
+                    raise ProfileError("overrides.overrides deve ser lista")
+                if not file_reason:
+                    file_reason = str(
+                        overrides.get("reason") or overrides.get("override_reason") or ""
+                    ).strip()
+                overrides = overrides["overrides"]
+            elif any(key in overrides for key in ("role", "model", "effort", "runner")):
+                overrides = [overrides]
+            else:
+                mapped = []
+                for role, spec in overrides.items():
+                    if not isinstance(spec, dict):
+                        raise ProfileError(
+                            f"override do papel {role!r} deve ser um objeto com model/effort"
+                        )
+                    entry = dict(spec)
+                    if "role" in entry and entry["role"] != role:
+                        raise ProfileError(
+                            f"override do papel {role!r} informa role divergente: {entry['role']!r}"
+                        )
+                    entry["role"] = role
+                    mapped.append(entry)
+                overrides = mapped
+        elif isinstance(overrides, str):
+            overrides = [overrides]
+        if not isinstance(overrides, (list, tuple)):
+            raise ProfileError("overrides deve ser lista de overrides")
+        raw_entries.extend(overrides)
+    default_reason = (
+        str(reason).strip() if isinstance(reason, str) and reason.strip() else file_reason
+    )
+    return [
+        _normalize_override_entry(entry, default_reason=default_reason)
+        for entry in raw_entries
+    ]
+
+
+def _run_override_key(harness: str, role: str) -> str:
+    level = "complexo" if role.endswith("_risk") else "normal"
+    return f"agents.{harness}.{level}.{role}"
+
+
+def apply_overrides_to_profile(
+    profile: dict,
+    overrides=None,
+    *,
+    override_file=None,
+    reason=None,
+    override_reason=None,
+) -> dict:
+    """Aplica overrides pontuais sobre um perfil já resolvido e revalida tudo."""
+    if not isinstance(profile, dict) or not isinstance(profile.get("roles"), dict):
+        raise ProfileError("perfil inválido: sem roles")
+    if not isinstance(profile.get("harness"), str) or profile["harness"] not in HARNESSES:
+        raise ProfileError(f"harness inválido no perfil: {profile.get('harness')!r}")
+    entries = collect_run_overrides(
+        overrides,
+        override_file=override_file,
+        reason=reason,
+        override_reason=override_reason,
+    )
+    if not entries:
+        return copy.deepcopy(profile)
+    result = copy.deepcopy(profile)
+    roles = result["roles"]
+    harness = result["harness"]
+    seen = set()
+    for entry in entries:
+        role = entry["role"]
+        key = _run_override_key(harness, role)
+        if role in seen:
+            raise ProfileError(f"override repetido para o papel {role!r} em {key}")
+        seen.add(role)
+        if role not in roles or not isinstance(roles[role], dict):
+            raise ProfileError(
+                f"override de papel desconhecido {role!r} em {key} "
+                f"(papéis do perfil: {', '.join(sorted(roles))})"
+            )
+        spec = dict(roles[role])
+        spec.pop("override", None)
+        spec.pop("override_reason", None)
+        spec.pop("family", None)
+        spec["model"] = entry["model"]
+        spec["effort"] = entry["effort"]
+        if "runner" in entry:
+            if entry["runner"]:
+                spec["runner"] = entry["runner"]
+            else:
+                spec.pop("runner", None)
+        spec["override"] = True
+        spec["override_reason"] = entry["reason"]
+        try:
+            family = model_family(entry["model"])
+        except ProfileError as exc:
+            raise ProfileError(f"override inválido em {key}: {exc}") from exc
+        if family.startswith("unknown:"):
+            spec["family"] = family
+        roles[role] = spec
+    keys = [_run_override_key(harness, entry["role"]) for entry in entries]
+    key = keys[0] if len(keys) == 1 else f"agents.{harness}"
+    import sk_state
+
+    try:
+        sk_state.validate_profile(result)
+    except ValueError as exc:
+        raise ProfileError(f"override inválido em {key}: {exc}") from exc
+    return result
 
 
 def _profile_from_levels(harness: str, table: dict, levels: dict) -> dict:
@@ -309,29 +618,46 @@ def _profile_from_levels(harness: str, table: dict, levels: dict) -> dict:
     return profile
 
 
-def resolve(harness: str, config=None) -> dict:
-    """Perfil completo do harness (normal + complexo) com overrides validados do `.skipper.toml`."""
+def resolve(
+    harness: str,
+    config=None,
+    overrides=None,
+    *,
+    reason=None,
+    override_file=None,
+    override_reason=None,
+) -> dict:
+    """Perfil completo do harness (normal + complexo) com overrides do `.skipper.toml` e do run."""
     if not isinstance(harness, str) or harness not in HARNESSES:
         raise ProfileError(
             f"harness desconhecido na chave agents.{harness}: {harness!r} "
             f"(esperado {', '.join(HARNESSES)})"
         )
     table = load_table()
-    levels, overrides = _merged_levels(harness, config, table)
+    levels, overrides_config = _merged_levels(harness, config, table)
     for level, roles in levels.items():
         _check_family_pairs(harness, level, roles)
     try:
-        return _profile_from_levels(harness, table, levels)
+        profile = _profile_from_levels(harness, table, levels)
     except ProfileError as exc:
         override_keys = [
             f"agents.{harness}.{level}.{role}"
-            for level, roles in overrides.get(harness, {}).items()
+            for level, roles in overrides_config.get(harness, {}).items()
             for role in roles
         ]
         key = override_keys[0] if len(override_keys) == 1 else f"agents.{harness}"
-        if overrides.get(harness):
+        if overrides_config.get(harness):
             raise ProfileError(f"override inválido em {key}: {exc}") from exc
         raise
+    if overrides is not None or override_file is not None:
+        profile = apply_overrides_to_profile(
+            profile,
+            overrides,
+            override_file=override_file,
+            reason=reason,
+            override_reason=override_reason,
+        )
+    return profile
 
 
 RISK_ROLE_FALLBACKS = {"orchestrator_risk": "orchestrator", "arbiter_risk": "arbiter"}
@@ -487,15 +813,23 @@ def check_orchestrator(
     }
 
 
-def show_table(harness=None, config=None) -> dict:
+def show_table(
+    harness=None,
+    config=None,
+    overrides=None,
+    *,
+    reason=None,
+    override_file=None,
+    override_reason=None,
+) -> dict:
     table = load_table()
     raw_agents = (config or {}).get("agents") if isinstance(config, dict) else None
-    overrides = normalize_overrides(raw_agents, table)
-    if overrides:
-        for name in overrides:
-            resolve(name, {"agents": overrides})
+    config_overrides = normalize_overrides(raw_agents, table)
+    if config_overrides:
+        for name in config_overrides:
+            resolve(name, {"agents": config_overrides})
     merged = copy.deepcopy(table)
-    for name, levels in overrides.items():
+    for name, levels in config_overrides.items():
         for level, roles in levels.items():
             for role, fields in roles.items():
                 spec = merged["agents"][name][level][role]
@@ -511,6 +845,36 @@ def show_table(harness=None, config=None) -> dict:
                 f"(esperado {', '.join(HARNESSES)})"
             )
         merged["agents"] = {harness: merged["agents"][harness]}
+    if overrides is not None or override_file is not None:
+        if harness is None:
+            raise ProfileError("override no show exige --harness")
+        profile = apply_overrides_to_profile(
+            resolve(harness, config),
+            overrides,
+            override_file=override_file,
+            reason=reason,
+            override_reason=override_reason,
+        )
+        for role, spec in profile["roles"].items():
+            if role.endswith("_risk"):
+                level, base_role = "complexo", role[: -len("_risk")]
+            else:
+                level, base_role = "normal", role
+            if level in merged["agents"][harness] and base_role in merged["agents"][harness][level]:
+                merged["agents"][harness][level][base_role] = copy.deepcopy(spec)
+        override_notes = []
+        for role, spec in sorted(profile["roles"].items()):
+            if isinstance(spec, dict) and spec.get("override") is True:
+                override_notes.append({
+                    "role": role,
+                    "marker": "(só neste run)",
+                    "reason": spec.get("override_reason", ""),
+                    "model": spec.get("model"),
+                    "effort": spec.get("effort"),
+                    "runner": spec.get("runner"),
+                    "family": spec.get("family"),
+                })
+        merged["overrides"] = override_notes
     merged["orchestrator_note"] = (
         "o orquestrador da tabela é recomendado (D2/D6); o efetivo é a sessão "
         "detectada e gravada em state.orchestrator"
@@ -548,6 +912,21 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--harness", required=True)
         else:
             command.add_argument("--harness")
+        if name in ("resolve", "show"):
+            command.add_argument(
+                "--override",
+                action="append",
+                metavar="role=...,model=...,effort=...[,runner=...]",
+                help="override pontual de papel só neste run (repetível)",
+            )
+            command.add_argument(
+                "--override-file",
+                help="JSON com overrides pontuais do run (lista ou {overrides, reason})",
+            )
+            command.add_argument(
+                "--override-reason",
+                help="motivo do autor para o override (só neste run)",
+            )
         if name == "check-orchestrator":
             command.add_argument("--model", required=True)
             command.add_argument("--effort", required=True)
@@ -560,9 +939,21 @@ def main(argv=None) -> int:
     try:
         config = _load_cli_config(args)
         if args.command == "resolve":
-            result = resolve(args.harness, config)
+            result = resolve(
+                args.harness,
+                config,
+                overrides=args.override,
+                reason=args.override_reason,
+                override_file=args.override_file,
+            )
         elif args.command == "show":
-            result = show_table(args.harness, config)
+            result = show_table(
+                args.harness,
+                config,
+                args.override,
+                reason=args.override_reason,
+                override_file=args.override_file,
+            )
         else:
             result = check_orchestrator(
                 args.harness,
