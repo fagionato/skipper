@@ -212,9 +212,12 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    review com árvore suja.
 6. Revisão adversarial com revisor **novo por rodada**: reserve a rodada com
    `sk_state.py review-begin --run "$RUN_DIR" --unit <ID> [--author-approved "<literal>"]`,
-   renderize o papel `reviewer`/`reviewer_round` (`§2`), vincule `sk_state.py review-bind
-   --round <N> --reviewer-id <id>` e registre `sk_state.py review-complete --round <N>
-   --report <arquivo> --result approved|changes`. Faça a **triagem por regra** (blocker/
+   renderize o papel `reviewer`/`reviewer_round` pelo estado com
+   `sk_handoff.py render --role reviewer_round --run "$RUN_DIR" --unit <ID> --round <N>`
+   (`§2`), grave o relatório do revisor nativo com
+   `sk_unit.py review-report --round <N> --text-file <F>` (ou `--stdin`), vincule o revisor com
+   `sk_state.py review-bind --round <N> --reviewer-id <id>` e registre
+   `sk_state.py review-complete --round <N> --report <arquivo> --result approved|changes`. Faça a **triagem por regra** (blocker/
    major aceitos por padrão; nit rejeitado; árbitro nos casos do runbook § Árbitro;
    rejeitar blocker exige o autor). Correção continua a sessão do implementador; em bug de
    causa incerta, o handoff `implementer_bug` com `--var run.diagnostic=1` ativa o bloco de

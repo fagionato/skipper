@@ -273,15 +273,29 @@ posterior em `state.reviews`), não o valor cru de `delivery.correction_round` (
 começa em 1). Rodadas concluídas sem revisor em `queue[i].agents` ganham entrada derivada de
 `state.reviews`/`delivery.reviews` + `result_file` — sem transcript, `n/d` com aviso.
 
-- **Revisor nativo:**
+- **Revisor nativo:** monte o prompt com `sk_handoff.py render --config
+  "$CANONICAL/.skipper.toml" --role final_review --run "$RUN_DIR" --unit <ID>
+  --repo "$CANONICAL"` e use o texto completo devolvido pelo subagente:
 
   ```bash
   python3 "$S/sk_unit.py" review-final --run "$RUN_DIR" --unit <ID> --start
   # guarde review_id e candidate exatamente como devolvidos; lance o revisor somente leitura
   python3 "$S/sk_unit.py" review-final --run "$RUN_DIR" --unit <ID> \
+    --native-result --review-id <review_id> --text-file "$RUN_DIR/final-text.md" \
+    [--started-at "<ISO>"]
+  # a saída traz result_file=$RUN_DIR/evidence/native-final-<review_id>.json
+  python3 "$S/sk_unit.py" review-final --run "$RUN_DIR" --unit <ID> \
     --finish <review_id> --result "$RUN_DIR/evidence/native-final-<review_id>.json"
+  # ou, numa chamada só, --finish <review_id> --text-file "$RUN_DIR/final-text.md"
   ```
 
+  O `--start` grava o snapshot da worktree (`git_before`) na tentativa. `--native-result`
+  valida `## Veredito`/`APROVAR`|`MUDANÇAS NECESSÁRIAS`, lê o estado real da worktree
+  (`git` com head/branch/dirty_files), monta `delivery` (`review_id` + `candidate`) e
+  registra `verification: {match, method: "native-subagent", model, effort}` com o
+  modelo/esforço do papel revisor do perfil; recusa tentativa/vale inexistente
+  (`review_stale`), snapshot ausente (`review_snapshot_missing`) e tentativa já encerrada.
+  Worktree alterada/suja gera resultado `failed` e o `--finish` não o aprova.
   `--start` exige run `running`, candidato válido, nenhuma tentativa anterior em
   andamento, e importa uma única vez o contador legado `queue.rounds.review` para
   `delivery.correction_round`. Se há correção pendente da revisão final anterior

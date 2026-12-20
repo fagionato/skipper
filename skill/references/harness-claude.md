@@ -95,6 +95,17 @@ pelo `runner-opencode.md`. O fallback normal é o `skipper-implementador` nativo
   devolvido pela ferramenta `Agent`; se não for possível retomá-la, abra outro
   `skipper-implementador` com os achados aceitos e o estado real da worktree. Revisor e árbitro são
   sempre instância nova por rodada/chamada.
+- **Revisor nativo:** monte o prompt com `sk_handoff.py render --config
+  "$CANONICAL/.skipper.toml" --role reviewer|reviewer_round --run "$RUN_DIR" --unit <ID>
+  [--round <N>] --repo "$CANONICAL"` (ou `--role final_review` para a revisão final Android,
+  após `sk_unit.py review-final --start`). O subagente devolve o relatório completo no
+  formato exato do template (§2: `## Veredito`, `## Achados`, cobertura e guardrails). Grave
+  a resposta sem transcrever à mão: `sk_unit.py review-report --run "$RUN_DIR" --unit <ID>
+  --round <N> --text-file <F>` (ou `--stdin`) grava `$RUN_DIR/report-reviewer-<N>.md` para o
+  `review-complete`; na revisão final, `sk_unit.py review-final --run "$RUN_DIR" --unit <ID>
+  --native-result --review-id <RID> --text-file <F> [--started-at ISO]` monta o JSON
+  aceito por `--finish` (ou `--finish <RID> --text-file <F>` faz os dois). Nunca fabrique o
+  JSON de `--finish` copiando resultado antigo.
 - **Runner externo:** grave o prompt do template em arquivo e lance o runner correspondente
   (`runner-opencode.md`, `runner-codex.md`, `runner-claude.md`, `runner-muse.md`,
   `runner-antigravity.md` ou `runner-dsh.md`) em segundo plano
