@@ -31,6 +31,42 @@ PASEO_CALL_TIMEOUT = 30
 PASEO_MAX_ERRORS = 3
 
 
+def _pid_zombie_fallback(pid: int):
+    """Estado zumbi sem `ps` (sandbox pode negar execução do binário): /proc ou libproc."""
+    proc_stat = Path(f"/proc/{pid}/stat")
+    if proc_stat.is_file():
+        try:
+            data = proc_stat.read_text(encoding="utf-8", errors="replace")
+            close = data.rfind(")")
+            state = data[close + 2 : close + 3] if close >= 0 else ""
+            return state == "Z"
+        except OSError:
+            return None
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+            lib.proc_pidinfo.argtypes = [
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_ulonglong,
+                ctypes.c_void_p,
+                ctypes.c_int,
+            ]
+            lib.proc_pidinfo.restype = ctypes.c_int
+            buf = ctypes.create_string_buffer(1024)
+            # PROC_PIDTBSDINFO=3; pbi_status (SRUN=2, SSLEEP=3, SSTOP=4, SZOMB=5) é o 2º u32.
+            size = lib.proc_pidinfo(pid, 3, 0, buf, 1024)
+            if size <= 0:
+                return True
+            status = int.from_bytes(buf.raw[4:8], sys.byteorder)
+            return status == 5
+        except (OSError, AttributeError):
+            return None
+    return None
+
+
 def pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -39,8 +75,16 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         pass
     # Processo já encerrado e ainda não colhido pelo pai (zumbi) conta como terminado.
-    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    try:
+        stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    except OSError:
+        zombie = _pid_zombie_fallback(pid)
+        return True if zombie is None else not zombie
     state = stat.stdout.strip()
+    if not state:
+        zombie = _pid_zombie_fallback(pid)
+        if zombie is not None:
+            return not zombie
     return bool(state) and not state.startswith("Z")
 
 
