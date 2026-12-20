@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "role": "reviewer",
+  "runner": "claude-native",
+  "model": "claude-reviewer",
+  "effort": "high",
+  "status": "completed",
+  "started_at": "2026-12-19T16:00:00Z",
+  "ended_at": "2026-12-19T16:10:00Z",
+  "verification": {
+    "match": true
+  }
+}
