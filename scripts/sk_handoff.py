@@ -15,8 +15,10 @@ final fica nesta constante única para os runners/templates da S3b.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -765,6 +767,8 @@ def _resolve_unit(base, role, unit, vars_map, config, missing) -> str:
     if base == "unit.open_criteria":
         return "<lista dos `[ ]`>"
     if base == "unit.block":
+        if isinstance(unit.get("block"), str) and unit["block"].strip():
+            return unit["block"].strip()
         if role == "implementer":
             return (
                 f"<bloco da US colado literal de {docs.get('stories', '')}, "
@@ -794,6 +798,9 @@ RUNTIME_DEFAULTS = {
     "run.accepted_findings": "<somente os aceitos, copiados literalmente do revisor, com a nota de triagem se houver>",
     "run.accepted_refs": "<lista com ref>",
     "run.decisions_and_non_objectives": "<literais>",
+    "run.focus": "<<CAMPO 9>>",
+    "run.rejected_refs": "<achados rejeitados da rodada anterior com motivo>",
+    "run.correction_commits": "<commits de correção desde a rodada anterior>",
     "run.finding_severity": "<severidade>",
     "run.finding_location": "<arquivo:linha>",
     "run.finding_text": "<texto literal do revisor>",
@@ -1048,6 +1055,569 @@ def _missing_docs_paths(config: dict, repo) -> list[str]:
     return missing
 
 
+
+# ---------------------------------------------------------------- estado do run -> prompt
+
+
+def _state_from_run(run_dir):
+    path = Path(run_dir).expanduser().resolve()
+    state_path = path / "state.json"
+    if not state_path.is_file():
+        raise HandoffError(f"state.json não encontrado em {path}")
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HandoffError(f"state.json ilegível em {path}: {exc}") from exc
+    if not isinstance(state, dict):
+        raise HandoffError(f"state.json inválido em {path}")
+    return path, state
+
+
+def _select_state_unit(state, unit_id):
+    units = [u for u in state.get("queue") or [] if isinstance(u, dict)]
+    wanted = str(unit_id or "").strip()
+    if wanted:
+        found = [u for u in units if str(u.get("id") or "") == wanted]
+        if not found:
+            found = [
+                u for u in units
+                if str(u.get("id") or "").upper() == wanted.upper()
+            ]
+        if not found:
+            raise HandoffError(f"unidade {wanted!r} não pertence à fila do run")
+        return found[0]
+    if len(units) != 1:
+        raise HandoffError("--run com várias unidades exige --unit <ID>")
+    return units[0]
+
+
+def _envelope_unit(run_path, unit_id):
+    path = run_path / "queue-origin-main.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HandoffError(f"queue-origin-main.json ilegível em {run_path}: {exc}") from exc
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        return None
+    for unit in data.get("units") or []:
+        if isinstance(unit, dict) and str(unit.get("id") or "") == str(unit_id):
+            return copy.deepcopy(unit)
+    return None
+
+
+def _state_unit_view(run_path, state, item):
+    unit_id = str(item.get("id") or "")
+    env_unit = _envelope_unit(run_path, unit_id)
+    view = env_unit if isinstance(env_unit, dict) else {}
+    facets = dict(view.get("facets") or {})
+    if item.get("platform") is not None:
+        facets["platform"] = item.get("platform") or ""
+    if item.get("phase"):
+        facets["phase"] = item.get("phase")
+    if "phase" not in facets or facets.get("phase") is None:
+        facets["phase"] = item.get("phase") or ""
+    for key in ("foundation", "opus", "opus_marker"):
+        if key not in facets:
+            facets[key] = bool(item.get(key, False))
+    risk = dict(view.get("risk") or {})
+    risk_level = "complexo" if item.get("risk") == "alto" else risk.get("level") or "normal"
+    if risk_level not in ("normal", "complexo"):
+        risk_level = "complexo" if item.get("risk") == "alto" else "normal"
+    risk["level"] = risk_level
+    risk.setdefault("source", item.get("risk_source") or "run")
+    risk.setdefault("reasons", list(item.get("risk_reasons") or []))
+    extra = dict(view.get("extra") or {})
+    if item.get("phase"):
+        extra["phase"] = item.get("phase")
+    view.update(
+        {
+            "id": unit_id,
+            "title": item.get("title") or view.get("title") or "",
+            "kind": item.get("kind") or view.get("kind") or "story",
+            "facets": facets,
+            "risk": risk,
+            "extra": extra,
+        }
+    )
+    return view
+
+
+def _briefing_lines(text, unit_id):
+    lines = text.splitlines()
+    wanted = str(unit_id or "").casefold()
+    starts = [
+        index
+        for index, line in enumerate(lines)
+        if line.lstrip().startswith("#") and wanted and wanted in line.casefold()
+    ]
+    if not starts:
+        return lines
+    start = starts[0]
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if line.lstrip().startswith("#"):
+            end = index
+            break
+    return lines[start:end]
+
+
+_LABEL_PATTERNS = {
+    5: re.compile(r"^(?:não[- ]objetivos|nao[- ]objetivos)\s*:\s*", re.IGNORECASE),
+    9: re.compile(
+        r"^(?:risco\s*(?:/|e)\s*foco\s+da\s+revis[aã]o|campo\s*9|foco\s+da\s+revis[aã]o)[^:]*:\s*",
+        re.IGNORECASE,
+    ),
+}
+
+
+def _briefing_field(text, unit_id, number):
+    lines = _briefing_lines(text, unit_id)
+    marker = re.compile(rf"^\s*{number}\.\s*(.*)$")
+    for index, line in enumerate(lines):
+        match = marker.match(line)
+        if not match:
+            continue
+        parts = [match.group(1).strip()]
+        for following in lines[index + 1:]:
+            if re.match(r"^\s*\d+\.\s", following) or following.lstrip().startswith("#"):
+                break
+            if not following.strip():
+                if len(parts) > 1:
+                    break
+                continue
+            parts.append(following.strip())
+        value = " ".join(part for part in parts if part).strip()
+        if number in _LABEL_PATTERNS:
+            value = _LABEL_PATTERNS[number].sub("", value).strip()
+        if value:
+            return value
+    return None
+
+
+def _context_rejected_findings(run_path):
+    path = run_path / "CONTEXTO.md"
+    if not path.is_file():
+        return None
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    captured, output = False, []
+    for line in lines:
+        if line.startswith("## "):
+            if captured:
+                break
+            captured = "achados rejeitados" in line.casefold()
+            continue
+        if captured and line.strip():
+            output.append(line.rstrip())
+    value = "\n".join(output).strip()
+    return value or None
+
+
+def _review_rounds(state, unit_id):
+    entry = (state.get("reviews") or {}).get(unit_id)
+    if not isinstance(entry, dict):
+        return []
+    cycles = entry.get("cycles") or []
+    cycle = cycles[-1] if cycles and isinstance(cycles[-1], dict) else {}
+    return [r for r in cycle.get("rounds") or [] if isinstance(r, dict)]
+
+
+def _git_output(worktree, *args):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(worktree), *args],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise HandoffError(f"git indisponível: {exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        suffix = f": {detail[-1][:200]}" if detail else ""
+        raise HandoffError(
+            f"git {' '.join(args)} falhou em {worktree}{suffix}"
+        )
+    return (proc.stdout or "").strip()
+
+
+def _sha_before(worktree, stamp):
+    if not worktree or not str(stamp or "").strip():
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "git", "-C", str(worktree), "log", "--first-parent",
+                f"--before={stamp}", "--format=%H", "-1", "HEAD",
+            ],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    value = (proc.stdout or "").strip().splitlines()
+    return value[0] if proc.returncode == 0 and value else None
+
+
+def _review_round_for_delivery(review, reviews, seen=None):
+    correction = review.get("correction_round")
+    if isinstance(correction, int) and not isinstance(correction, bool) and correction >= 1:
+        return correction
+    by_id = {r.get("id"): r for r in reviews if isinstance(r, dict) and r.get("id")}
+    previous_id = review.get("correction_of")
+    if previous_id and previous_id in by_id:
+        seen = set(seen or ())
+        if previous_id not in seen and previous_id != review.get("id"):
+            seen.add(review.get("id"))
+            return _review_round_for_delivery(by_id[previous_id], reviews, seen) + 1
+    return 1
+
+
+def _round_findings(item, round_no):
+    findings, seen, review_rounds = [], set(), {}
+
+    def add(entry, extra=None):
+        if not isinstance(entry, dict):
+            return
+        merged = dict(entry)
+        if extra:
+            merged.update(extra)
+        key = (
+            str(merged.get("severity") or ""),
+            str(merged.get("ref") or ""),
+            str(merged.get("verdict") or ""),
+            str(merged.get("motivo") or ""),
+        )
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(merged)
+
+    delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else {}
+    reviews = [r for r in (delivery.get("reviews") or []) if isinstance(r, dict)]
+    for review in reviews:
+        triage = review.get("triage") if isinstance(review.get("triage"), dict) else {}
+        items = triage.get("findings") if isinstance(triage, dict) else None
+        if items:
+            review_rounds[review.get("id")] = _review_round_for_delivery(review, reviews)
+    unrounded = []
+    for entry in item.get("findings") or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_round = entry.get("round")
+        if isinstance(raw_round, bool):
+            continue
+        if isinstance(raw_round, str) and raw_round.strip().isdigit():
+            raw_round = int(raw_round.strip())
+        if raw_round is None:
+            if entry.get("review_id") in review_rounds:
+                raw_round = review_rounds[entry["review_id"]]
+            else:
+                unrounded.append(entry)
+        if raw_round == round_no:
+            add(entry)
+    if not findings and unrounded:
+        # Estado antigo/manual sem campo `round`: usa os achados registrados como da rodada.
+        for entry in unrounded:
+            add(entry)
+    for review in reviews:
+        triage = review.get("triage") if isinstance(review.get("triage"), dict) else {}
+        items = triage.get("findings") if isinstance(triage, dict) else None
+        if not items or review_rounds.get(review.get("id")) != round_no:
+            continue
+        for entry in items:
+            add(entry, {"round": round_no, "review_id": review.get("id")})
+    return findings
+
+
+def _format_findings(findings, accepted):
+    selected = []
+    for entry in findings:
+        verdict = str(entry.get("verdict") or "").strip().casefold()
+        is_accepted = verdict.startswith("aceit") or verdict.startswith("accept")
+        if is_accepted != accepted:
+            continue
+        severity = str(entry.get("severity") or "?").strip().lower() or "?"
+        ref = str(entry.get("ref") or "?").strip() or "?"
+        motive = str(entry.get("motivo") or "").strip()
+        line = f"- [{severity}] {ref}"
+        if motive:
+            line += f" — {motive}"
+        selected.append(line)
+    return "\n".join(selected) if selected else "nenhum"
+
+
+def _unit_decisions(state, unit_id):
+    raw = state.get("decisions")
+    if not isinstance(raw, list) or not raw:
+        return "nenhuma"
+    matching = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            matching.append(entry)
+            continue
+        unit = str(entry.get("unit") or "").strip()
+        if not unit or unit.upper() == str(unit_id).upper():
+            matching.append(entry)
+    if not matching:
+        return "nenhuma"
+    return json.dumps(matching, ensure_ascii=False)
+
+
+def _resolve_brief_excerpt(run_path, item, overrides):
+    explicit = str(overrides.get("run.brief_excerpt") or "").strip()
+    if explicit:
+        return explicit
+    unit_id = str(item.get("id") or "")
+    candidates = []
+    if isinstance(item.get("brief_path"), str) and item["brief_path"].strip():
+        candidates.append(Path(item["brief_path"]).expanduser())
+    candidates.extend(
+        [
+            run_path / f"brief-{unit_id.lower()}.md",
+            run_path / f"brief-{unit_id}.md",
+            run_path / "briefing.md",
+        ]
+    )
+    raw_brief = str(item.get("brief_path") or "").strip()
+    normalized = []
+    for path in candidates:
+        if not path.is_absolute() and raw_brief and path == Path(raw_brief).expanduser():
+            path = run_path / path
+        normalized.append(path)
+    for path in normalized:
+        if path.is_file():
+            try:
+                content = path.read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                raise HandoffError(f"brief ilegível em {path}: {exc}") from exc
+            return f"`{path}`\n{content}"
+        if raw_brief and str(path) in {raw_brief, str(Path(raw_brief).expanduser())}:
+            # Caminho registrado no estado pode ser lido pelo revisor mesmo se o
+            # arquivo estiver fora do run dir; use-o como referência explícita.
+            return f"`{path}`"
+    return None
+
+
+def _unit_block(run_path, state, item, overrides, block_file, config_path, config):
+    explicit = str(overrides.get("unit.block") or "").strip()
+    if explicit:
+        return explicit
+    for key in ("block", "unit_block"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    if block_file:
+        path = Path(block_file).expanduser()
+        if not path.is_file():
+            raise HandoffError(f"--block-file inexistente: {path}")
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise HandoffError(f"--block-file ilegível: {exc}") from exc
+    unit_id = str(item.get("id") or "")
+    for name in (f"bloco-{unit_id.lower()}.md", f"bloco-{unit_id}.md", "bloco.md"):
+        path = run_path / name
+        if path.is_file():
+            try:
+                value = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                value = ""
+            if value:
+                return value
+    canonical = ((state.get("repo") or {}).get("canonical_dir") or "").strip()
+    source_sha = ((state.get("queue_source") or {}).get("source_sha") or "").strip() or None
+    if canonical and Path(canonical).is_dir() and config_path:
+        try:
+            text_ = sk_queue.show_unit(
+                canonical, str(item.get("id") or ""), config=config_path, ref=source_sha
+            )
+            if isinstance(text_, str) and text_.strip():
+                return text_.strip()
+        except Exception:
+            pass
+    return None
+
+
+def state_handoff_data(
+    config: dict,
+    run_dir,
+    unit_id=None,
+    *,
+    role: str = "reviewer",
+    round_no: int | None = None,
+    overrides: dict | None = None,
+    block_file=None,
+    config_path=None,
+):
+    """Carrega estado/git/briefing do run e devolve `(unidade, vars)` para o render."""
+    overrides = dict(overrides or {})
+    run_path, state = _state_from_run(run_dir)
+    item = _select_state_unit(state, unit_id)
+    unit_view = _state_unit_view(run_path, state, item)
+    resolved_id = str(item.get("id") or "")
+    worktree = str(item.get("worktree") or "").strip()
+    branch = str(item.get("branch") or "").strip()
+    if not worktree or not branch:
+        raise HandoffError(
+            f"{resolved_id}: worktree/branch ausentes no estado; rode `open` antes de montar o prompt"
+        )
+    values: dict[str, str] = {}
+    values["run.worktree"] = worktree
+    values["run.wt"] = worktree
+    values["run.branch"] = branch
+    # No modo estado o prompt mostra a branch real, não o padrão do adaptador.
+    values["branches.story"] = branch
+    values["branches.bug"] = branch
+    constraints = state.get("constraints")
+    if isinstance(constraints, list) and constraints:
+        values["run.constraints"] = json.dumps(constraints, ensure_ascii=False)
+    else:
+        values["run.constraints"] = "nenhuma"
+    values["run.decisions"] = _unit_decisions(state, resolved_id)
+    rejected_context = _context_rejected_findings(run_path)
+    if rejected_context:
+        values["run.rejected_findings"] = rejected_context
+    briefing_path = None
+    if overrides.get("_briefing_file"):
+        briefing_path = Path(overrides["_briefing_file"]).expanduser()
+    elif (run_path / "briefing.md").is_file():
+        briefing_path = run_path / "briefing.md"
+    if briefing_path is not None:
+        if not briefing_path.is_file():
+            raise HandoffError(f"--briefing-file inexistente: {briefing_path}")
+        try:
+            briefing_text = briefing_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise HandoffError(f"briefing ilegível em {briefing_path}: {exc}") from exc
+        for number, key in ((5, "run.non_objectives"), (9, "run.focus")):
+            value = _briefing_field(briefing_text, resolved_id, number)
+            if value:
+                values[key] = value
+    block = _unit_block(
+        run_path, state, item, overrides, block_file, config_path, config
+    )
+    if block:
+        unit_view["block"] = block
+        refs = ((unit_view.get("extra") or {}).get("refs") or "").strip()
+        if not refs:
+            match = re.search(r"\bRefs?:\s*([^|\n]+)", block)
+            if match:
+                unit_view.setdefault("extra", {})["refs"] = match.group(1).strip()
+
+    rounds = _review_rounds(state, resolved_id)
+    current_round = None
+    open_round = next(
+        (r for r in reversed(rounds) if r.get("status") in ("reserved", "bound")),
+        None,
+    )
+    if open_round and isinstance(open_round.get("round"), int):
+        current_round = open_round["round"]
+    if round_no is not None:
+        current_round = round_no
+    elif current_round is None:
+        raw_override_round = str(overrides.get("run.round") or "").strip()
+        if raw_override_round.isdigit():
+            current_round = int(raw_override_round)
+    if role == "reviewer_round":
+        if current_round is None:
+            raise HandoffError(
+                "reviewer_round exige --round N (>=2) ou rodada reservada com review-begin"
+            )
+        if current_round < 2:
+            raise HandoffError("reviewer_round só existe para rodada >= 2 (rodada 1 usa --role reviewer)")
+        previous_round = next(
+            (r for r in rounds if r.get("round") == current_round - 1), None
+        )
+        previous_sha = None
+        if previous_round is not None:
+            for key in ("head_sha", "sha", "head", "commit"):
+                candidate = str(previous_round.get(key) or "").strip()
+                if candidate:
+                    previous_sha = candidate
+                    break
+            if not previous_sha:
+                previous_sha = _sha_before(worktree, previous_round.get("completed_at"))
+        previous_sha = (
+            str(overrides.get("run.previous_sha") or "").strip()
+            or previous_sha
+        )
+        if not previous_sha:
+            raise HandoffError(
+                f"rodada {current_round - 1} sem SHA registrado (review-begin novo grava "
+                "head_sha); passe --var run.previous_sha=<sha> para renderizar"
+            )
+        values["run.round"] = str(current_round)
+        values["run.previous_sha"] = previous_sha
+        findings = _round_findings(item, current_round - 1)
+        values["run.accepted_refs"] = _format_findings(findings, True)
+        values["run.rejected_refs"] = _format_findings(findings, False)
+        commits = _git_output(worktree, "log", "--oneline", f"{previous_sha}..HEAD")
+        values["run.correction_commits"] = commits or "nenhum commit novo desde a rodada anterior"
+    elif role in ("reviewer", "final_review"):
+        if role == "reviewer":
+            values["run.round"] = str(current_round) if current_round is not None else "1"
+        if role == "final_review":
+            delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else {}
+            candidate = delivery.get("candidate") if isinstance(delivery.get("candidate"), dict) else None
+            if not candidate:
+                raise HandoffError(
+                    f"{resolved_id}: final_review exige candidato Android (delivery.candidate) no estado"
+                )
+            identity = candidate.get("identity") if isinstance(candidate.get("identity"), dict) else {}
+            required = {
+                "run.pr_repo": identity.get("repo"),
+                "run.pr_number": identity.get("pr"),
+                "run.pr_id": identity.get("pr_id"),
+                "run.head_sha": identity.get("head_sha"),
+                "run.base_sha": identity.get("base_sha"),
+                "run.candidate_id": candidate.get("id"),
+            }
+            missing = [key for key, value in required.items() if value in (None, "")]
+            if missing:
+                raise HandoffError(
+                    "candidato Android incompleto para final_review: " + ", ".join(missing)
+                )
+            for key, value in required.items():
+                values[key] = str(value)
+            head_short = str(identity.get("head_sha") or "")[:8]
+            values["run.round"] = f"revisão final (SHA {head_short})"
+            brief = _resolve_brief_excerpt(run_path, item, overrides)
+            if not brief:
+                raise HandoffError(
+                    f"{resolved_id}: final_review exige brief (registre `artifacts --brief` "
+                    "ou passe --var run.brief_excerpt=...)"
+                )
+            values["run.brief_excerpt"] = brief
+            if _is_truthy(overrides.get("run.final_review_correction")):
+                reviews = [
+                    r for r in (delivery.get("reviews") or [])
+                    if isinstance(r, dict)
+                ]
+                completed = [
+                    r for r in reviews
+                    if r.get("status") == "completed"
+                    and r.get("id") != delivery.get("active_review_id")
+                ]
+                previous = completed[-1] if completed else None
+                if previous:
+                    previous_sha = str(previous.get("head_sha") or "").strip()
+                    if previous_sha:
+                        values["run.previous_review_sha"] = previous_sha
+                        values["run.correction_sha"] = previous_sha
+                    triage = previous.get("triage") if isinstance(previous.get("triage"), dict) else {}
+                    findings = triage.get("findings") if isinstance(triage, dict) else None
+                    if not findings:
+                        round_of_previous = _review_round_for_delivery(previous, reviews)
+                        findings = _round_findings(item, round_of_previous)
+                    values["run.accepted_previous"] = _format_findings(findings or [], True)
+                    values["run.rejected_previous"] = _format_findings(findings or [], False)
+    return unit_view, values
+
 def render_handoff(
     config: dict,
     role: str,
@@ -1058,12 +1628,53 @@ def render_handoff(
     template_path=None,
     repo=None,
     stderr=None,
+    run_dir=None,
+    unit_id=None,
+    round_no=None,
+    block_file=None,
+    briefing_file=None,
+    config_path=None,
 ) -> str:
     if role not in ROLES:
         raise HandoffError(
             f"papel inválido: {role!r} (esperado um de: {', '.join(ROLES)})"
         )
     vars_map = dict(vars or {})
+    if run_dir is not None or unit_id is not None:
+        if run_dir is None:
+            raise HandoffError("--unit exige --run <RUN_DIR>")
+        overrides = dict(vars_map)
+        if briefing_file:
+            overrides["_briefing_file"] = briefing_file
+        state_unit, state_vars = state_handoff_data(
+            config,
+            run_dir,
+            unit_id,
+            role=role,
+            round_no=round_no,
+            overrides=overrides,
+            block_file=block_file,
+            config_path=config_path,
+        )
+        if unit is None:
+            unit = state_unit
+        else:
+            merged_unit = dict(state_unit)
+            merged_unit.update(unit)
+            unit = merged_unit
+        combined = dict(state_vars)
+        combined.update(vars_map)
+        vars_map = combined
+    elif block_file:
+        path = Path(block_file).expanduser()
+        if not path.is_file():
+            raise HandoffError(f"--block-file inexistente: {path}")
+        try:
+            vars_map.setdefault("unit.block", path.read_text(encoding="utf-8").strip())
+        except OSError as exc:
+            raise HandoffError(f"--block-file ilegível: {exc}") from exc
+    if briefing_file and run_dir is None:
+        raise HandoffError("--briefing-file exige --run")
     path = Path(template_path) if template_path is not None else TEMPLATE_PATH
     try:
         full_text = path.read_text(encoding="utf-8")
@@ -1100,6 +1711,9 @@ def render_handoff(
             return values.get(token, match.group(0))
 
         rendered = PLACEHOLDER_TOKEN.sub(replace, active_text)
+        focus_value = str(vars_map.get("run.focus") or "").strip()
+        if focus_value:
+            rendered = rendered.replace("<<CAMPO 9>>", focus_value)
         leftover = list(_extract_placeholders(rendered))
         if leftover:
             raise HandoffError(
@@ -1161,7 +1775,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sk_handoff.py", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     render = sub.add_parser("render", help="renderiza um papel dos handoffs")
-    render.add_argument("--config", required=True, help="caminho do .skipper.toml")
+    render.add_argument("--config", help="caminho do .skipper.toml (obrigatório sem --run)")
     render.add_argument("--role", required=True, choices=ROLES)
     render.add_argument("--harness", help="harness do papel (capacidades em [harness.*])")
     render.add_argument("--unit-json", help="arquivo do envelope schema 1 da fila (S2)")
@@ -1176,6 +1790,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo",
         help="checkout para conferir existência dos caminhos de docs.*",
     )
+    render.add_argument(
+        "--run",
+        help="RUN_DIR: preenche o prompt com estado, triagem, git real e brief",
+    )
+    render.add_argument(
+        "--unit",
+        help="ID da unidade no estado do run (obrigatório se a fila tiver mais de uma)",
+    )
+    render.add_argument(
+        "--round",
+        "--review-round",
+        dest="round",
+        type=int,
+        help="número da rodada (reviewer_round exige >= 2)",
+    )
+    render.add_argument(
+        "--block-file",
+        help="arquivo com o bloco da unidade (quando não vem do estado/parser)",
+    )
+    render.add_argument(
+        "--briefing-file",
+        help="arquivo briefing.md alternativo (campos 5 e 9 do briefing)",
+    )
     render.add_argument("--template", help=argparse.SUPPRESS)
     return parser
 
@@ -1184,7 +1821,20 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         vars_map = _parse_vars(args.var)
-        config = sk_config.load_config(config=args.config)
+        config_path = args.config
+        if args.config:
+            config = sk_config.load_config(config=args.config)
+        elif args.run:
+            _run_path, state = _state_from_run(args.run)
+            canonical = ((state.get("repo") or {}).get("canonical_dir") or "").strip()
+            if not canonical or not Path(canonical).is_dir():
+                raise HandoffError(
+                    "--config é obrigatório quando o run não aponta um canonical_dir válido"
+                )
+            config = sk_config.load_config(repo=canonical)
+            config_path = str(Path(canonical) / ".skipper.toml")
+        else:
+            raise HandoffError("--config é obrigatório")
         unit = _load_unit_json(args.unit_json, vars_map)
         rendered = render_handoff(
             config,
@@ -1194,6 +1844,12 @@ def main(argv=None) -> int:
             vars=vars_map,
             template_path=args.template,
             repo=args.repo,
+            run_dir=args.run,
+            unit_id=args.unit,
+            round_no=args.round,
+            block_file=args.block_file,
+            briefing_file=args.briefing_file,
+            config_path=config_path,
         )
     except (sk_config.ConfigError, HandoffError) as exc:
         print(f"sk_handoff: {exc}", file=sys.stderr)

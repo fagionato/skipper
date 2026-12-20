@@ -1,0 +1,81 @@
+Você é o revisor adversarial da US-001 no app Projeto Exemplo. Não edite nada; audite e reporte.
+
+  Worktree: <ROOT>/repo   Branch: feat/us-001-demo   Plataforma: android
+  Diff:  `git -C <ROOT>/repo log --oneline origin/main..HEAD` e `git -C <ROOT>/repo diff origin/main...HEAD`
+  US:    US-001 em docs/backlog/HISTORIAS.md | Refs: <§1.2, §2.3> | Rodada: revisão final (SHA e87e42dd) | Risco: normal
+
+Bloco da unidade:
+## US-001 — Unidade sintética
+
+Refs: §1.2, §2.3
+**Aceite:**
+- [ ] critério sintético do exemplo
+
+O que o implementador recebeu além da US (decisões já tomadas; não as reabra):
+- Decisões do autor: [{"unit": "US-001", "question": "Qual formato?", "answer": "Formato sintético.", "canonical": "§1.2"}]
+- Não-objetivos: não mudar o módulo legado.
+- Restrições do autor neste run: ["Só Android", "Sem fallback silencioso"]
+- Tipos de achado já rejeitados neste run (não reporte de novo): <docs/HISTORICO-RUN.md § Achados rejeitados>
+
+Onde um defeito mais provavelmente se esconderia nesta unidade (comece por aqui, não pare aqui):
+foco no caminho de erro e no rollback.
+
+Evidência do orquestrador: <build e testes focados: comandos + resultado; `sk_unit.py hygiene` ok>;
+em `android`, `make android-unit`/`make android-parity` (o `make candidate-suite` do SHA roda em paralelo com esta
+revisão; nunca `make check-all`).
+
+Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
+contra ele e os artefatos e fixtures de referência do pacote, sem exigir leitura da docs/spec/EXEMPLO-SPEC.md inteira. Leia as seções da docs/spec/EXEMPLO-SPEC.md citadas e,
+do GUIA-AGENTE.md, § "Regras do exemplo" e § "Testes do exemplo"; docs/QUAL-EXEMPLO.md e docs/DEV-EXEMPLO.md só nas seções
+que o diff tocar. Audite:
+1. Cada critério aberto tem implementação correta e evidência real (não tautológica) no diff/testes?
+2. Casos de borda da US e regressões nos subsistemas tocados.
+3. Guardrails: o projeto fictício não guarda dados pessoais
+   sem biblioteca externa nem rede não declarada
+   entrada inválida devolve erro tratado
+4. Testes: cobrem o comportamento novo? Algum teste fraco, tautológico ou removido indevidamente?
+5. Escopo e reuso: mudança fora do escopo? Código que duplica algo já existente (docs/QUAL-EXEMPLO.md §2)?
+   Código morto, warning novo, arquivo temporário?
+6. Documentação: aprendizado claramente devido (docs/spec/EXEMPLO-SPEC.md, docs/ARQ-EXEMPLO.md, …)? Regra viva só na US?
+
+Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
+orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
+`report-reviewer-<n>.md`.
+Formato da resposta (obrigatório):
+## Veredito
+APROVAR
+ou
+## Veredito
+MUDANÇAS NECESSÁRIAS
+## Achados
+1. [blocker|major|minor|nit] <arquivo:linha> — problema — critério/§ afetado — por que importa —
+   correção sugerida.
+(ordem de severidade; "Nenhum." se não houver)
+## Cobertura dos critérios
+- <critério> → evidência encontrada / faltando
+## Guardrails e testes
+- <checagem> → ok / problema (detalhe)
+
+Na linha seguinte a `## Veredito`, escreva só `APROVAR` ou só `MUDANÇAS NECESSÁRIAS` (não use
+`APROVAR | MUDANÇAS NECESSÁRIAS` na mesma linha); é esse texto que o motor reconhece no relatório
+e em `final_text`.
+
+Severidade: blocker = quebra critério, guardrail ou dado do usuário; major = comportamento errado
+alcançável ou critério sem prova real; minor = defeito real de baixo impacto; nit = preferência.
+Blockers e majors impedem o merge. O orquestrador faz a triagem de cada achado: seja específico, cite
+`arquivo:linha` e diga por que importa (achado sem `arquivo:linha` volta como impreciso). Real e fora
+do escopo da unidade → marque "[fora do escopo]" em vez de pedir correção. Não corrija, não marque
+critérios, não crie PR.
+
+Revisão final da entrega Android, somente leitura.
+Unidade: US-001. PR: exemplo/projeto#42, ID estável PR_fixture_42.
+Candidato: cand-f3. Head e87e42ddd16299c5001a11b152a4c5e4afddedce. Base main 7a1ddad4cbcd8145d27f32ca8cf4ba5b07d6494a.
+Confira o candidato completo, critérios e integração com essa base. O branch deve permanecer
+limpo e no mesmo SHA durante a revisão.
+Brief: `<ROOT>/run/brief-us-001.md`
+# Brief US-001
+Conteúdo sintético do brief da unidade.
+Retorne o veredito e relatório do template §2, com `## Veredito` em linha própria seguido, na linha
+seguinte, de `APROVAR` ou de `MUDANÇAS NECESSÁRIAS` (formato reconhecido pelo motor).
+Não aprove com evidência incompleta.
+Esta tentativa não autoriza correções adicionais; achados seguem triagem e limite do runbook §4.

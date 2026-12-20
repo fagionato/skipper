@@ -34,9 +34,15 @@ que o diff tocar. Audite:
    Código morto, warning novo, arquivo temporário?
 6. Documentação: aprendizado claramente devido (docs/spec/EXEMPLO-SPEC.md, docs/ARQ-EXEMPLO.md, …)? Regra viva só na US?
 
+Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
+orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
+`report-reviewer-<n>.md`.
 Formato da resposta (obrigatório):
 ## Veredito
-APROVAR | MUDANÇAS NECESSÁRIAS
+APROVAR
+ou
+## Veredito
+MUDANÇAS NECESSÁRIAS
 ## Achados
 1. [blocker|major|minor|nit] <arquivo:linha> — problema — critério/§ afetado — por que importa —
    correção sugerida.
@@ -45,6 +51,10 @@ APROVAR | MUDANÇAS NECESSÁRIAS
 - <critério> → evidência encontrada / faltando
 ## Guardrails e testes
 - <checagem> → ok / problema (detalhe)
+
+Na linha seguinte a `## Veredito`, escreva só `APROVAR` ou só `MUDANÇAS NECESSÁRIAS` (não use
+`APROVAR | MUDANÇAS NECESSÁRIAS` na mesma linha); é esse texto que o motor reconhece no relatório
+e em `final_text`.
 
 Severidade: blocker = quebra critério, guardrail ou dado do usuário; major = comportamento errado
 alcançável ou critério sem prova real; minor = defeito real de baixo impacto; nit = preferência.

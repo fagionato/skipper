@@ -83,6 +83,55 @@ def normalize_legacy_placeholders(text: str, role: str) -> str:
             r"\1<<CAMPO 9>>",
             text,
         )
+        if role == "reviewer_round":
+            text = text.replace(
+                "Esta é a rodada <n> (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador: <lista com ref>.\n"
+                "Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:\n"
+                "`git -C <WT> diff <sha da rodada anterior>..HEAD`); 2) a correção não quebrou nada nem saiu do escopo.\n"
+                "Não reabra achados rejeitados nem faça nova auditoria geral.",
+                "Esta é a rodada <n> (2 ou 3). A rodada anterior teve estes achados ACEITOS pelo orquestrador:\n"
+                "<lista com ref>\n"
+                "Achados REJEITADOS na rodada anterior (não reabra nem reporte de novo):\n"
+                "<achados rejeitados da rodada anterior com motivo>\n"
+                "Commits de correção desde a rodada anterior (`git -C <WT> log --oneline <sha da rodada anterior>..HEAD`):\n"
+                "<commits de correção desde a rodada anterior>\n"
+                "Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:\n"
+                "`git diff <sha da rodada anterior>..HEAD`, na worktree com `git -C <WT> diff <sha da rodada anterior>..HEAD`);\n"
+                "2) a correção não quebrou nada nem saiu do escopo.\n"
+                "Não reabra achados rejeitados nem faça nova auditoria geral.",
+            )
+        text = text.replace(
+            "Formato da resposta (obrigatório):\n"
+            "## Veredito\n"
+            "APROVAR | MUDANÇAS NECESSÁRIAS\n"
+            "## Achados",
+            "Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o\n"
+            "orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em\n"
+            "`report-reviewer-<n>.md`.\n"
+            "Formato da resposta (obrigatório):\n"
+            "## Veredito\n"
+            "APROVAR\n"
+            "ou\n"
+            "## Veredito\n"
+            "MUDANÇAS NECESSÁRIAS\n"
+            "## Achados",
+        )
+        text = text.replace(
+            "## Guardrails e testes\n- <checagem> → ok / problema (detalhe)\n\nSeveridade:",
+            "## Guardrails e testes\n- <checagem> → ok / problema (detalhe)\n\n"
+            "Na linha seguinte a `## Veredito`, escreva só `APROVAR` ou só `MUDANÇAS NECESSÁRIAS` (não use\n"
+            "`APROVAR | MUDANÇAS NECESSÁRIAS` na mesma linha); é esse texto que o motor reconhece no relatório\n"
+            "e em `final_text`.\n\nSeveridade:",
+        )
+        if role == "final_review":
+            text = text.replace(
+                "Use o brief <conteúdo/trecho do brief compilado>.\n"
+                "Retorne o veredito e relatório do template §2. Não aprove com evidência incompleta.",
+                "Brief: <conteúdo/trecho do brief compilado>\n"
+                "Retorne o veredito e relatório do template §2, com `## Veredito` em linha própria seguido, na linha\n"
+                "seguinte, de `APROVAR` ou de `MUDANÇAS NECESSÁRIAS` (formato reconhecido pelo motor).\n"
+                "Não aprove com evidência incompleta.",
+            )
     return text
 
 
