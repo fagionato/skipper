@@ -1,8 +1,96 @@
 # Doctor e instalação
 
-Referência do doctor (`scripts/sk_doctor.py`) e do instalador (`install.sh`) para o orquestrador e para quem prepara um
-repositório novo. O passo a passo resumido fica no `README.md`; aqui está o contrato de uso e de
-saída. Use `python3 "$SKIPPER_DIR/scripts/sk_doctor.py"` a partir do checkout do Skipper.
+Referência do doctor (`scripts/sk_doctor.py`) e do instalador (`install.sh`) para o orquestrador e
+para quem prepara um repositório novo. O passo a passo resumido fica no `README.md`; aqui está o
+contrato de uso e de saída. Use `python3 "$SKIPPER_DIR/scripts/sk_doctor.py"` a partir do checkout
+do Skipper.
+
+## `/skipper doctor` interativo
+
+Invocado pelo autor em qualquer repositório (`/skipper doctor`, `$skipper doctor`,
+`@skipper doctor`), é um **modo próprio**: o orquestrador conduz o diagnóstico e as perguntas
+**na conversa** — os subcomandos do motor são não interativos e nunca perguntam no terminal. O
+doctor **nunca cria run** (nem para validar o pré-voo; `apply` só faz dry-run).
+
+Fluxo do agente:
+
+1. `env`: rode `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" env --repo "$CANONICAL" --json`
+   (sem `--probe`; probes caros dos runners instalados só quando o autor pedir/confirmar). Mostre
+   o que falta no ambiente com os comandos de correção de caminho absoluto (cada item traz `fix`
+   com caminho absoluto).
+2. `plan`: rode `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --json`.
+   Ele detecta stack/plataformas, fila/parser, comandos de verificação, docs canônicos e regra de
+   divergência, CI e fluxo de git, valida o adaptador existente e devolve `questions` só do que
+   não é dedutível. Repo já configurado só revalida e lista perguntas do que está inválido ou
+   mudou: adaptador válido devolve `questions: []` (nunca o questionário inteiro).
+3. Perguntas: faça **uma pergunta por vez** ao autor, com a `recommendation` do plano e as
+   `options` (e `fields`/`field` para dizer o que a resposta preenche no `.skipper.toml`). Só
+   pergunte os itens de `questions`; não invente valores não deduzíveis sem confirmar.
+4. `apply`: monte `ANSWERS.json` (formato abaixo) e rode
+   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --json`
+   (ou sem `--json` para ver o TOML final no stdout e o diff/checklist no stderr). Mostre o TOML
+   final e o diff contra o `.skipper.toml` existente. Sem `--write` nada é gravado; o `apply`
+   valida com `sk_config.py`, resolve a fila com `sk_queue.py`; em seguida faz o dry-run do pré-voo (sem
+   criar run).
+5. Gravação só com OK do autor: crie branch + worktree no **próprio repositório** a partir da
+   branch principal atualizada (fluxo de git do repo; nunca trabalhe na branch principal), rode
+   `apply --write --repo <worktree> --answers <arquivo>` (adaptador novo usa
+   `O_CREAT|O_EXCL|O_NOFOLLOW`; adaptador existente exige `--replace` e grava por arquivo
+   temporário + rename atômico, sempre depois de o diff ter sido exibido), valide com
+   `sk_doctor.py check --repo <worktree>`, commite com o trailer do adaptador e abra o PR; merge
+   só com OK explícito do autor. Nunca grave sem o diff exibido e o OK.
+6. Liste o que falta no ambiente com os comandos de correção de caminho absoluto (itens `fix`
+   de `env`/`apply` e `perguntas` de ambiente); não configure outros repositórios (D8).
+
+Respostas (JSON estável):
+
+```json
+{
+  "schema": 1,
+  "answers": {
+    "queue": "stories_md:markdown_before_pr",
+    "platforms": {"by_platform": {"ios": "standard", "android": "android_candidate"},
+                  "android": {"each_sha": ["make test", "make build"]}},
+    "verify": {"bootstrap": ["make gen"], "build": "make build",
+               "focused": "make test TESTS=\"{tests}\"", "full": "make test-shards"},
+    "docs": "detected",
+    "delivery": "auto_merge",
+    "profile": "global",
+    "risk": "parser-markers",
+    "commit_trailer": "Co-Authored-By: {model} <noreply@example.test>",
+    "notifications": "off",
+    "paths": "default"
+  }
+}
+```
+
+Cada resposta pode ser o `value` de uma opção ou um objeto com os campos da pergunta; chave de
+pergunta desconhecida, opção inválida, `commit_trailer` sem `{model}` ou `--replace` sem `--write`
+falham com saída `2` e não gravam nada. Também se aceita o objeto de respostas sem o envelope
+(`{"queue": "..."}`) para respostas diretas.
+
+Perguntas possíveis (`id` → campo principal):
+
+| `id` | Pergunta | Campo principal (`fields`) |
+|---|---|---|
+| `queue` | fila/arquivo/formato e estratégia `on_done` | `queue.parser` (`queue.parser`, `queue.options`, `queue.on_done`, `queue.ref`; objeto aceita `on_done_sections`/`on_done_edit`) |
+| `platforms` | plataformas e entrega `android_candidate` | `delivery.by_platform` (`delivery.by_platform`, `delivery.android`, `queue.options.platforms`, `default_platform`) |
+| `verify` | comandos de teste por nível (rápido/completo/gate) | `verify.focused` (`bootstrap`, `build`, `focused`, `full`, `docs_checks`/`gate`, `map`, `full_when`, ...) |
+| `docs` | documentos, regra de divergência e guardrails | `docs.canonical` (`docs.*`, `guardrails.source`, `guardrails.reviewer_checks`; a regra de divergência vai em `docs.spec_read_protocol`) |
+| `delivery` | merge automático, QA do autor ou merge só com OK | `delivery.auto_merge` (`delivery.auto_merge`, `merge`, `merge_label`, `ci`, `ci_timeout_min`, `review_budget`, `review_extra_with_author`) |
+| `profile` | tabela global ou override por papel; fallback | `agents` (`agents.<harness>.<nível>.<papel>`; `override` aceita objeto `overrides`/`harness`/`fallback`) |
+| `risk` | rótulos/estratégia de complexidade/risco | `risk.seed` (`risk.levels`, `risk.seed`, `risk.complexo_when`) |
+| `commit_trailer` | trailer de commit (com `{model}`) e idioma | `commit.trailer_template` (`commit.lang`, `commit.trailer_template`) |
+| `notifications` | Telegram/notificações e chat/tópico | `notify.events` (`project_label`, `telegram_thread_id`, `events`) |
+| `paths` | caminhos de worktrees e estado | `paths.worktree_root` (`paths.state_root`, `paths.worktree_root`, `paths.legacy_state_roots`) |
+| `git_flow` | branch principal/padrões de branch (quando `origin/HEAD` ausente, mudou ou `[branches]` inválido) | `project.main_branch` (`project.main_branch`, `branches.*`) |
+| `project` | `[project]` ausente/inválido | `project.id` (`project.id`, `project.name`, `project.main_branch`) |
+
+Mapeamentos adicionais: `delivery` `qa`/`ok_only` gravam `delivery.auto_merge = false` (a QA do
+autor é preparada no run pelos comandos `qa-prepare`/`qa-green`; `ok_only` só libera com o OK/verde
+do autor); `docs` `detected` grava a regra de divergência detectada em `docs.spec_read_protocol`
+(ou a informada em `spec_read_protocol`/`divergence_rule`). Escolher `custom` numa pergunta exige
+objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
 
 ## Antes do primeiro run de um repositório
 
@@ -55,22 +143,47 @@ saída. Use `python3 "$SKIPPER_DIR/scripts/sk_doctor.py"` a partir do checkout d
    python3 "$SKIPPER_DIR/scripts/sk_doctor.py" env --repo "$CANONICAL"
    ```
 
-   O `env` confere symlinks da skill por harness, agentes globais instalados com hash igual ao repo,
-   definições locais `<repo>/.opencode/agents/skipper-*` divergentes da global (⚠ — a local sombreia a
-   global no runner OpenCode), presença de `gh` autenticado (`gh auth status`), `opencode`, `codex`,
-   `muse` e `paseo`, hook `Stop` do Codex em `.codex/hooks.json` (caminho absoluto literal do
-   `sk_codex_quota.py`), Telegram via `notify.sh --dry-run` e presença/versão dos leitores de cota por
-   provider (`claude`, `codex`, `opencode`, `muse`). Os probes do Muse **não** são executados: o item
-   apenas aponta `sk_muse_probe.py all` para rodar quando o Muse for o orquestrador. Sem `--repo`, o
-   `env` pula a checagem de agentes locais do projeto e procura o hook global do Codex em `$HOME`.
+   O `env` confere `git`, symlinks da skill por harness, agentes globais instalados com hash igual ao
+   repo, definições locais `<repo>/.opencode/agents/skipper-*` divergentes da global (⚠ — a local
+   sombreia a global no runner OpenCode), `gh` autenticado (`gh auth status`), CLIs dos runners
+   (`opencode`, `codex`, `dsh`, `agy`, `muse`, `claude` e `paseo`), hook `Stop` do Codex em
+   `.codex/hooks.json` (caminho absoluto literal do `sk_codex_quota.py`), helpers de retomada
+   (`harness_resume`), Telegram via `notify.sh --dry-run`, disco (`disk`), `origin/HEAD` e branch
+   principal (`project.main_branch` contra `origin/HEAD`) e presença/versão dos leitores de cota por
+   provider (`claude`, `codex`, `opencode`, `muse`). Por padrão os probes caros dos runners **não**
+   são executados; `env --probe` roda o `probe` de cada CLI de runner instalada (modelos/esforços
+   padrão da tabela; cota/limite vira aviso) e o item `muse_probes` aponta `sk_muse_probe.py all`.
+   Sem `--repo`, o `env` pula as checagens de repositório (`repo_git`, `origin_head`,
+   `main_branch`, agentes locais) e procura o hook global do Codex em `$HOME`.
+
+4. Planeje e aplique o adaptador (sem criar run):
+
+   ```bash
+   python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --json
+   python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --json
+   python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --write --json
+   python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --write --replace --json
+   ```
+
+   O `plan` é somente leitura: devolve `detected` (stack/plataformas, fila/parser e fontes,
+   comandos de verificação, docs canônicos/divergência/guardrails, CI, fluxo de git documentado),
+   `items` (validação do adaptador existente) e `questions` (só o não dedutível; com adaptador
+   válido, lista vazia; com adaptador inválido/parcial, só o inválido/mudado). O `apply` aplica as
+   respostas sobre a proposta do `init` (ou sobre o adaptador existente), calcula o diff contra o
+   `.skipper.toml` existente, valida com `sk_config.py`, resolve a fila (`sk_queue.py`) e faz o
+   pré-voo em seco (sem criar run). Só grava com `--write`: novo usa `O_CREAT|O_EXCL|O_NOFOLLOW`;
+   existente exige `--replace` e grava por arquivo temporário + rename atômico (nunca segue symlink
+   existente). Falha de validação ou escrita recusada não altera o arquivo.
 
 ## Saída, JSON e correções
 
-Os três subcomandos aceitam `--json` e usam a mesma forma:
+Os cinco subcomandos (`init`, `check`, `env`, `plan`, `apply`) aceitam `--json`. `init`, `check` e
+`env` usam o envelope de checklist:
 
 ```json
 {
   "command": "check",
+  "schema": 1,
   "repo": "/caminho/absoluto/do/projeto",
   "ok": true,
   "exit_code": 0,
@@ -86,6 +199,30 @@ correção traz `corrigir: <comando>` com caminho absoluto (sem `~` e sem `./`),
 `bash /caminho/absoluto/do/skipper/install.sh` ou
 `python3 /caminho/absoluto/do/skipper/scripts/sk_doctor.py check --repo /caminho/absoluto/do/projeto`.
 Exit `0` sem `✗` e `1` com `✗`; um aviso nunca derruba o exit code.
+
+Formas adicionais estáveis (todas com `schema: 1`):
+
+- `plan` (`--json`): `{command, schema, repo, configured, adapter: {path, exists, valid, error},
+  detected: {stack, platforms, queue, verify, docs, ci, git, code_dirs}, items, questions, counts:
+  {ok, warn, fail, questions}, ok, exit_code, toml}`. Cada pergunta é
+  `{id, text, options: [{value, label}], recommendation, field, fields, reason, allow_custom,
+  current}`; `recommendation` é sempre um `value` de `options`. `toml` é a proposta do `init`
+  (repo novo) ou o adaptador existente. Saída humana imprime detecção, checklist e perguntas.
+- `apply` (`--json`): `{command, schema, repo, path, answers_path, configured_before, ok,
+  exit_code, changed, written, replaced, counts, answers: {provided, applied, changed}, toml, diff,
+  validation: {ok, items, queue}, preflight: {ok, dry_run: true, run_created: false, items},
+  items}`. `diff` é `null` em repo novo e string unified diff quando já existe `.skipper.toml`;
+  `answers.applied` lista os ids aplicados. Sem `--write` o stdout humano recebe o TOML final e o
+  stderr recebe diff + checklist; com `--write` imprime diff (quando houver) + checklist.
+- Erros de uso/entrada (argumento inválido, `--answers` ausente/JSON inválido, pergunta desconhecida,
+  opção inválida, `--replace` sem `--write`, repo inexistente em `plan`/`apply`) devolvem
+  `{command, schema, repo, ok: false, exit_code: 2, error, counts, items: []}` em `--json` e
+  mensagem `sk_doctor: ...` no stderr, exit `2`.
+
+Códigos de saída de todos os subcomandos: `0` = sucesso/plano gerado sem falha (avisos e perguntas
+não falham; apply válido impresso ou gravado); `1` = falha de diagnóstico/validação, pré-voo com
+falha, escrita recusada (ex.: existente sem `--replace`) ou arquivo inválido; `2` = erro de
+uso/entrada. O `apply` nunca grava quando a validação falha e nunca cria run.
 
 ## Instalação (`install.sh`)
 
