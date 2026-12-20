@@ -83,6 +83,8 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
     "effort": "<esforço real>",         // gravado pelo init --effort e por `sk_state.py orchestrator`
     "cwd": "<diretório>"
   },
+  "author_confirmation": {"answer": "<resposta literal do autor ao pré-voo>", "at": "<data>"},
+                                       // obrigatório no init (--author-confirmation); run legado pode não ter
   "profile": {                         // JSON de `sk_profiles.py resolve` (pode ser null em run legado)
     "harness": "...", "source": "...", "table_version": 1, "table_digest": "<sha256>",
     "roles": {

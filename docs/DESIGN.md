@@ -518,6 +518,13 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   Retomada **automática** (cron, heartbeat, watchdog) não pergunta e só usa o que já foi confirmado;
   qualquer mudança vira `waiting_user`. **Supera** a regra herdada da `ac-executar-fase`
   ("retomadas não perguntam de novo", pedido de 2026-10-07).
+  **Reforço (2026-12-20):** um orquestrador DSH criou run sem perguntar, alegando a política de
+  aprovação "never ask" da sessão e a "autorização permanente". Agora o `sk_state.py init` exige
+  `--author-confirmation` com a resposta literal do autor (gravada em `state.author_confirmation`
+  e no `RUN_LOG.md`), e o texto da `ac-executar-fase` voltou: seção própria em
+  `harness-e-modelos.md` ("nada foi iniciado"), "confirma ou altera no pré-voo" no
+  `harness-dsh.md`, e a regra de que nenhuma política de sessão nem a autorização permanente
+  (que cobre só entrega depois do `init`) dispensa a confirmação.
 - **D6 (decidida, 2026-12-19)** — O orquestrador é **sempre** a sessão que invocou a skill, com o
   modelo/esforço dela (como na `ac-executar-fase`). É detectado em toda invocação manual e regravado
   no estado; a tabela só *recomenda*. Nunca é texto fixo em restrições, prompts ou relatório.

@@ -62,7 +62,7 @@ class OrchestratorStateTests(unittest.TestCase):
             "single",
             "--canonical",
             canonical,
-            "--orchestrator-session",
+            "--author-confirmation", "Confirmo (teste)", "--orchestrator-session",
             "ses-local",
             *extra,
         )

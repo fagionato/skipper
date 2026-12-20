@@ -209,14 +209,17 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    override devolve `overrides` com o marcador e o motivo para montar a tabela. As
    restrições do run **nunca citam o orquestrador**: o modelo/esforço efetivo é detectado e
    gravado em `state.orchestrator`, e a tabela só recomenda. Faça **uma
-   pergunta** e **encerre o turno**, sem criar run ainda. Decisão que só aparecer durante a
+   pergunta** e **encerre o turno**, sem criar run ainda: nada foi iniciado (sem estado, sem
+   notificação, sem retomada armada). **Esta confirmação nunca é dispensada:** nenhuma política de aprovação da sessão ("never ask", modo automático, bypass), heartbeat, retomada nem a autorização permanente de entrega substitui a resposta do autor. A autorização permanente cobre só push/PR/merge/QA/limpeza **depois** que o run existe. Sem resposta literal do autor nesta conversa, não há `init` (o motor recusa sem `--author-confirmation`). Decisão que só aparecer durante a
    implementação segue o `waiting_user` normal. Na resposta, valide as alterações, faça
    `fetch` de novo e, se `origin/<main_branch>` avançou, resolva a fila outra vez; se a fila mudou,
    reapresente antes do `init`. Grave o perfil confirmado em `$TMPD/profile.json`, as
    decisões literais e as restrições do run.
 6. **Crie o run:** siga `references/runbook-execucao.md` §0 (comandos reais de
    `sk_state.py init`, `set` de `constraints`/`decisions` e cópia dos artefatos do run;
-   registre a autorização no log). Passe `--profile-file "$TMPD/profile.json"`; com override
+   registre a autorização no log). Passe `--author-confirmation "<resposta literal do autor ao
+   item 5>"` (obrigatório; vai para `state.author_confirmation` e para o `RUN_LOG.md`) e
+   `--profile-file "$TMPD/profile.json"`; com override
    pontual, o `init` também aceita `--override`, `--override-file` e `--override-reason` e
    grava **sempre** o perfil efetivo no estado (nunca crie run sem perfil quando há
    override; runs antigos sem perfil continuam legíveis).
