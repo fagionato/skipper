@@ -984,8 +984,9 @@ def validate_profile(
             or spec["runner"] in ("antigravity", "dsh")
         ):
             raise ValueError(
-                "arbiter: nativo (Claude Code, Codex), runner: codex (Claude Code, OpenCode), "
-                "runner: opencode (Claude Code) ou runner: claude (OpenCode)"
+                "arbiter: nativo (Claude Code, Codex), runner: codex "
+                "(Claude Code, OpenCode, DSH, Muse), runner: opencode (Claude Code), "
+                "runner: claude (OpenCode), runner: antigravity ou runner: dsh"
             )
         if "runner" not in (spec or {}):
             continue

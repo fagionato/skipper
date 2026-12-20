@@ -34,29 +34,47 @@ if [ -n "$FAKE_DSH_LOG" ]; then
 fi
 prompt="$(cat)"
 if [ -n "$FAKE_DSH_PROMPT_LOG" ]; then printf '%s' "$prompt" > "$FAKE_DSH_PROMPT_LOG"; fi
-if [ -n "$FAKE_DSH_SLEEP" ]; then sleep "$FAKE_DSH_SLEEP"; fi
 sid="$FAKE_DSH_SESSION_ID"
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "--session-id" ]; then sid="$arg"; fi
   prev="$arg"
 done
-if [ "$FAKE_DSH_NO_FINAL" = "1" ]; then
+if [ "$FAKE_DSH_SESSION_FIRST" = "1" ]; then
   printf '{"type":"session","sessionId":"%s","cwd":"%s"}\n' "$sid" "$PWD"
+fi
+if [ -n "$FAKE_DSH_SLEEP" ]; then sleep "$FAKE_DSH_SLEEP"; fi
+if [ "$FAKE_DSH_NO_FINAL" = "1" ]; then
+  if [ "$FAKE_DSH_SESSION_FIRST" != "1" ]; then
+    printf '{"type":"session","sessionId":"%s","cwd":"%s"}\n' "$sid" "$PWD"
+  fi
   exit 0
 fi
 if [ "$FAKE_DSH_WRITE" = "1" ]; then printf 'x\n' > "$PWD/sujou.txt"; fi
+if [ -n "$FAKE_DSH_TOUCH_FILE" ]; then printf 'y\n' >> "$PWD/$FAKE_DSH_TOUCH_FILE"; fi
 if [ "${FAKE_DSH_EMPTY:-0}" = "1" ]; then
   text=""
 else
   text="${FAKE_DSH_FINAL_TEXT:-Relatório final: ok}"
 fi
 key="${FAKE_DSH_TEXT_KEY:-text}"
-if [ "$FAKE_DSH_NO_SESSION" = "1" ]; then
-  printf '{"type":"final","reason":{"kind":"completed"},"%s":"%s"}\n' "$key" "$text"
+if [ "${FAKE_DSH_NO_REASON:-0}" = "1" ]; then
+  reason_json=""
 else
-  printf '{"type":"session","sessionId":"%s","cwd":"%s"}\n' "$sid" "$PWD"
-  printf '{"type":"final","sessionId":"%s","reason":{"kind":"completed"},"%s":"%s"}\n' "$sid" "$key" "$text"
+  reason_json="\"reason\":{\"kind\":\"${FAKE_DSH_REASON_KIND:-completed}\"},"
+fi
+if [ "${FAKE_DSH_CONTENT_BLOCKS:-0}" = "1" ]; then
+  payload_json="\"content\":[{\"type\":\"text\",\"text\":\"${text}\"},{\"type\":\"tool_use\",\"text\":\"ignorado\"},{\"type\":\"text\",\"text\":\" final\"}]"
+else
+  payload_json="\"${key}\":\"${text}\""
+fi
+if [ "$FAKE_DSH_NO_SESSION" = "1" ]; then
+  printf '{"type":"final",%s%s}\n' "$reason_json" "$payload_json"
+else
+  if [ "$FAKE_DSH_SESSION_FIRST" != "1" ]; then
+    printf '{"type":"session","sessionId":"%s","cwd":"%s"}\n' "$sid" "$PWD"
+  fi
+  printf '{"type":"final","sessionId":"%s",%s%s}\n' "$sid" "$reason_json" "$payload_json"
 fi
 printf '{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":5,"cacheWriteTokens":1}}\n'
 if [ "${FAKE_DSH_EXIT:-0}" != "0" ]; then exit "$FAKE_DSH_EXIT"; fi
@@ -81,6 +99,8 @@ class RunnerTestBase(unittest.TestCase):
             subprocess.run(["git", "-C", str(self.wt), *cmd], check=True)
         self.prompt = self.tmp / "prompt.md"
         self.prompt.write_text("implemente a unidade", encoding="utf-8")
+        self.patch = self.tmp / "model.patch.yml"
+        self.patch.write_text("[]\n", encoding="utf-8")
         os.environ["SKIPPER_DSH"] = str(fake)
         os.environ["FAKE_DSH_LOG"] = str(self.calls_log)
         os.environ["FAKE_DSH_SESSION_ID"] = SID
@@ -117,6 +137,8 @@ class RunnerTestBase(unittest.TestCase):
         ]
         if model is not None:
             argv += ["--model", model, "--effort", effort]
+        if "--patch" not in extra:
+            argv += ["--patch", str(self.patch)]
         argv += list(extra)
         return self.call("run", *argv)
 
@@ -194,13 +216,14 @@ class ImplementerTests(RunnerTestBase):
         self.assertEqual(self.calls(), [])
         self.assertFalse(out_dir.exists())
         self.assertIn("--permission-mode", out["argv"])
+        self.assertEqual(out["argv"][out["argv"].index("--patch") + 1], str(self.patch))
         self.assertNotIn("implemente a unidade", " ".join(out["argv"]))
 
     def test_invalid_explicit_model_effort_and_patch_fail_usage(self):
         cases = (
-            (MODEL, "turbo", []),
-            ("muse-ember-1.1", "max", []),
-            (None, "max", []),
+            (MODEL, "turbo", ["--patch", str(self.patch)]),
+            ("muse-ember-1.1", "max", ["--patch", str(self.patch)]),
+            (None, "max", ["--patch", str(self.patch)]),
             (MODEL, "max", ["--patch", str(self.tmp / "nao-existe.yml")]),
         )
         for model, effort, extra in cases:
@@ -233,6 +256,13 @@ class ReadOnlyTests(RunnerTestBase):
         self.assertEqual(ev["argv"][ev["argv"].index("--permission-mode") + 1], "read-only")
         self.assertEqual(ev["argv"][ev["argv"].index("--approval-policy") + 1], "never")
         self.assertNotIn("--session-id", ev["argv"])
+        self.assertNotIn("--add-dir", ev["argv"])
+        common = subprocess.run(
+            ["git", "-C", str(self.wt), "rev-parse", "--path-format=absolute",
+             "--git-common-dir"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertNotIn(common, ev["argv"])
         self.assertEqual(ev["sessionId"], SID)
         self.assertEqual(ev["status"], "completed")
 
@@ -254,6 +284,34 @@ class ReadOnlyTests(RunnerTestBase):
         self.assertTrue(any("somente leitura" in p for p in ev["problems"]))
         self.assertEqual(ev["git_before"]["dirty_files"], 0)
         self.assertGreater(ev["git"]["dirty_files"], 0)
+
+    def test_reviewer_rejects_add_dir_and_detects_edit_in_already_dirty_file(self):
+        extra_dir = self.tmp / "extra"
+        extra_dir.mkdir()
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high",
+                                  "--add-dir", str(extra_dir))
+        self.assertEqual(code, 2)
+        self.assertEqual(out["status"], "usage")
+        self.assertIn("--add-dir", out["error"])
+        self.assertEqual(self.calls(), [])
+
+        tracked = self.wt / "foo.txt"
+        tracked.write_text("um\n", encoding="utf-8")
+        git = ["git", "-C", str(self.wt), "-c", "user.email=a@b", "-c", "user.name=a"]
+        subprocess.run([*git, "add", "foo.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "foo"], check=True)
+        tracked.write_text("dois\n", encoding="utf-8")
+        os.environ["FAKE_DSH_TOUCH_FILE"] = "foo.txt"
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out["worktree_changed"])
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertEqual(ev["git_before"]["dirty_files"], 1)
+        self.assertEqual(ev["git"]["dirty_files"], 1)
+        self.assertEqual(ev["git_before"]["dirty_paths"], ev["git"]["dirty_paths"])
+        self.assertNotEqual(ev["git_before"]["dirty_hashes"],
+                            ev["git"]["dirty_hashes"])
+        self.assertTrue(any("somente leitura" in p for p in ev["problems"]))
 
 
 class FailureTests(RunnerTestBase):
@@ -300,6 +358,48 @@ class FailureTests(RunnerTestBase):
         self.assertIsNone(ev["sessionId"])
         self.assertTrue(any("sessionId" in p for p in ev["problems"]))
 
+    def test_final_requires_reason_kind_completed(self):
+        os.environ["FAKE_DSH_REASON_KIND"] = "cancelled"
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high")
+        self.assertEqual(code, 1)
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertFalse(ev["verification"]["match"])
+        self.assertTrue(any("reason.kind='cancelled'" in p for p in ev["problems"]))
+
+        os.environ.pop("FAKE_DSH_REASON_KIND")
+        os.environ["FAKE_DSH_NO_REASON"] = "1"
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high")
+        self.assertEqual(code, 1)
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertFalse(ev["verification"]["match"])
+        self.assertTrue(any("reason.kind=None" in p for p in ev["problems"]))
+
+    def test_timeout_preserves_partial_stream_and_fails(self):
+        os.environ["FAKE_DSH_SESSION_FIRST"] = "1"
+        os.environ["FAKE_DSH_SLEEP"] = "2"
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high",
+                                  "--timeout-minutes", "0.01")
+        self.assertEqual(code, 1, out)
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertEqual(ev["status"], "failed")
+        self.assertEqual(ev["sessionId"], SID)
+        self.assertFalse(ev["verification"]["match"])
+        self.assertTrue(any("timeout" in p for p in ev["problems"]))
+        self.assertTrue(any("sem evento final" in p for p in ev["problems"]))
+        events = Path(out["events"]).read_text(encoding="utf-8")
+        self.assertIn('"type":"session"', events)
+        self.assertNotIn('"type":"final"', events)
+        self.assertEqual(Path(out["report"]).read_text(encoding="utf-8"), "")
+
+    def test_final_content_as_text_blocks(self):
+        os.environ["FAKE_DSH_CONTENT_BLOCKS"] = "1"
+        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high")
+        self.assertEqual(code, 0, out)
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertEqual(ev["final_text"], "Relatório final: ok final")
+        self.assertEqual(Path(out["report"]).read_text(encoding="utf-8"),
+                         "Relatório final: ok final")
+
 
 class DeliveryAndProfileTests(RunnerTestBase):
     def test_delivery_file_outputs_final_result(self):
@@ -319,14 +419,18 @@ class DeliveryAndProfileTests(RunnerTestBase):
         self.assertEqual(result["final_text"], "Relatório final: ok")
         self.assertEqual(result["sessionId"], SID)
 
+        before = len(self.calls())
         bad = self.tmp / "bad-delivery.json"
         bad.write_text("não é json", encoding="utf-8")
-        before = len(self.calls())
-        code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high",
-                                  "--delivery-file", str(bad))
-        self.assertEqual(code, 2)
-        self.assertEqual(out["status"], "usage")
-        self.assertEqual(len(self.calls()), before)
+        bad_list = self.tmp / "list-delivery.json"
+        bad_list.write_text("[1, 2]\n", encoding="utf-8")
+        for path in (bad, bad_list, self.tmp / "missing-delivery.json"):
+            with self.subTest(delivery=str(path)):
+                code, out = self.run_args("reviewer", self.tmp / "ev", REVIEW_MODEL, "high",
+                                          "--delivery-file", str(path))
+                self.assertEqual(code, 2)
+                self.assertEqual(out["status"], "usage")
+                self.assertEqual(len(self.calls()), before)
 
     def test_profile_valid_invalid_and_family(self):
         self.assertIn("dsh", sk_profiles.RUNNERS)
@@ -419,6 +523,42 @@ class DeliveryAndProfileTests(RunnerTestBase):
         self.assertEqual(code, 2)
         self.assertEqual(out["status"], "usage")
 
+        code, out = self.call("probe", "--run", str(run), "--role", "reviewer")
+        self.assertEqual(code, 2)
+        self.assertEqual(out["status"], "usage")
+        self.assertIn("--patch", out["error"])
+        code, out = self.call("probe", "--run", str(run), "--role", "reviewer",
+                              "--patch", str(self.patch))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["status"], "ok")
+
+    def test_patch_required_for_run_and_probe_with_model_or_effort(self):
+        out_dir = self.tmp / "ev"
+        base = [
+            "run", "--role", "reviewer", "--unit", "US-001", "--worktree", str(self.wt),
+            "--prompt-file", str(self.prompt), "--out-dir", str(out_dir),
+            "--model", REVIEW_MODEL, "--effort", "high",
+        ]
+        code, out = self.call(*base)
+        self.assertEqual(code, 2)
+        self.assertEqual(out["status"], "usage")
+        self.assertIn("--patch", out["error"])
+        self.assertEqual(self.calls(), [])
+
+        code, out = self.call("probe", "--model", MODEL, "--effort", "max")
+        self.assertEqual(code, 2)
+        self.assertEqual(out["status"], "usage")
+        self.assertIn("--patch", out["error"])
+        code, out = self.call("probe", "--effort", "max")
+        self.assertEqual(code, 2)
+        self.assertEqual(out["status"], "usage")
+        self.assertEqual(self.calls(), [])
+
+        code, out = self.call("probe")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["status"], "ok")
+        self.assertNotIn("--patch", self.calls()[0])
+
     def test_probe_checks_binary_and_minimal_execution(self):
         patch = self.tmp / "probe.patch.yml"
         patch.write_text("[]\n", encoding="utf-8")
@@ -438,17 +578,20 @@ class DeliveryAndProfileTests(RunnerTestBase):
                          dr.PROBE_PROMPT)
 
         os.environ["FAKE_DSH_NO_FINAL"] = "1"
-        code, out = self.call("probe", "--model", MODEL, "--effort", "max")
+        code, out = self.call("probe", "--model", MODEL, "--effort", "max",
+                              "--patch", str(patch))
         self.assertEqual(code, 1)
         self.assertEqual(out["status"], "failed")
         self.assertIn("sem evento final", out["error"])
 
         os.environ["SKIPPER_DSH"] = str(self.tmp / "missing-dsh")
-        code, out = self.call("probe", "--model", MODEL, "--effort", "max")
+        code, out = self.call("probe", "--model", MODEL, "--effort", "max",
+                              "--patch", str(patch))
         self.assertEqual(code, 2)
         self.assertEqual(out["status"], "usage")
 
-        code, out = self.call("probe", "--model", MODEL, "--effort", "turbo")
+        code, out = self.call("probe", "--model", MODEL, "--effort", "turbo",
+                              "--patch", str(patch))
         self.assertEqual(code, 2)
         self.assertEqual(out["status"], "usage")
 

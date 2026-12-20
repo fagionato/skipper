@@ -9,17 +9,21 @@ antes/depois, consumo agregado (parser de `sk_metrics`) e problemas. Implementad
 em `--permission-mode workspace-write`; `--session-id` continua a sessão do implementador numa
 correção. Revisor e árbitro rodam em `--permission-mode read-only`, sempre em sessão nova
 (`--session-id` é recusado), e a execução **falha** se HEAD, branch ou arquivos sujos da worktree
-mudarem. `--add-dir` recebe automaticamente o `git-common-dir`. `--delivery-file` gera o JSON de
-resultado aceito por `review-final --finish` (revisão final Android), como no runner Antigravity.
-`probe` confere o `dsh` instalado e uma execução mínima.
+mudarem. No modo `workspace-write`, `--add-dir` recebe automaticamente o `git-common-dir`; nos papéis
+somente leitura nenhum `--add-dir` é passado (e `--add-dir` explícito é recusado). `--patch` é
+obrigatório no `run` e no `probe` com modelo/esforço (o DSH headless só aplica modelo/esforço
+pelo overlay). `--delivery-file` gera o JSON de resultado aceito por `review-final --finish`
+(revisão final Android), como no runner Antigravity. `probe` confere o `dsh` instalado e uma
+execução mínima.
 
 Limites conhecidos (ver `references/runner-dsh.md`): o DSH headless não recebe modelo/esforço
 por flag; quem aplica o modelo real é o overlay `--patch` passado como parâmetro/config, e a
-verificação registra o modelo/esforço **pedidos** + evento `final` concluído. Não há guarda de
-cota. Somente biblioteca padrão.
+verificação registra o modelo/esforço **pedidos** + evento `final` concluído (`match` só é
+verdadeiro com overlay aplicado). Não há guarda de cota. Somente biblioteca padrão.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -96,8 +100,12 @@ def resolve_profile(args, optional=False):
     return model, effort
 
 
-def resolve_patch(raw):
+def resolve_patch(raw, required=False):
     if not raw:
+        if required:
+            raise Usage(
+                "--patch é obrigatório: o DSH headless só aplica modelo/esforço pelo overlay"
+            )
         return None
     path = Path(raw).expanduser()
     if not path.is_absolute():
@@ -128,6 +136,36 @@ def add_dirs_for(worktree, extra):
     return dirs
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    try:
+        if path.is_symlink():
+            digest.update(b"symlink\0")
+            digest.update(os.readlink(path).encode("utf-8", "surrogateescape"))
+        elif path.is_file():
+            digest.update(b"file\0")
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(65536), b""):
+                    digest.update(chunk)
+        elif path.exists():
+            digest.update(b"other\0")
+        else:
+            digest.update(b"missing\0")
+    except OSError as exc:
+        digest.update(f"error\0{exc.errno}\0".encode("utf-8"))
+    return digest.hexdigest()
+
+
+def dirty_hashes(worktree):
+    root = Path(worktree)
+    tracked = git(worktree, "diff", "--name-only", "-z", "--no-renames", "HEAD")
+    untracked = git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
+    paths = sorted(
+        {item for item in (*tracked.split("\0"), *untracked.split("\0")) if item}
+    )
+    return {rel: file_digest(root / rel) for rel in paths}
+
+
 def snapshot(worktree):
     dirty = [line for line in git(
         worktree, "status", "--porcelain", "--untracked-files=all"
@@ -137,6 +175,7 @@ def snapshot(worktree):
         "branch": git(worktree, "rev-parse", "--abbrev-ref", "HEAD"),
         "dirty_files": len(dirty),
         "dirty_paths": dirty,
+        "dirty_hashes": dirty_hashes(worktree),
     }
 
 
@@ -241,11 +280,10 @@ def analyze_events(stdout, require_session=True):
     else:
         if not final_text.strip():
             problems.append("relatório final vazio (evento final sem text/content)")
-        if "reason" in final:
-            reason = final.get("reason")
-            kind = reason.get("kind") if isinstance(reason, dict) else None
-            if kind != "completed":
-                problems.append(f"evento final não concluiu (reason.kind={kind!r})")
+        reason = final.get("reason")
+        kind = reason.get("kind") if isinstance(reason, dict) else None
+        if kind != "completed":
+            problems.append(f"evento final não concluiu (reason.kind={kind!r})")
     if require_session and not session_id:
         problems.append("sem sessionId/session_id nos eventos do dsh")
     samples = sk_metrics.parse_dsh_events((stdout or "").splitlines())
@@ -294,6 +332,11 @@ def cmd_run(args):
         raise Usage(
             "revisor/árbitro roda em sessão nova: --session-id só no implementador/corretor"
         )
+    if read_only and args.add_dir:
+        raise Usage(
+            "--add-dir não se aplica a papel somente leitura "
+            "(modo read-only não recebe diretórios adicionais)"
+        )
     if args.session_id is not None and not args.session_id.strip():
         raise Usage("--session-id não pode ser vazio")
     model, effort = resolve_profile(args)
@@ -306,9 +349,9 @@ def cmd_run(args):
         raise Usage(f"prompt ilegível: {exc}") from exc
     if not prompt.strip():
         raise Usage("prompt vazio")
-    patch = resolve_patch(args.patch)
+    patch = resolve_patch(args.patch, required=True)
     mode = READ_MODE if read_only else WRITE_MODE
-    dirs = add_dirs_for(worktree, args.add_dir)
+    dirs = [] if read_only else add_dirs_for(worktree, args.add_dir)
     dsh = dsh_bin()
     argv = build_argv(dsh, mode, patch, dirs, None if read_only else args.session_id)
     timeout_s = args.timeout_minutes * 60
@@ -364,9 +407,10 @@ def cmd_run(args):
         "git": after,
         "usage": analysis["usage"],
         "usage_samples": analysis["usage_samples"],
-        # O stream do DSH não informa o modelo efetivo: verificamos o pedido + final concluído.
+        # O stream do DSH não informa o modelo efetivo: verificamos o pedido + final concluído,
+        # sempre com overlay --patch aplicado (sem patch não há match).
         "verification": {
-            "match": ok,
+            "match": ok and bool(patch),
             "method": "requested-model+dsh-final",
             "model": model,
             "effort": effort,
@@ -407,7 +451,7 @@ def cmd_probe(args):
     if args.timeout_minutes is None or args.timeout_minutes <= 0:
         raise Usage("--timeout-minutes deve ser maior que zero")
     model, effort = resolve_profile(args, optional=True)
-    patch = resolve_patch(args.patch)
+    patch = resolve_patch(args.patch, required=model is not None)
     dsh = dsh_bin()
     timeout_s = args.timeout_minutes * 60
     cwd = None
