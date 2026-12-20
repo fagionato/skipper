@@ -845,6 +845,12 @@ def terminate(proc):
 # ---------------------------------------------------------------- perfil e sessão
 
 
+def check_model(model, effort):
+    variant = effort or ""
+    if not MODEL_ID.fullmatch(str(model or "")) or not VARIANT_ID.fullmatch(variant):
+        raise Usage("modelo precisa de provider/model e variante simples")
+
+
 def resolve_profile(args):
     if bool(args.run) == bool(args.model):
         raise Usage(
@@ -885,8 +891,7 @@ def resolve_profile(args):
         model, variant = expected["model"], expected["effort"]
     else:
         model, variant = args.model, args.variant or ""
-    if not MODEL_ID.fullmatch(model) or not VARIANT_ID.fullmatch(variant):
-        raise Usage("modelo precisa de provider/model e variante simples")
+    check_model(model, variant)
     return model, variant
 
 

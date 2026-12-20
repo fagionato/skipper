@@ -59,6 +59,14 @@ def nfc(value):
 # ---------------------------------------------------------------- perfil
 
 
+def check_model(model, effort):
+    if model != MODEL or effort not in EFFORTS:
+        raise Usage(
+            f"runner Muse executa só {MODEL} com esforço em {', '.join(EFFORTS)} "
+            "(comando headless validado); ajuste o perfil do papel"
+        )
+
+
 def resolve_profile(args):
     """Modelo/esforço do papel: do perfil confirmado do run (Codex/Claude) ou explícitos."""
     if bool(args.run) == bool(args.model):
@@ -103,11 +111,7 @@ def resolve_profile(args):
     else:
         model = args.model
         effort = args.effort or EFFORT
-    if model != MODEL or effort not in EFFORTS:
-        raise Usage(
-            f"runner Muse executa só {MODEL} com esforço em {', '.join(EFFORTS)} "
-            "(comando headless validado); ajuste o perfil do papel"
-        )
+    check_model(model, effort)
     return model, effort
 
 

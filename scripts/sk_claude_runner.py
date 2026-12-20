@@ -92,6 +92,11 @@ def arbiter_expected(run, risk):
     return spec
 
 
+def check_model(model, effort):
+    if not MODEL_ID.fullmatch(str(model or "")) or effort not in EFFORTS:
+        raise Usage(f"modelo Claude sem provider (ex.: claude-sonnet-5-5) e esforço em {', '.join(EFFORTS)}")
+
+
 def resolve_profile(args):
     if bool(args.run) == bool(args.model):
         raise Usage("informe --run (perfil confirmado do run) ou --model (explícito), não os dois")
@@ -100,8 +105,7 @@ def resolve_profile(args):
         model, effort = expected.get("model") or "", expected.get("effort") or ""
     else:
         model, effort = args.model, args.effort or ""
-    if not MODEL_ID.fullmatch(model) or effort not in EFFORTS:
-        raise Usage(f"modelo Claude sem provider (ex.: claude-sonnet-5-5) e esforço em {', '.join(EFFORTS)}")
+    check_model(model, effort)
     return model, effort
 
 
