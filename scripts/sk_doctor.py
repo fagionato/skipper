@@ -3020,24 +3020,6 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
         )
 
     if ident == "review_mode":
-        by_platform = _get_dotted(current_source, "delivery.by_platform")
-        if not isinstance(by_platform, dict):
-            by_platform = _get_dotted(proposal, "delivery.by_platform")
-        android_cfg = _get_dotted(current_source, "delivery.android")
-        if not isinstance(android_cfg, dict):
-            android_cfg = _get_dotted(proposal, "delivery.android")
-        android_table = isinstance(android_cfg, dict) and any(
-            bool(android_cfg.get(key))
-            for key in ("each_sha", "candidate", "integration", "device")
-        )
-        android_candidate = (
-            (
-                isinstance(by_platform, dict)
-                and any(str(val) == "android_candidate" for val in by_platform.values())
-            )
-            or android_table
-            or bool(detected["platforms"].get("android"))
-        )
         options = [
             {
                 "value": "convergence",
@@ -3056,23 +3038,20 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
                 ),
             },
         ]
-        rec = "budget" if android_candidate else "convergence"
+        rec = "convergence"
         reason = (
-            "o padrão do Skipper é o review inteligente (convergence), mas este repositório usa "
-            "Android/android_candidate — na v1 Android e bugs em etapas usam budget até a D18 "
-            "(também existe o modo opcional shadow para observação sem bloquear)"
-            if android_candidate
-            else "o padrão do Skipper é o review inteligente (convergence); escolha budget se "
-            "preferir o fluxo fixo de 2 rodadas com aprovação manual das rodadas extras "
+            "o padrão do Skipper é o review inteligente (convergence) em todos os fluxos "
+            "(unidade regular, Android e bugs em etapas); escolha budget se preferir o fluxo "
+            "fixo de 2 rodadas com aprovação manual das rodadas extras "
             "(também existe o modo opcional shadow para observação sem bloquear)"
         )
         return _question(
             "review_mode",
             "Qual modo de code review usar? O padrão é o review inteligente (convergence): "
             "libera rodadas extras quando o ciclo converge e aciona disjuntor estrutural + árbitro "
-            "se houver sinal de remendo. A alternativa é o review fixo (budget): 2 rodadas e "
-            "aprovação manual sua para cada rodada extra. (Android e bugs em etapas usam budget "
-            "na v1; o modo opcional shadow só observa sem bloquear.)",
+            "se houver sinal de remendo (unidade regular, Android e bugs em etapas). "
+            "A alternativa é o review fixo (budget): 2 rodadas e aprovação manual sua para cada "
+            "rodada extra. (O modo opcional shadow só observa sem bloquear.)",
             options, rec, "delivery.review_mode",
             [
                 "delivery.review_mode", "delivery.review_budget",

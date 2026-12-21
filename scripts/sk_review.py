@@ -1013,6 +1013,29 @@ def apply_triage(
         )
     ]
     findings.extend(copy.deepcopy(projected))
+    if "#" in review_key:
+        step_id = review_key.split("#", 1)[1]
+        plan = unit.get("execution_plan") if isinstance(unit, dict) else None
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        step_item = next(
+            (s for s in steps or [] if isinstance(s, dict) and s.get("id") == step_id),
+            None,
+        )
+        if step_item is not None:
+            step_findings = step_item.get("findings")
+            if not isinstance(step_findings, list):
+                step_findings = []
+                step_item["findings"] = step_findings
+            step_findings[:] = [
+                existing
+                for existing in step_findings
+                if not (
+                    isinstance(existing, dict)
+                    and existing.get("round") == round_no
+                    and str(existing.get("id")) in ids
+                )
+            ]
+            step_findings.extend(copy.deepcopy(projected))
     signals = []
     structural = [
         item
@@ -3369,6 +3392,256 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--unit", required=True)
     item.add_argument("--key")
     return parser
+
+
+def record_final_review(
+    state: dict,
+    unit_id: str,
+    config,
+    round_no: int,
+    verdict: str,
+    findings_structured: list[dict],
+    head_sha: str | None,
+    now: str,
+    *,
+    review_id: str | None = None,
+    short_circuit: bool = False,
+) -> dict:
+    """Registra uma revisão final Android concluída em `state['reviews']['<ID>#final']`."""
+    key = f"{unit_id}#final"
+    _, entry = _entry(state, unit_id, now, key=key)
+    cycle = _cycle(entry)
+    record = _find_round(cycle, round_no)
+    if record is None:
+        record = {
+            "round": round_no,
+            "cycle": cycle["cycle"],
+            "status": "completed",
+            "reserved_at": now,
+            "bound_at": now,
+            "completed_at": now,
+            "reviewer_id": f"final-{review_id}" if review_id else f"final-r{round_no}",
+            "head_sha": head_sha,
+            "result": "approved" if verdict == "APROVAR" else "changes",
+            "verdict": verdict,
+            "audit_mode": "full",
+            "short_circuit": bool(short_circuit),
+            "findings_structured": copy.deepcopy(findings_structured),
+            "review_mode": review_mode(config),
+            "review_id": review_id,
+        }
+        cycle.setdefault("rounds", []).append(record)
+    else:
+        record.update(
+            status="completed",
+            completed_at=now,
+            head_sha=head_sha or record.get("head_sha"),
+            result="approved" if verdict == "APROVAR" else "changes",
+            verdict=verdict,
+            audit_mode="full",
+            short_circuit=bool(short_circuit),
+            findings_structured=copy.deepcopy(findings_structured),
+            review_id=review_id or record.get("review_id"),
+        )
+    signals = []
+    structural = [
+        item["id"]
+        for item in findings_structured
+        if "estrutural" in (item.get("tags") or [])
+        and item.get("severity") in ("blocker", "major")
+    ]
+    if structural:
+        signals.append("B1")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B1",
+            round_no,
+            now,
+            key=key,
+            head_sha=head_sha,
+            finding_ids=structural,
+            detail="achado blocker/major [estrutural] na revisão final Android",
+        )
+    recurrences = _recurrence_ids(cycle, round_no, findings_structured)
+    if recurrences:
+        signals.append("B3")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B3",
+            round_no,
+            now,
+            key=key,
+            head_sha=head_sha,
+            finding_ids=recurrences,
+            detail="recorrência de nao_fechado com parent nao_fechado na revisão final Android",
+        )
+    record["breaker_signals"] = sorted(signals)
+    return {
+        "key": key,
+        "cycle": cycle["cycle"],
+        "round": round_no,
+        "signals": signals,
+        "audit_mode": "full",
+    }
+
+
+def record_final_triage(
+    state: dict,
+    unit_id: str,
+    config,
+    round_no: int,
+    findings: list[dict],
+    head_sha: str | None,
+    now: str,
+) -> dict:
+    """Espelha a triagem única Android (final + rodada 1 + test-gate) deduplicada em `<ID>#final`."""
+    key = f"{unit_id}#final"
+    _, entry = _entry(state, unit_id, now, key=key)
+    cycle = _cycle(entry)
+    record = _find_round(cycle, round_no)
+    if record is None:
+        record = {
+            "round": round_no,
+            "cycle": cycle["cycle"],
+            "status": "completed",
+            "reserved_at": now,
+            "bound_at": now,
+            "completed_at": now,
+            "head_sha": head_sha,
+            "audit_mode": "full",
+            "findings_structured": [],
+            "review_mode": review_mode(config),
+        }
+        cycle.setdefault("rounds", []).append(record)
+    # Deduplica achados por (id) quando presente ou por (ref, severity) entre fontes.
+    seen = set()
+    projected = []
+    structured = list(record.get("findings_structured") or [])
+    structured_by_id = {
+        str(item.get("id")): item for item in structured if isinstance(item, dict) and item.get("id")
+    }
+    structured_refs = {
+        (str(item.get("file") or ""), item.get("line"), str(item.get("severity") or ""))
+        for item in structured
+        if isinstance(item, dict)
+    }
+    next_idx = len(structured) + 1
+    for item in findings or []:
+        if not isinstance(item, dict):
+            continue
+        fid = str(item.get("id") or "").strip()
+        ref = str(item.get("ref") or "").strip()
+        severity = str(item.get("severity") or "").strip().lower()
+        dedup_key = ("id", fid) if fid else ("ref", ref, severity)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        tags = list(item.get("tags") or []) if isinstance(item.get("tags"), list) else []
+        if not fid:
+            fid = f"R{round_no}-{next_idx}"
+            next_idx += 1
+        entry_out = {
+            "id": fid,
+            "round": round_no,
+            "cycle": cycle["cycle"],
+            "reported_severity": structured_by_id.get(fid, {}).get("severity", severity),
+            "severity": severity,
+            "ref": ref,
+            "verdict": item.get("verdict"),
+            "motivo": item.get("motivo"),
+            "tags": tags,
+            "parent": item.get("parent"),
+            "out_of_scope": bool(item.get("out_of_scope", False)),
+            "source": "review-final-triage",
+        }
+        if "arbiter" in item:
+            entry_out["arbiter"] = item["arbiter"]
+        projected.append(entry_out)
+        # Inclui bloqueios de test-gate ou achados extras não presentes no JSON final.
+        if ref.startswith("test-gate:") and fid not in structured_by_id:
+            structured.append(
+                {
+                    "id": fid,
+                    "severity": severity or "blocker",
+                    "file": ref,
+                    "line": 1,
+                    "tags": tags if tags else (["novo"] if round_no >= 2 else []),
+                    "parent": None,
+                    "out_of_scope": False,
+                }
+            )
+            structured_by_id[fid] = structured[-1]
+        elif fid not in structured_by_id and ":" in ref:
+            file_part, line_part = ref.rsplit(":", 1)
+            line_no = int(line_part) if line_part.isdigit() and int(line_part) > 0 else 1
+            if (file_part, line_no, severity) not in structured_refs:
+                structured.append(
+                    {
+                        "id": fid,
+                        "severity": severity,
+                        "file": file_part or ref,
+                        "line": line_no,
+                        "tags": tags if tags else (["novo"] if round_no >= 2 else []),
+                        "parent": item.get("parent"),
+                        "out_of_scope": bool(item.get("out_of_scope", False)),
+                    }
+                )
+                structured_by_id[fid] = structured[-1]
+                structured_refs.add((file_part, line_no, severity))
+    record["findings_structured"] = structured
+    record["triage"] = {
+        "round": round_no,
+        "cycle": cycle["cycle"],
+        "triaged_at": now,
+        "findings": projected,
+    }
+    signals = []
+    structural = [
+        item["id"]
+        for item in projected
+        if "estrutural" in (item.get("tags") or [])
+        and item.get("severity") in ("blocker", "major")
+    ]
+    if structural:
+        signals.append("B1")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B1",
+            round_no,
+            now,
+            key=key,
+            head_sha=head_sha,
+            finding_ids=structural,
+            detail="achado blocker/major [estrutural] na triagem final Android",
+        )
+    recurrences = _recurrence_ids(cycle, round_no, structured)
+    if recurrences:
+        signals.append("B3")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B3",
+            round_no,
+            now,
+            key=key,
+            head_sha=head_sha,
+            finding_ids=recurrences,
+            detail="recorrência na triagem final Android",
+        )
+    return {
+        "key": key,
+        "cycle": cycle["cycle"],
+        "round": round_no,
+        "findings": projected,
+        "signals": signals,
+    }
 
 
 def main(argv=None) -> int:

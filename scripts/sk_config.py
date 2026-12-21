@@ -979,34 +979,15 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_bran
     by_platform = _profile_map(
         delivery_raw.get("by_platform"), "delivery.by_platform", path
     )
-    android_probe = delivery_raw.get("android")
-    has_android_table = isinstance(android_probe, dict) and any(
-        bool(android_probe.get(key))
-        for key in ("each_sha", "candidate", "integration", "device")
-    )
     explicit_mode = (
         "review_mode" in delivery_raw and delivery_raw.get("review_mode") is not None
     )
-    has_android_candidate = (
-        any(str(value) == "android_candidate" for value in by_platform.values())
-        or has_android_table
-    )
-    default_mode = (
-        "budget" if (not explicit_mode and has_android_candidate) else DEFAULT_DELIVERY_REVIEW_MODE
-    )
-    if not explicit_mode and has_android_candidate:
-        print(
-            f"sk_config: aviso: delivery.review_mode omitido em {path} com "
-            "android_candidate; usando 'budget' até a D18 "
-            "(review inteligente ainda é só unidade regular)",
-            file=sys.stderr,
-        )
     review_mode = _delivery_choice(
         delivery_raw.get("review_mode"),
         "delivery.review_mode",
         path,
         REVIEW_MODES,
-        default_mode,
+        DEFAULT_DELIVERY_REVIEW_MODE,
     )
     review_hard_cap = _positive_int(
         delivery_raw.get("review_hard_cap"),

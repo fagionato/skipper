@@ -57,11 +57,12 @@ class ReviewReportNamingTests(Base):
         super().setUp()
         cfg = self.can / ".skipper.toml"
         text = cfg.read_text(encoding="utf-8")
-        if "[delivery]" in text:
-            text = text.replace("[delivery]\n", '[delivery]\nreview_mode = "budget"\n', 1)
-        else:
-            text += '\n[delivery]\nreview_mode = "budget"\n'
-        cfg.write_text(text, encoding="utf-8")
+        if "review_mode" not in text:
+            if "[delivery]" in text:
+                text = text.replace("[delivery]\n", '[delivery]\nreview_mode = "budget"\n', 1)
+            else:
+                text += '\n[delivery]\nreview_mode = "budget"\n'
+            cfg.write_text(text, encoding="utf-8")
 
     def write_review(self, text):
         source = self.root / "relatorio.md"

@@ -493,18 +493,17 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   O resultado do relatório guarda SHA-256 e é imutável; repetir com o mesmo relatório/
   resultado é idempotente, mudar é `review_immutable`.
 - **Modos de revisão (`[delivery] review_mode`):** `"convergence"` ("review inteligente",
-  **padrão** em unidade regular — tabela §3.8: D10 altera D7 nos termos abaixo), `"budget"`
-  (fixo anterior, D7 inalterado; usado automaticamente em Android e etapas de bug sem chave
-  explícita até a D18) e `"shadow"` (opcional: aplica bloco estruturado, `review-triage`,
-  templates novos, `converge`/disjuntores só para registro e aviso; D7 continua decidindo,
-  nada bloqueia). Chaves: `review_budget` (padrão 2), `review_extra_with_author` (padrão
-  `true`), `review_mode` (padrão `"convergence"` em unidade regular), `review_hard_cap`
-  (padrão 5 por ciclo) e `review_total_cap` (padrão 8 por chave somando ciclos);
-  `review_hard_cap >= review_budget` e `review_total_cap >= review_hard_cap` são validados
-  quando o modo não é `budget` ou a chave é declarada. Na v1, `review_mode = "convergence"`
-  **explícito** é recusado no `init` (e no `steps-plan`) para unidade Android, perfil
-  `android_candidate` e etapa de bug (`execution_plan`); sem chave explícita, esses casos
-  caem automaticamente para `"budget"` com aviso (D15/D18).
+  **padrão em todos os fluxos** — unidade regular, Android `android_candidate` em `<ID>#final` e
+  etapas de bug em `<BUG>#<ETAPA>`, D10/D18), `"budget"` (fixo anterior, D7 — 2 rodadas +
+  aprovação manual das extras) e `"shadow"` (opcional: observa/registra sem bloquear, mantendo
+  D7). Chaves: `review_budget` (padrão 2), `review_extra_with_author` (padrão `true`),
+  `review_mode` (padrão `"convergence"`), `review_hard_cap` (padrão 5 por ciclo) e
+  `review_total_cap` (padrão 8 por chave somando ciclos); `review_hard_cap >= review_budget` e
+  `review_total_cap >= review_hard_cap` são validados quando o modo não é `budget` ou a chave é
+  declarada. Em Android, `review-final --finish`/`--triage` usam a chave `<ID>#final` (triagem
+  deduplicada incluindo `test-gate:` e `ESTRUTURAL` abrindo extensão via
+  `sk_delivery.grant_extension`); em etapas de bug, use `review-begin/bind/complete/cancel` com
+  `--unit <BUG>#<ETAPA>` e `sk_unit.py review-report --unit <BUG> --step <ETAPA>`.
 - **Achados estruturados e triagem protegida (D13, modos `shadow`/`convergence`):** o
   relatório do revisor traz a seção obrigatória `## Achados (estruturado)` com um bloco JSON
   (fenced `json` ou JSON puro): lista de `{id, severity, file, line, tags, parent,

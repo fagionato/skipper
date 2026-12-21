@@ -17,6 +17,7 @@ import sk_config
 import sk_delivery
 import sk_opencode_runner
 import sk_merge_lock
+import sk_review
 import sk_state
 import sk_unit
 import sk_unit_core
@@ -1043,17 +1044,59 @@ def _cmd_review_final(ctx, args):
                 "review_evidence_changed",
                 "triagem exige a prova original da revisão final",
             )
-        sk_unit.delivery_update(
-            ctx,
-            lambda state: sk_delivery.triage_review(
-                state,
-                args.triage,
-                findings,
-                args.author_approved,
-                sk_state.now_local(),
-                paired=args.paired_round1,
-            ),
+        effective_mode = sk_review.review_mode(
+            sk_review.apply_state_mode(ctx.config, ctx.state)
         )
+        triage_now = sk_state.now_local()
+
+        def _delivery_target(unit):
+            outer = unit.get("delivery") or sk_delivery.initial()
+            if outer.get("phase") == "merged_pending_validation":
+                validation = (outer.get("integration") or {}).get("validation")
+                if not validation:
+                    raise sk_unit_core.Fail(
+                        "integration_prepare_required",
+                        "rode integration-prepare antes das evidências da integração",
+                    )
+                return outer, validation, True
+            return outer, outer, False
+
+        def do_triage(full_state, unit):
+            outer, dstate, is_inner = _delivery_target(unit)
+            before_json = copy.deepcopy(dstate)
+            try:
+                sk_delivery.triage_review(
+                    dstate,
+                    args.triage,
+                    findings,
+                    args.author_approved,
+                    triage_now,
+                    paired=args.paired_round1,
+                )
+            except sk_delivery.DeliveryError as exc:
+                raise sk_unit_core.Fail(exc.check, exc.detail) from exc
+            if effective_mode in ("shadow", "convergence"):
+                rev_obj = next(
+                    (r for r in dstate.get("reviews") or [] if r.get("id") == args.triage),
+                    {},
+                )
+                rno = int(rev_obj.get("correction_round") or dstate.get("correction_round") or 1)
+                sk_review.record_final_triage(
+                    full_state,
+                    ctx.unit_id,
+                    ctx.config,
+                    rno,
+                    findings,
+                    rev_obj.get("head_sha") or (dstate.get("candidate") or {}).get("identity", {}).get("head_sha"),
+                    triage_now,
+                )
+            if dstate != before_json:
+                sk_delivery.refresh_phase(dstate, ctx.profile.design_review_required(unit))
+                if is_inner:
+                    sk_delivery.touch(outer)
+                unit["delivery"] = outer
+
+        ctx.mutate(do_triage)
         ctx.log(f"triagem final {args.triage}: {json.dumps(findings, ensure_ascii=False)}")
         ctx.out(delivery_phase=ctx.unit["delivery"]["phase"])
         return
@@ -1078,28 +1121,67 @@ def _cmd_review_final(ctx, args):
     if args.start:
         before = sk_unit.snapshot_worktree(ctx.profile.review_worktree(ctx))
         started_at = sk_state.now_local()
+        effective_mode = sk_review.review_mode(
+            sk_review.apply_state_mode(ctx.config, ctx.state)
+        )
+        has_arbiter = sk_review.profile_has_arbiter(ctx.state)
         ticket = {}
+        err_holder = {}
 
-        def begin(state):
-            sk_delivery.import_budget(state, (ctx.unit.get("rounds") or {}).get("review", 0))
-            ticket.update(
-                sk_delivery.begin_review(
-                    state,
-                    started_at,
-                    args.correction_round,
-                    args.author_approved,
-                    approval_state=ctx.state,
-                    approval_unit=ctx.unit_id,
+        def begin(full_state, unit):
+            outer = unit.get("delivery") or sk_delivery.initial()
+            is_inner = outer.get("phase") == "merged_pending_validation"
+            if is_inner:
+                dstate = (outer.get("integration") or {}).get("validation")
+                if not dstate:
+                    raise sk_unit_core.Fail(
+                        "integration_prepare_required",
+                        "rode integration-prepare antes das evidências da integração",
+                    )
+            else:
+                dstate = outer
+            sk_delivery.import_budget(dstate, (unit.get("rounds") or {}).get("review", 0))
+            try:
+                ticket.update(
+                    sk_delivery.begin_review(
+                        dstate,
+                        started_at,
+                        args.correction_round,
+                        args.author_approved,
+                        approval_state=full_state,
+                        approval_unit=ctx.unit_id,
+                        approval_key=f"{ctx.unit_id}#final",
+                        review_mode=effective_mode,
+                        config=ctx.config,
+                        has_arbiter=has_arbiter,
+                        head_sha=before.get("head"),
+                    )
                 )
-            )
+            except sk_delivery.DeliveryError as exc:
+                extra = getattr(exc, "extra", None) or {}
+                if extra.get("waiting_structural"):
+                    full_state["waiting"] = extra.get("waiting")
+                    full_state["error"] = None
+                    err_holder["old_status"] = sk_state.change_status(full_state, "waiting_user")
+                err_holder["exc"] = exc
+                return
             record = next(
-                (r for r in state.get("reviews") or [] if r.get("id") == ticket["id"]),
+                (r for r in dstate.get("reviews") or [] if r.get("id") == ticket["id"]),
                 None,
             )
             if record is not None:
                 record["git_before"] = dict(before)
+            sk_delivery.refresh_phase(dstate, ctx.profile.design_review_required(unit))
+            if is_inner:
+                sk_delivery.touch(outer)
+            unit["delivery"] = outer
 
-        sk_unit.delivery_update(ctx, begin)
+        ctx.mutate(begin)
+        if "exc" in err_holder:
+            exc = err_holder["exc"]
+            if "old_status" in err_holder:
+                sk_state.emit_transition(ctx.state, err_holder["old_status"], ctx.state.get("status"))
+            raise sk_unit_core.Fail(exc.check, exc.detail)
         ctx.out(
             review_id=ticket["id"],
             candidate=sk_unit.evidence_state(ctx.unit)["candidate"],
@@ -1154,6 +1236,50 @@ def _cmd_review_final(ctx, args):
         and unchanged
         and verdict is not None
     )
+    effective_mode = sk_review.review_mode(
+        sk_review.apply_state_mode(ctx.config, ctx.state)
+    )
+    structured_findings = None
+    short_circuit = False
+    if valid and effective_mode in ("shadow", "convergence"):
+        rev_obj = next(
+            (r for r in state.get("reviews") or [] if r.get("id") == args.finish),
+            {},
+        )
+        rno = int(rev_obj.get("correction_round") or state.get("correction_round") or 1)
+        final_entry = (ctx.state.get("reviews") or {}).get(f"{ctx.unit_id}#final")
+        final_cycle = (
+            final_entry["cycles"][-1]
+            if isinstance(final_entry, dict) and final_entry.get("cycles")
+            else {}
+        )
+        prev_record = sk_review._previous_round_record(final_cycle, rno) if final_cycle else None
+        try:
+            structured_findings = sk_review.validate_findings_block(
+                result.get("final_text") or "",
+                rno,
+                verdict=verdict.group(1).upper(),
+                previous_findings=sk_review._findings_from_record(prev_record),
+                accepted_ids=sk_review._accepted_ids_from_triage(prev_record),
+            )
+        except sk_review.ReviewError as exc:
+            if rno == 1 and exc.extra.get("structural_rejection"):
+                now_rej = sk_state.now_local()
+                ctx.mutate(
+                    lambda s, _u: sk_review.record_structural_rejection(
+                        s, ctx.unit_id, rno, now_rej,
+                        key=f"{ctx.unit_id}#final",
+                        detail=exc.detail,
+                        finding_id=exc.extra.get("finding_id"),
+                    )
+                )
+            raise sk_unit_core.Fail("review_findings", exc.detail) from exc
+        short_circuit = bool(
+            rno == 1
+            and structured_findings
+            and all("estrutural" in item.get("tags", []) for item in structured_findings)
+            and any(item.get("severity") in ("blocker", "major") for item in structured_findings)
+        )
     dest = ctx.run_dir / "evidence" / f"final-{args.finish}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and dest.read_bytes() != raw:
@@ -1170,12 +1296,48 @@ def _cmd_review_final(ctx, args):
         "result_file": str(dest),
         "proof_digest": hashlib.sha256(raw).hexdigest(),
     }
-    sk_unit.delivery_update(
-        ctx,
-        lambda state: sk_delivery.finish_review(
-            state, args.finish, proof, sk_state.now_local()
-        ),
-    )
+    finish_now = sk_state.now_local()
+
+    def do_finish(full_state, unit):
+        outer = unit.get("delivery") or sk_delivery.initial()
+        is_inner = outer.get("phase") == "merged_pending_validation"
+        if is_inner:
+            dstate = (outer.get("integration") or {}).get("validation")
+            if not dstate:
+                raise sk_unit_core.Fail(
+                    "integration_prepare_required",
+                    "rode integration-prepare antes das evidências da integração",
+                )
+        else:
+            dstate = outer
+        try:
+            sk_delivery.finish_review(dstate, args.finish, proof, finish_now)
+        except sk_delivery.DeliveryError as exc:
+            raise sk_unit_core.Fail(exc.check, exc.detail) from exc
+        sk_delivery.refresh_phase(dstate, ctx.profile.design_review_required(unit))
+        if is_inner:
+            sk_delivery.touch(outer)
+        unit["delivery"] = outer
+        if valid and structured_findings is not None:
+            rev_obj = next(
+                (r for r in dstate.get("reviews") or [] if r.get("id") == args.finish),
+                {},
+            )
+            rno = int(rev_obj.get("correction_round") or dstate.get("correction_round") or 1)
+            sk_review.record_final_review(
+                full_state,
+                ctx.unit_id,
+                ctx.config,
+                rno,
+                verdict.group(1).upper(),
+                structured_findings,
+                expected["head_sha"],
+                finish_now,
+                review_id=args.finish,
+                short_circuit=short_circuit,
+            )
+
+    ctx.mutate(do_finish)
     ctx.out(
         review=next(r for r in sk_unit.evidence_state(ctx.unit)["reviews"] if r["id"] == args.finish),
         delivery_phase=ctx.unit["delivery"]["phase"],

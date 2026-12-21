@@ -716,22 +716,9 @@ def cmd_steps_plan(args):
         state = load_state(run_dir)
         try:
             config_mode = _state_config(state)
-            current_mode = sk_review.review_mode(config_mode)
+            _ = sk_review.review_mode(config_mode)
         except sk_review.ReviewError as exc:
             die(f"{exc.check}: {exc.detail}")
-        if current_mode == "convergence":
-            canonical = (state.get("repo") or {}).get("canonical_dir")
-            if sk_config.has_explicit_review_mode(canonical):
-                die(
-                    "review_mode = 'convergence' recusado para etapas de bug (execution_plan) "
-                    "nesta v1 (D15/D18); use budget ou shadow"
-                )
-            state["review_mode_override"] = "budget"
-            print(
-                "sk_state: aviso: review_mode padrão 'convergence' ainda não suporta "
-                "etapas de bug (D18); usando 'budget' neste run.",
-                file=sys.stderr,
-            )
         unit = step_unit(state, args.unit)
         previous = unit.get("execution_plan")
         if previous:
@@ -821,32 +808,62 @@ def cmd_step(args):
                 or step.get("pending_author_approval")
                 or ""
             ).strip()
+            existing_entry = (state.get("reviews") or {}).get(stage_key)
+            existing_cycle = (
+                existing_entry["cycles"][-1]
+                if isinstance(existing_entry, dict) and existing_entry.get("cycles")
+                else None
+            )
+            open_round = (
+                sk_review._open_round(existing_cycle)
+                if isinstance(existing_cycle, dict)
+                else None
+            )
+            if open_round is not None:
+                planned = {
+                    "round": open_round["round"],
+                    "extra_author_round": bool(open_round.get("extra_author")),
+                    "author_approval_question_id": open_round.get(
+                        "author_approval_question_id"
+                    ),
+                }
+            else:
+                try:
+                    planned = sk_review.begin(
+                        state,
+                        args.unit,
+                        config,
+                        now_local(),
+                        author_approval=approval or None,
+                        key=stage_key,
+                        legacy_rounds=legacy_rounds,
+                        meta={"stage": step["id"]},
+                        head_sha=_unit_head_sha(state, args.unit),
+                    )
+                except sk_review.ReviewError as exc:
+                    if exc.check == "review_limit":
+                        _record_review_limit(run_dir, state, stage_key, exc)
+                        die(exc.detail)
+                    if exc.extra.get("waiting_structural"):
+                        state["waiting"] = exc.extra.get("waiting")
+                        state["error"] = None
+                        old_status = change_status(state, "waiting_user")
+                        save_state_with_transition(run_dir, state, old_status)
+                        die(f"{exc.check}: {exc.detail}")
+                    if exc.extra.get("persist_state") or exc.extra.get("structural_review"):
+                        save_state(run_dir, state)
+                        die(f"{exc.check}: {exc.detail}")
+                    die(f"{exc.check}: {exc.detail}")
             try:
-                planned = sk_review.begin(
-                    state,
-                    args.unit,
-                    config,
-                    now_local(),
-                    author_approval=approval or None,
-                    key=stage_key,
-                    legacy_rounds=legacy_rounds,
-                    meta={"stage": step["id"]},
-                    head_sha=_unit_head_sha(state, args.unit),
-                )
-            except sk_review.ReviewError as exc:
-                if exc.check == "review_limit":
-                    _record_review_limit(run_dir, state, stage_key, exc)
-                    die(exc.detail)
-                die(f"{exc.check}: {exc.detail}")
-            try:
-                sk_review.bind(
-                    state,
-                    args.unit,
-                    planned["round"],
-                    reviewer,
-                    now_local(),
-                    key=stage_key,
-                )
+                if open_round is None or open_round.get("status") == "reserved":
+                    sk_review.bind(
+                        state,
+                        args.unit,
+                        planned["round"],
+                        reviewer,
+                        now_local(),
+                        key=stage_key,
+                    )
                 sk_review.complete(
                     state,
                     args.unit,
@@ -881,6 +898,15 @@ def cmd_step(args):
                 if exc.check == "review_limit":
                     _record_review_limit(run_dir, state, stage_key, exc)
                     die(exc.detail)
+                if exc.extra.get("waiting_structural"):
+                    state["waiting"] = exc.extra.get("waiting")
+                    state["error"] = None
+                    old_status = change_status(state, "waiting_user")
+                    save_state_with_transition(run_dir, state, old_status)
+                    die(f"{exc.check}: {exc.detail}")
+                if exc.extra.get("persist_state") or exc.extra.get("structural_review"):
+                    save_state(run_dir, state)
+                    die(f"{exc.check}: {exc.detail}")
                 die(f"{exc.check}: {exc.detail}")
             if planned.get("extra_author_round"):
                 step["author_approval"] = approval
@@ -1427,63 +1453,10 @@ def cmd_init(args) -> int:
 
     config_for_mode = loaded_config if loaded_config is not None else sk_config.default_sections()
     try:
-        mode_settings = sk_review.review_settings(config_for_mode)
+        sk_review.review_settings(config_for_mode)
     except sk_review.ReviewError as exc:
         die(str(exc))
-    if mode_settings["mode"] == "convergence":
-        explicit_mode = sk_config.has_explicit_review_mode(args.canonical)
-        offenders = []
-        by_platform = (
-            (config_for_mode.get("delivery") or {}).get("by_platform") or {}
-        )
-        if any(str(value) == "android_candidate" for value in by_platform.values()):
-            offenders.append(
-                "delivery.by_platform aponta para android_candidate"
-            )
-        for unit in queue:
-            uid = unit.get("id")
-            if str(unit.get("platform") or "").strip().lower() == "android":
-                offenders.append(f"{uid}: unidade Android")
-                continue
-            if unit.get("execution_plan") or uid in declared_plans:
-                offenders.append(f"{uid}: etapa de bug (execution_plan)")
-                continue
-            if unit.get("delivery_profile") == "android_candidate":
-                offenders.append(f"{uid}: perfil de entrega android_candidate")
-                continue
-            try:
-                from delivery_profiles import resolve_profile
-
-                platform = str(unit.get("platform") or "").strip()
-                profile_name = resolve_profile(
-                    config_for_mode, unit, platform=platform
-                ).name
-            except Exception as exc:
-                die(
-                    "review_mode = 'convergence': não foi possível resolver o perfil de "
-                    f"entrega da unidade {uid}: {exc} (fail closed)"
-                )
-            if profile_name == "android_candidate":
-                offenders.append(f"{uid}: perfil de entrega android_candidate")
-        if offenders:
-            if explicit_mode:
-                die(
-                    "review_mode = 'convergence' recusado nesta v1 (D15/D18): "
-                    + "; ".join(offenders)
-                    + ". Use review_mode = 'budget' (ou 'shadow') para Android/etapas de bug."
-                )
-            review_mode_override = "budget"
-            print(
-                "sk_state: aviso: review_mode padrão 'convergence' ainda não suporta "
-                "Android/etapas de bug (D18) — "
-                + "; ".join(offenders)
-                + "; usando 'budget' neste run.",
-                file=sys.stderr,
-            )
-        else:
-            review_mode_override = None
-    else:
-        review_mode_override = None
+    review_mode_override = None
 
     configured_root = ""
     if loaded_config is not None:
@@ -1713,6 +1686,33 @@ def _guard_manual_state_update(before: dict, after: dict):
                 f"queue.{uid}.execution_plan.steps.*.rounds: campo protegido; "
                 "use `step`/`review-*`",
             )
+        def step_findings(unit: dict):
+            plan = unit.get("execution_plan") if isinstance(unit, dict) else None
+            steps = plan.get("steps") if isinstance(plan, dict) else None
+            if not isinstance(steps, list):
+                return None
+            return [
+                (
+                    item.get("id", index) if isinstance(item, dict) else index,
+                    item.get("findings") if isinstance(item, dict) else None,
+                )
+                for index, item in enumerate(steps)
+            ]
+
+        if step_findings(old_unit) != step_findings(new_unit):
+            current = current_mode()
+            if mode_error is not None:
+                raise sk_delivery.DeliveryError(
+                    "protected_evidence",
+                    f"queue.{uid}.execution_plan.steps.*.findings: não foi possível validar "
+                    f"review_mode ({mode_error}); alteração manual recusada (fail closed)",
+                )
+            if current in ("shadow", "convergence"):
+                raise sk_delivery.DeliveryError(
+                    "protected_evidence",
+                    f"queue.{uid}.execution_plan.steps.*.findings: campo protegido no modo "
+                    f"{current}; use `review-triage --unit {uid}#<ETAPA> ...`",
+                )
         if old_unit.get("findings") != new_unit.get("findings"):
             current = current_mode()
             if mode_error is not None:
@@ -3014,6 +3014,17 @@ def cmd_resume(args) -> int:
                 diagnosis = structural_result["diagnosis"]
                 fingerprint = structural_result["fingerprint"]
                 review_cycle = structural_result["review_cycle"]
+                if review_key.endswith("#final"):
+                    for candidate in state.get("queue", []):
+                        if (
+                            isinstance(candidate, dict)
+                            and candidate.get("id") == base_unit
+                            and isinstance(candidate.get("delivery"), dict)
+                        ):
+                            sk_delivery.grant_extension(
+                                candidate["delivery"], fingerprint, now, force=True
+                            )
+                            break
         if (
             structural_result is None
             and status == "error"
@@ -3182,10 +3193,21 @@ def _unit_head_sha(state: dict, unit_id: str) -> str | None:
     return value if proc.returncode == 0 and value else None
 
 
+def _split_unit_key(raw_unit: str) -> tuple[str, str | None]:
+    raw = str(raw_unit or "").strip()
+    if "#" in raw:
+        left, right = raw.split("#", 1)
+        if not left.strip() or not right.strip():
+            die("unidade com chave inválida; use ID ou ID#ETAPA")
+        return left.strip(), raw
+    return raw, None
+
+
 def cmd_review_begin(args) -> int:
     run_dir = resolve_run_dir(args)
-    unit_id = str(args.unit or "").strip()
-    if not unit_id:
+    base_unit, review_key = _split_unit_key(args.unit)
+    unit_id = review_key or base_unit
+    if not base_unit:
         die("review-begin exige --unit")
     with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
@@ -3194,11 +3216,12 @@ def cmd_review_begin(args) -> int:
         try:
             result = sk_review.begin(
                 state,
-                unit_id,
+                base_unit,
                 config,
                 now_local(),
                 author_approval=getattr(args, "author_approved", None),
-                head_sha=_unit_head_sha(state, unit_id),
+                key=review_key,
+                head_sha=_unit_head_sha(state, base_unit),
             )
         except sk_review.ReviewError as exc:
             if exc.check == "review_limit":
@@ -3570,15 +3593,16 @@ def cmd_review_structural_block(args) -> int:
 
 def cmd_review_bind(args) -> int:
     run_dir = resolve_run_dir(args)
-    unit_id = str(args.unit or "").strip()
-    if not unit_id:
+    base_unit, review_key = _split_unit_key(args.unit)
+    unit_id = review_key or base_unit
+    if not base_unit:
         die("review-bind exige --unit")
     with file_lock(run_dir):
         state = load_state(run_dir)
         _review_guard_running(state, "review-bind")
         try:
             result = sk_review.bind(
-                state, unit_id, args.round, args.reviewer_id, now_local()
+                state, base_unit, args.round, args.reviewer_id, now_local(), key=review_key
             )
         except sk_review.ReviewError as exc:
             die(f"{exc.check}: {exc.detail}")
@@ -3594,8 +3618,9 @@ def cmd_review_bind(args) -> int:
 
 def cmd_review_complete(args) -> int:
     run_dir = resolve_run_dir(args)
-    unit_id = str(args.unit or "").strip()
-    if not unit_id:
+    base_unit, review_key = _split_unit_key(args.unit)
+    unit_id = review_key or base_unit
+    if not base_unit:
         die("review-complete exige --unit")
     with file_lock(run_dir):
         state = load_state(run_dir)
@@ -3603,11 +3628,12 @@ def cmd_review_complete(args) -> int:
         try:
             result = sk_review.complete(
                 state,
-                unit_id,
+                base_unit,
                 args.round,
                 args.report,
                 args.result,
                 now_local(),
+                key=review_key,
             )
         except sk_review.ReviewError as exc:
             die(f"{exc.check}: {exc.detail}")
@@ -3624,8 +3650,9 @@ def cmd_review_complete(args) -> int:
 
 def cmd_review_cancel(args) -> int:
     run_dir = resolve_run_dir(args)
-    unit_id = str(args.unit or "").strip()
-    if not unit_id:
+    base_unit, review_key = _split_unit_key(args.unit)
+    unit_id = review_key or base_unit
+    if not base_unit:
         die("review-cancel exige --unit")
     with file_lock(run_dir):
         state = load_state(run_dir)
@@ -3633,9 +3660,10 @@ def cmd_review_cancel(args) -> int:
         try:
             result = sk_review.cancel(
                 state,
-                unit_id,
+                base_unit,
                 args.round,
                 now_local(),
+                key=review_key,
                 reason=getattr(args, "reason", None),
             )
         except sk_review.ReviewError as exc:

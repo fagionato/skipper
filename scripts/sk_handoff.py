@@ -251,7 +251,7 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
     mode = _review_mode_value(config)
     new_mode = mode in ("shadow", "convergence")
     round_val = _round_value(vars_map)
-    convergence_mode = new_mode and role != "final_review"
+    convergence_mode = new_mode
     full_round3 = (
         new_mode
         and role in ("reviewer", "reviewer_round")
@@ -259,14 +259,14 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
         and round_val >= 3
     )
     reviewer_round_cond = role == "reviewer_round" and not full_round3
-    reviewer_full = role in ("reviewer", "reviewer_round") and not reviewer_round_cond
+    reviewer_full = role in ("reviewer", "reviewer_round", "final_review") and not reviewer_round_cond
     return {
         "android_candidate": _has_android_candidate(config),
         "reviewer_round": reviewer_round_cond,
         "reviewer_full": reviewer_full,
         "reviewer_full_round3": full_round3,
         "reviewer_needs_tags": (
-            new_mode and role in ("reviewer", "reviewer_round")
+            new_mode and role in ("reviewer", "reviewer_round", "final_review")
             and round_val is not None and round_val >= 2
         ),
         "convergence_mode": convergence_mode,

@@ -51,6 +51,9 @@ env = [
   "GRADLE_OPTS",
 ]
 
+[delivery]
+review_mode = "budget"
+
 [delivery.android]
 each_sha = ["make android-test", "make parity"]
 candidate = ["make test-all"]
