@@ -50,7 +50,7 @@ class HandoffRenderTests(unittest.TestCase):
         self.assertEqual(set(sk_handoff.ROLES), {
             "implementer", "implementer_bug", "reviewer", "reviewer_round",
             "fixer", "arbiter_triage", "arbiter_criteria", "arbiter_briefing",
-            "final_review", "pr_body", "run_report",
+            "arbiter_structural", "final_review", "pr_body", "run_report",
         })
         for role in sk_handoff.ROLES:
             with self.subTest(role=role):
