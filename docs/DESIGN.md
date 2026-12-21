@@ -547,6 +547,13 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   `profiles/agents.toml` (incluindo `gemini-4-neon`, `gemini-pro-orchestrator-neon` e
   `gemini-helium`, reavaliando `deepseek-v4.1-flash` 1214, `muse-ember-1.1`, `claude-sonnet-5-5`,
   `gpt-6.2-sol` e `gpt-6-luna`, e removendo `gpt-6.1-sol` da escala).
+- **D10–D15 (propostas, 2026-12-21, aguardando o autor)** — Revisão por convergência com disjuntor
+  estrutural: rodada além do orçamento liberada por script quando o ciclo converge (D10, altera
+  D7), disjuntor que interrompe remendos (D11), revisão estrutural do árbitro que pode mandar
+  reimplementar (D12), triagem protegida (D13), abordagem primeiro na revisão/correção (D14) e
+  implantação em sombra (D15). Texto completo em
+  [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md) §5;
+  nada vale até o autor aceitar cada uma aqui.
 
 ## 14. Estado atual e backlog
 
@@ -585,7 +592,13 @@ resolveram saiu daqui; S9 e S10 não são trabalho de agente.
 3. **S10 — remoção das skills antigas (só com ordem do autor).** Remover `ac-`/`ef-`/`cc-`, o
    fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por repositório, somente depois da
    validação S9 e com ordem explícita do autor.
-4. **Itens de desenho deixados para "fase futura" (baixa prioridade, sem fase definida).** CLI
+4. **Revisão por convergência (proposta, aguardando D10–D15).** Rodadas fixas (2 + extra com o
+   autor) viram gargalo, e rodadas estreitas já remendaram falha estrutural até piorar o código →
+   [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md), fases
+   R1–R5, começando em modo sombra → verificação: golden tests por cenário (incluindo o caso
+   histórico reconstruído) e números do modo `shadow` revisados pelo autor antes de ligar
+   `convergence`.
+5. **Itens de desenho deixados para "fase futura" (baixa prioridade, sem fase definida).** CLI
    `cc_plan.next_unit` (§3.7); comando de "novo doc" (`[docs].learnings`/`new_doc_cmd`, §4.2);
    `[[gate.checks]]` declarativos por `stage` (`each_sha`/candidato, §4.2 e §5).
 
