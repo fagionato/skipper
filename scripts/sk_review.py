@@ -37,13 +37,18 @@ próprios (`queue[i].delivery`), sem disputar orçamento com este módulo.
 
 from __future__ import annotations
 
+import argparse
 import copy
 import hashlib
 import json
 import re
+import subprocess
+import sys
 import unicodedata
 from datetime import datetime
 from pathlib import Path
+
+import sk_scope
 
 DIAGNOSIS_KEYS = ("unit", "cause", "corrective_action", "evidence")
 RESULTS = ("approved", "changes")
@@ -1763,3 +1768,563 @@ def apply_diagnosis(
         "fingerprint": fingerprint,
         "diagnosis": normalized,
     }
+
+
+# ---------------------------------------------------------------- convergência e disjuntores
+
+
+def _git_proc(worktree, *args):
+    try:
+        return subprocess.run(
+            ["git", "-C", str(worktree), *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _completed_rounds(cycle: dict) -> list[dict]:
+    return sorted(
+        (
+            item
+            for item in (cycle or {}).get("rounds") or []
+            if isinstance(item, dict)
+            and item.get("status") == "completed"
+            and isinstance(item.get("round"), int)
+            and not isinstance(item.get("round"), bool)
+        ),
+        key=lambda item: item["round"],
+    )
+
+
+def _validate_round_data(record: dict, label: str):
+    """Confere os dados mínimos de uma rodada para convergência (fail closed -> motivo)."""
+    if not isinstance(record, dict):
+        return "record_missing"
+    if not isinstance(record.get("findings_structured"), list):
+        return f"{label}_missing_findings_structured"
+    for item in record["findings_structured"]:
+        if not isinstance(item, dict):
+            return f"{label}_invalid_findings_structured"
+    if record.get("audit_mode") not in ("full", "narrow"):
+        return f"{label}_missing_audit_mode"
+    head = record.get("head_sha")
+    if not isinstance(head, str) or not head.strip():
+        return f"{label}_missing_head_sha"
+    return None
+
+
+def _diff_stats(worktree, base: str, head: str, config) -> dict:
+    proc = _git_proc(worktree, "diff", "--numstat", f"{base}..{head}")
+    if proc is None or proc.returncode != 0:
+        detail = ""
+        if proc is not None:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            detail = detail[-1] if detail else ""
+        raise ReviewError(
+            "converge_git",
+            f"git diff --numstat {base}..{head} falhou"
+            + (f": {detail}" if detail else ""),
+        )
+    entries = []
+    files = []
+    for line in (proc.stdout or "").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            raise ReviewError("converge_git", f"linha numstat inválida: {line!r}")
+        added, deleted, path = parts
+        try:
+            add_n = 0 if added == "-" else int(added)
+            del_n = 0 if deleted == "-" else int(deleted)
+        except ValueError as exc:
+            raise ReviewError("converge_git", f"numstat não numérico: {line!r}") from exc
+        entries.append({"path": path, "insertions": add_n, "deletions": del_n})
+        files.append(path)
+    verify = (config or {}).get("verify") or {}
+    docs_globs = verify.get("docs_globs")
+    if docs_globs is None:
+        import sk_config
+
+        docs_globs = list(sk_config.DEFAULT_VERIFY_DOCS_GLOBS)
+    code_extensions = verify.get("code_extensions")
+    if code_extensions is None:
+        import sk_config
+
+        code_extensions = list(sk_config.DEFAULT_VERIFY_CODE_EXTENSIONS)
+    code_basenames = verify.get("code_basenames")
+    if code_basenames is None:
+        import sk_config
+
+        code_basenames = list(sk_config.DEFAULT_VERIFY_CODE_BASENAMES)
+    classified = sk_scope.classify_files(
+        files, docs_globs, code_extensions, code_basenames
+    )
+    code_set = set(classified["code_files"])
+
+    def bucket(is_code):
+        picked = [item for item in entries if (item["path"] in code_set) == is_code]
+        return {
+            "files": sorted(item["path"] for item in picked),
+            "insertions": sum(item["insertions"] for item in picked),
+            "deletions": sum(item["deletions"] for item in picked),
+        }
+
+    return {
+        "base_sha": base,
+        "head_sha": head,
+        "docs": bucket(False),
+        "code": bucket(True),
+    }
+
+
+def converge(
+    state: dict,
+    unit_id: str,
+    config,
+    now: str,
+    *,
+    key: str | None = None,
+    worktree: str | None = None,
+    head_sha: str | None = None,
+) -> dict:
+    """Avalia convergência e grava ticket protegido em `cycles[].convergence_tickets`."""
+    review_key = key or unit_id
+    unit = _unit(state, unit_id)
+    settings = review_settings(config)
+    entry = (state.get("reviews") or {}).get(review_key)
+    cycle = None
+    if isinstance(entry, dict):
+        cycles = entry.get("cycles") or []
+        if cycles and isinstance(cycles[-1], dict):
+            cycle = cycles[-1]
+    result = {
+        "unit": unit_id,
+        "key": review_key,
+        "cycle": cycle.get("cycle") if isinstance(cycle, dict) else None,
+        "round": None,
+        "next_round": None,
+        "head_sha": None,
+        "converge": False,
+        "reasons": [],
+        "checks": {"C1": False, "C2": False, "C3": False},
+        "counts": None,
+        "reference": None,
+        "scope_transition": False,
+        "naive_would_open_b4": False,
+        "informatives": {},
+        "review_mode": settings["mode"],
+    }
+
+    def finish(result_obj):
+        if isinstance(cycle, dict):
+            tickets = cycle.setdefault("convergence_tickets", [])
+            if not isinstance(tickets, list):
+                tickets = []
+                cycle["convergence_tickets"] = tickets
+            seed = json.dumps(
+                {
+                    "unit": unit_id,
+                    "key": review_key,
+                    "cycle": cycle.get("cycle"),
+                    "round": result_obj.get("round"),
+                    "next_round": result_obj.get("next_round"),
+                    "head_sha": result_obj.get("head_sha"),
+                    "converge": bool(result_obj.get("converge")),
+                    "index": len(tickets),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            ticket_id = "conv-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+            ticket = {
+                "ticket_id": ticket_id,
+                "created_at": now,
+                "unit": unit_id,
+                "key": review_key,
+                "cycle": result_obj.get("cycle"),
+                "round": result_obj.get("round"),
+                "next_round": result_obj.get("next_round"),
+                "head_sha": result_obj.get("head_sha"),
+                "converge": bool(result_obj.get("converge")),
+                "reasons": list(result_obj.get("reasons") or []),
+                "checks": dict(result_obj.get("checks") or {}),
+                "counts": copy.deepcopy(result_obj.get("counts")),
+                "reference": copy.deepcopy(result_obj.get("reference")),
+                "scope_transition": bool(result_obj.get("scope_transition")),
+                "naive_would_open_b4": bool(result_obj.get("naive_would_open_b4")),
+                "informatives": copy.deepcopy(result_obj.get("informatives")),
+                "review_mode": result_obj.get("review_mode"),
+            }
+            tickets.append(ticket)
+            result_obj["ticket_id"] = ticket_id
+        return result_obj
+
+    def fail(reason):
+        result["converge"] = False
+        result["reasons"].append(reason)
+        return finish(result)
+
+    if not isinstance(entry, dict) or not isinstance(cycle, dict):
+        return fail("no_reviews")
+    completed = _completed_rounds(cycle)
+    if len(completed) < 2:
+        return fail("insufficient_rounds")
+    current = completed[-1]
+    previous = completed[-2]
+    round_no = current["round"]
+    result["round"] = round_no
+    result["next_round"] = round_no + 1
+    if previous["round"] != round_no - 1:
+        return fail("missing_previous_round")
+    for label, record in (("current", current), ("previous", previous)):
+        problem = _validate_round_data(record, label)
+        if problem:
+            return fail(problem)
+    worktree_path = worktree or unit.get("worktree")
+    if not isinstance(worktree_path, str) or not worktree_path.strip():
+        return fail("worktree_missing")
+    if not Path(worktree_path).is_dir():
+        return fail("worktree_unavailable")
+    head_proc = _git_proc(worktree_path, "rev-parse", "HEAD")
+    if head_proc is None or head_proc.returncode != 0:
+        return fail("git_failed")
+    actual_head = (head_proc.stdout or "").strip()
+    if not actual_head:
+        return fail("git_failed")
+    if head_sha is not None and str(head_sha).strip() != actual_head:
+        return fail("head_sha_mismatch")
+    result["head_sha"] = actual_head
+
+    findings_n = current["findings_structured"]
+    counts_n = round_counts(findings_n, round_no)
+    counts_prev = round_counts(previous["findings_structured"], previous["round"])
+    result["counts"] = counts_n
+    checks = result["checks"]
+    reasons = result["reasons"]
+
+    # C3: nenhum disjuntor aberto no ciclo.
+    cycle_open = open_breakers(cycle)
+    checks["C3"] = not cycle_open
+    if cycle_open:
+        reasons.append(
+            "breaker_open:" + ",".join(
+                ",".join(item.get("signals") or []) for item in cycle_open
+            )
+        )
+
+    transition = (
+        current["audit_mode"] == "full" and previous["audit_mode"] == "narrow"
+    )
+    result["scope_transition"] = transition
+    naive_would_open = False
+    if transition:
+        last_full = next(
+            (
+                item
+                for item in reversed(completed[:-1])
+                if item.get("audit_mode") == "full"
+                and not (item.get("round") == 1 and item.get("short_circuit") is True)
+            ),
+            None,
+        )
+        full_ok = True
+        full_reference = None
+        if last_full is not None:
+            full_problem = _validate_round_data(last_full, "last_full")
+            if full_problem:
+                return fail(full_problem)
+            counts_full = round_counts(
+                last_full["findings_structured"], last_full["round"]
+            )
+            full_reference = {
+                "round": last_full["round"],
+                "head_sha": last_full["head_sha"],
+                "counts": counts_full,
+            }
+            full_ok = (
+                counts_n["blockers"] <= counts_full["blockers"]
+                and counts_n["blockers"] + counts_n["majors"]
+                < counts_full["blockers"] + counts_full["majors"]
+            )
+        diff_base_record = last_full
+        if diff_base_record is None:
+            diff_base_record = next(
+                (
+                    item
+                    for item in reversed(completed[:-1])
+                    if item.get("audit_mode") == "full"
+                ),
+                previous,
+            )
+        base_sha = str(diff_base_record.get("head_sha") or "").strip()
+        if not base_sha:
+            return fail("missing_diff_base_sha")
+        touched_proc = _git_proc(
+            worktree_path, "diff", "--name-only", f"{base_sha}..{actual_head}"
+        )
+        if touched_proc is None or touched_proc.returncode != 0:
+            return fail("git_failed")
+        touched = {
+            line.strip()
+            for line in (touched_proc.stdout or "").splitlines()
+            if line.strip()
+        }
+        delta_findings = [
+            item
+            for item in findings_n
+            if item.get("out_of_scope") is not True
+            and (
+                "nao_fechado" in (item.get("tags") or [])
+                or item.get("file") in touched
+            )
+        ]
+        counts_delta = round_counts(delta_findings, round_no)
+        delta_c1 = (
+            counts_delta["blockers"] <= counts_prev["blockers"]
+            and counts_delta["blockers"] + counts_delta["majors"]
+            < counts_prev["blockers"] + counts_prev["majors"]
+        )
+        delta_c2 = counts_delta["new"] <= counts_prev["new"]
+        checks["C1"] = bool(full_ok and delta_c1)
+        checks["C2"] = bool(delta_c2)
+        if not full_ok and last_full is not None:
+            reasons.append("C1_full_not_converging")
+        if not delta_c1:
+            reasons.append("C1_delta_not_converging")
+        if not delta_c2:
+            reasons.append("C2_delta_new_grew")
+        naive_ok = (
+            counts_n["blockers"] <= counts_prev["blockers"]
+            and counts_n["blockers"] + counts_n["majors"]
+            < counts_prev["blockers"] + counts_prev["majors"]
+            and counts_n["new"] <= counts_prev["new"]
+        )
+        naive_would_open = bool(not naive_ok and checks["C1"] and checks["C2"])
+        result["reference"] = {
+            "kind": "scope_transition",
+            "round": previous["round"],
+            "previous_counts": counts_prev,
+            "last_full": full_reference,
+            "delta_counts": counts_delta,
+            "touched_files": sorted(touched),
+            "naive_counts": counts_n,
+        }
+    else:
+        checks["C1"] = bool(
+            counts_n["blockers"] <= counts_prev["blockers"]
+            and counts_n["blockers"] + counts_n["majors"]
+            < counts_prev["blockers"] + counts_prev["majors"]
+        )
+        checks["C2"] = bool(counts_n["new"] <= counts_prev["new"])
+        if not checks["C1"]:
+            reasons.append("C1_not_converging")
+        if not checks["C2"]:
+            reasons.append("C2_new_grew")
+        result["reference"] = {
+            "kind": "previous",
+            "round": previous["round"],
+            "counts": counts_prev,
+            "audit_mode": previous["audit_mode"],
+        }
+    result["naive_would_open_b4"] = naive_would_open
+
+    # Informativos (só registram; nunca bloqueiam).
+    try:
+        diff_stats = _diff_stats(
+            worktree_path, current["head_sha"], actual_head, config
+        )
+    except ReviewError:
+        return fail("git_failed")
+    prev_files = {
+        str(item.get("file"))
+        for item in previous.get("findings_structured") or []
+        if isinstance(item, dict) and item.get("file")
+    }
+    same_file = {}
+    for item in findings_n:
+        tags = item.get("tags") or []
+        if ("novo" in tags or round_no == 1) and item.get("file") in prev_files:
+            same_file.setdefault(str(item.get("file")), []).append(str(item.get("id")))
+    informatives = {
+        "diff": diff_stats,
+        "same_file_new_findings": [
+            {"file": file_value, "ids": ids}
+            for file_value, ids in sorted(same_file.items())
+        ],
+        "minor_count": counts_n.get("minors", 0),
+        "naive_would_open_b4": naive_would_open,
+    }
+    if transition:
+        informatives["delta_counts"] = result["reference"]["delta_counts"]
+    result["informatives"] = informatives
+
+    result["converge"] = bool(
+        checks["C1"] and checks["C2"] and checks["C3"]
+    )
+    return finish(result)
+
+
+def structural_block(
+    state: dict,
+    unit_id: str,
+    config,
+    round_no: int,
+    now: str,
+    *,
+    payload=None,
+    key: str | None = None,
+    worktree: str | None = None,
+) -> dict:
+    """B2: `BLOQUEIO ESTRUTURAL` do corretor, só com árvore limpa e HEAD da rodada."""
+    mode = review_mode(config)
+    if mode not in ("shadow", "convergence"):
+        raise ReviewError(
+            "review_mode",
+            "BLOQUEIO ESTRUTURAL (B2) só existe nos modos shadow/convergence",
+        )
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+        raise ReviewError("structural_block", f"rodada inválida: {round_no!r}")
+    unit = _unit(state, unit_id)
+    review_key = key or unit_id
+    entry = (state.get("reviews") or {}).get(review_key)
+    if not isinstance(entry, dict) or not entry.get("cycles"):
+        raise ReviewError(
+            "structural_block", f"{review_key}: nenhuma rodada registrada"
+        )
+    cycle = entry["cycles"][-1]
+    record = _find_round(cycle, round_no)
+    if record is None:
+        raise ReviewError(
+            "structural_block",
+            f"{review_key}: rodada {round_no} não encontrada no ciclo atual",
+        )
+    round_head = record.get("head_sha")
+    if not isinstance(round_head, str) or not round_head.strip():
+        raise ReviewError(
+            "structural_block",
+            f"{review_key}: rodada {round_no} sem head_sha registrado",
+        )
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise ReviewError(
+            "structural_block", "payload do BLOQUEIO ESTRUTURAL deve ser objeto JSON"
+        )
+    for field in ("finding_id", "why_patch_fails", "alternative"):
+        if field in payload:
+            value = payload.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ReviewError(
+                    "structural_block",
+                    f"payload.{field} deve ser texto não vazio",
+                )
+    worktree_path = worktree or unit.get("worktree")
+    if not isinstance(worktree_path, str) or not worktree_path.strip():
+        raise ReviewError("structural_block", f"{unit_id}: worktree ausente no estado")
+    if not Path(worktree_path).is_dir():
+        raise ReviewError(
+            "structural_block", f"worktree inexistente: {worktree_path}"
+        )
+    status_proc = _git_proc(worktree_path, "status", "--porcelain")
+    if status_proc is None or status_proc.returncode != 0:
+        raise ReviewError("structural_block", "git status falhou na worktree")
+    dirty = [
+        line for line in (status_proc.stdout or "").splitlines() if line.strip()
+    ]
+    if dirty:
+        raise ReviewError(
+            "structural_block_dirty",
+            "árvore suja: BLOQUEIO ESTRUTURAL exige árvore limpa (sem edição parcial)",
+            files=dirty,
+        )
+    head_proc = _git_proc(worktree_path, "rev-parse", "HEAD")
+    if head_proc is None or head_proc.returncode != 0:
+        raise ReviewError("structural_block", "git rev-parse HEAD falhou")
+    head = (head_proc.stdout or "").strip()
+    if head != round_head.strip():
+        raise ReviewError(
+            "structural_block_head",
+            f"HEAD atual ({head[:12]}) difere do head_sha da rodada {round_no} "
+            f"({round_head[:12]}); BLOQUEIO ESTRUTURAL recusado",
+        )
+    finding_id = payload.get("finding_id")
+    record_breaker_signal(
+        state,
+        unit_id,
+        config,
+        "B2",
+        round_no,
+        now,
+        key=key,
+        head_sha=head,
+        finding_ids=[finding_id] if finding_id else None,
+        detail=payload.get("why_patch_fails") or "BLOQUEIO ESTRUTURAL do corretor",
+    )
+    breakers = cycle.get("breakers" if mode == "convergence" else "shadow_breakers") or []
+    return {
+        "unit": unit_id,
+        "key": review_key,
+        "cycle": cycle.get("cycle"),
+        "round": round_no,
+        "head_sha": head,
+        "signal": "B2",
+        "mode": mode,
+        "breaker": breakers[-1] if breakers else None,
+        "payload": payload,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sk_review.py", description="Revisão e convergência")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    item = sub.add_parser("converge", help="avalia convergência e grava ticket protegido")
+    item.add_argument("--run", required=True)
+    item.add_argument("--unit", required=True)
+    item.add_argument("--key")
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.cmd != "converge":
+        return 2
+    import sk_config
+    import sk_state
+
+    run_dir = Path(args.run).expanduser().resolve()
+    try:
+        with sk_state.notify_batch(), sk_state.file_lock(run_dir):
+            state = sk_state.load_state(run_dir)
+            canonical = ((state.get("repo") or {}) if isinstance(state.get("repo"), dict) else {}).get(
+                "canonical_dir"
+            )
+            loaded = sk_config.try_load(canonical) if canonical else None
+            config = loaded if loaded is not None else sk_config.default_sections()
+            result = converge(
+                state,
+                args.unit.strip(),
+                config,
+                sk_state.now_local(),
+                key=(args.key.strip() if args.key else None),
+            )
+            sk_state.save_state(run_dir, state)
+        sk_state.log_line(
+            run_dir,
+            "review",
+            f"{args.unit}: converge={str(result['converge']).lower()} "
+            f"(rodada {result.get('round')} -> {result.get('next_round')}; "
+            f"head {str(result.get('head_sha') or '?')[:12]})",
+        )
+    except (sk_config.ConfigError, ReviewError) as exc:
+        print(f"sk_review: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

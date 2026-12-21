@@ -421,6 +421,139 @@ def count_findings(findings):
     return by_severity
 
 
+def _empty_convergence():
+    return {
+        "rounds_released_by_convergence": 0,
+        "convergence_tickets": 0,
+        "converged_tickets": 0,
+        "breakers_by_signal": {},
+        "shadow_breakers_by_signal": {},
+        "structural_verdicts": {"LOCAL": 0, "ESTRUTURAL": 0, "AUTOR": 0},
+        "r1_structural_barred": 0,
+        "r1_structural_reverted_local": 0,
+        "r1_structural_rejection_rate": None,
+        "b4_avoided_by_scope": 0,
+        "shadow_decisions": {"total": 0, "agree": 0, "agreement_rate": None},
+    }
+
+
+def _convergence_unit(state, item):
+    data = _empty_convergence()
+    if not isinstance(state, dict) or not isinstance(item, dict):
+        return data
+    unit_id = str(item.get("id") or "")
+    reviews = state.get("reviews") if isinstance(state.get("reviews"), dict) else {}
+    for key, entry in reviews.items():
+        if key != unit_id and not str(key).startswith(unit_id + "#"):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        for cycle in entry.get("cycles") or []:
+            if not isinstance(cycle, dict):
+                continue
+            for record in cycle.get("rounds") or []:
+                if not isinstance(record, dict):
+                    continue
+                if record.get("released_by_convergence") or record.get("convergence_ticket_id"):
+                    data["rounds_released_by_convergence"] += 1
+            for ticket in cycle.get("convergence_tickets") or []:
+                if not isinstance(ticket, dict):
+                    continue
+                data["convergence_tickets"] += 1
+                if ticket.get("converge") is True:
+                    data["converged_tickets"] += 1
+                if ticket.get("naive_would_open_b4") is True:
+                    data["b4_avoided_by_scope"] += 1
+            for breaker in cycle.get("breakers") or []:
+                if not isinstance(breaker, dict):
+                    continue
+                for signal in breaker.get("signals") or []:
+                    data["breakers_by_signal"][str(signal)] = (
+                        data["breakers_by_signal"].get(str(signal), 0) + 1
+                    )
+                verdict = str(breaker.get("verdict") or "").upper()
+                if verdict in data["structural_verdicts"]:
+                    data["structural_verdicts"][verdict] += 1
+                if breaker.get("round") == 1 and verdict == "LOCAL" and "B1" in (breaker.get("signals") or []):
+                    data["r1_structural_reverted_local"] += 1
+            for breaker in cycle.get("shadow_breakers") or []:
+                if not isinstance(breaker, dict):
+                    continue
+                for signal in breaker.get("signals") or []:
+                    data["shadow_breakers_by_signal"][str(signal)] = (
+                        data["shadow_breakers_by_signal"].get(str(signal), 0) + 1
+                    )
+                verdict = str(breaker.get("verdict") or "").upper()
+                if verdict in data["structural_verdicts"]:
+                    data["structural_verdicts"][verdict] += 1
+            rejections = cycle.get("structural_rejections") or []
+            if isinstance(rejections, list):
+                data["r1_structural_barred"] += sum(
+                    1 for item_ in rejections
+                    if isinstance(item_, dict) and item_.get("round") == 1
+                )
+            decisions = cycle.get("shadow_decisions") or []
+            if isinstance(decisions, list):
+                for decision in decisions:
+                    if not isinstance(decision, dict):
+                        continue
+                    engine = decision.get("engine_would_release")
+                    author = decision.get("author_approved")
+                    if type(engine) is bool and type(author) is bool:
+                        data["shadow_decisions"]["total"] += 1
+                        if engine == author:
+                            data["shadow_decisions"]["agree"] += 1
+    r1_denom = data["r1_structural_barred"] + data["r1_structural_reverted_local"]
+    if r1_denom:
+        data["r1_structural_rejection_rate"] = round(
+            data["r1_structural_reverted_local"] / r1_denom, 3
+        )
+    total_decisions = data["shadow_decisions"]["total"]
+    if total_decisions:
+        data["shadow_decisions"]["agreement_rate"] = round(
+            data["shadow_decisions"]["agree"] / total_decisions, 3
+        )
+    return data
+
+
+def merge_convergence(target, source):
+    if not isinstance(source, dict):
+        return target
+    for key in (
+        "rounds_released_by_convergence",
+        "convergence_tickets",
+        "converged_tickets",
+        "r1_structural_barred",
+        "r1_structural_reverted_local",
+        "b4_avoided_by_scope",
+    ):
+        target[key] = target.get(key, 0) + int(source.get(key) or 0)
+    for key in ("breakers_by_signal", "shadow_breakers_by_signal"):
+        for name, count in (source.get(key) or {}).items():
+            target[key][name] = target[key].get(name, 0) + int(count or 0)
+    for name, count in (source.get("structural_verdicts") or {}).items():
+        if name in target["structural_verdicts"]:
+            target["structural_verdicts"][name] += int(count or 0)
+    shadow = source.get("shadow_decisions") or {}
+    target["shadow_decisions"]["total"] += int(shadow.get("total") or 0)
+    target["shadow_decisions"]["agree"] += int(shadow.get("agree") or 0)
+    r1_denom = target["r1_structural_barred"] + target["r1_structural_reverted_local"]
+    target["r1_structural_rejection_rate"] = (
+        round(target["r1_structural_reverted_local"] / r1_denom, 3)
+        if r1_denom else None
+    )
+    decisions = target["shadow_decisions"]["total"]
+    target["shadow_decisions"]["agreement_rate"] = (
+        round(target["shadow_decisions"]["agree"] / decisions, 3)
+        if decisions else None
+    )
+    return target
+
+
+def convergence_metrics(state, item):
+    return _convergence_unit(state, item)
+
+
 def merge_findings(target, source):
     for severity, cell in (source or {}).items():
         dest = target.setdefault(severity, {"aceito": 0, "rejeitado": 0, "outro": 0})
@@ -1976,6 +2109,7 @@ def collect_unit(run_dir, unit, since=None, until=None, sources=None, transcript
         "wall_seconds": int(end - start) if start is not None and end is not None else None,
         "rounds": {"review": rounds.get("review"), "fix": rounds.get("fix")},
         "findings": {"total": len([f for f in findings if isinstance(f, dict)]), "by_severity": count_findings(findings)},
+        "convergence": convergence_metrics(state, item),
         "agents": entries,
         "by_role": aggregate_roles(entries),
         "warnings": warnings,
@@ -2080,6 +2214,9 @@ def shares(totals):
 def build_report(run_dir, sources=None):
     units, computed = load_unit_metrics(run_dir, sources)
     totals = run_totals(units)
+    convergence = _empty_convergence()
+    for data in units:
+        merge_convergence(convergence, data.get("convergence"))
     return {
         "run_id": units[0]["run_id"] if units else Path(run_dir).name,
         "units": units,
@@ -2087,6 +2224,7 @@ def build_report(run_dir, sources=None):
         "totals": totals,
         "shares": shares(totals),
         "findings": merge_all_findings(units),
+        "convergence": convergence,
     }
 
 
@@ -2174,6 +2312,54 @@ def render_markdown(report):
         )
     if notes:
         out += ["", "### Avisos", ""] + notes
+    conv = report.get("convergence") or {}
+    if any(
+        conv.get(key)
+        for key in (
+            "rounds_released_by_convergence",
+            "convergence_tickets",
+            "breakers_by_signal",
+            "shadow_breakers_by_signal",
+            "r1_structural_barred",
+            "r1_structural_reverted_local",
+            "b4_avoided_by_scope",
+        )
+    ) or (conv.get("shadow_decisions") or {}).get("total"):
+        out += ["", "### Convergência", ""]
+        out.append(
+            f"Rodadas liberadas por convergência: {conv.get('rounds_released_by_convergence', 0)} · "
+            f"tickets: {conv.get('converged_tickets', 0)}/{conv.get('convergence_tickets', 0)} convergiram"
+        )
+        if conv.get("breakers_by_signal"):
+            out.append(
+                "- Disjuntores por sinal: "
+                + ", ".join(f"{k}={v}" for k, v in sorted(conv["breakers_by_signal"].items()))
+            )
+        if conv.get("shadow_breakers_by_signal"):
+            out.append(
+                "- Disjuntores shadow por sinal: "
+                + ", ".join(f"{k}={v}" for k, v in sorted(conv["shadow_breakers_by_signal"].items()))
+            )
+        verdicts = conv.get("structural_verdicts") or {}
+        if any(verdicts.values()):
+            out.append(
+                "- Vereditos estruturais: "
+                + ", ".join(f"{k}={verdicts.get(k, 0)}" for k in ("LOCAL", "ESTRUTURAL", "AUTOR"))
+            )
+        if conv.get("r1_structural_barred") or conv.get("r1_structural_reverted_local"):
+            out.append(
+                f"- R1 [estrutural]: barrados={conv.get('r1_structural_barred', 0)}, "
+                f"revertidos para LOCAL={conv.get('r1_structural_reverted_local', 0)}, "
+                f"taxa={conv.get('r1_structural_rejection_rate')}"
+            )
+        if conv.get("b4_avoided_by_scope"):
+            out.append(f"- B4 evitados pela comparação por escopo: {conv['b4_avoided_by_scope']}")
+        shadow = conv.get("shadow_decisions") or {}
+        if shadow.get("total"):
+            out.append(
+                f"- Concordância shadow × autor (D7): {shadow.get('agree', 0)}/{shadow.get('total', 0)} "
+                f"({shadow.get('agreement_rate')})"
+            )
     return "\n".join(out) + "\n"
 
 
@@ -2196,8 +2382,10 @@ def summarize_run(run_dir, compute_missing=False):
     orch = state.get("orchestrator") or {}
     queue = [q for q in state.get("queue") or [] if isinstance(q, dict)]
     findings, review_rounds, fix_rounds, units_metrics = {}, [], [], []
+    convergence = _empty_convergence()
     for item in queue:
         merge_findings(findings, count_findings(item.get("findings")))
+        merge_convergence(convergence, convergence_metrics(state, item))
         rounds = unit_rounds(state, item)
         recorded = bool(item.get("findings") or item.get("agents")) or any(
             isinstance(v, int) and v > 0 for v in rounds.values()
@@ -2229,6 +2417,7 @@ def summarize_run(run_dir, compute_missing=False):
         "fix_rounds": fix_rounds,
         "units_with_metrics": len(units_metrics),
         "tokens_by_role": run_totals(units_metrics),
+        "convergence": convergence,
     }
 
 

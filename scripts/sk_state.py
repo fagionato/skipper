@@ -3022,6 +3022,49 @@ def cmd_review_begin(args) -> int:
                 _record_review_limit(run_dir, state, unit_id, exc)
                 die(exc.detail)
             die(f"{exc.check}: {exc.detail}")
+        try:
+            mode = sk_review.review_mode(config)
+        except sk_review.ReviewError as exc:
+            die(f"{exc.check}: {exc.detail}")
+        shadow = None
+        if mode == "shadow" and result["round"] > result["budget"]:
+            entry = (state.get("reviews") or {}).get(result["key"])
+            cycle = entry["cycles"][-1] if isinstance(entry, dict) and entry.get("cycles") else {}
+            head = _unit_head_sha(state, unit_id)
+            tickets = [
+                item for item in cycle.get("convergence_tickets") or []
+                if isinstance(item, dict)
+            ]
+            engine = any(
+                item.get("converge") is True
+                and item.get("next_round") == result["round"]
+                and item.get("head_sha") == head
+                for item in tickets
+            )
+            shadow = {
+                "round": result["round"],
+                "cycle": result["cycle"],
+                "at": now_local(),
+                "engine_would_release": bool(engine),
+                "author_approved": bool(result.get("extra_author_round")),
+                "converge": bool(engine),
+            }
+            decisions = cycle.setdefault("shadow_decisions", [])
+            if not isinstance(decisions, list):
+                decisions = []
+                cycle["shadow_decisions"] = decisions
+            decisions.append(shadow)
+            if not engine:
+                sk_review.record_breaker_signal(
+                    state,
+                    unit_id,
+                    config,
+                    "B4",
+                    result["round"],
+                    shadow["at"],
+                    head_sha=head,
+                    detail="shadow: rodada além do orçamento sem convergência",
+                )
         save_state(run_dir, state)
     log_line(
         run_dir,
@@ -3029,6 +3072,15 @@ def cmd_review_begin(args) -> int:
         f"{unit_id}: rodada {result['round']} reservada (ciclo {result['cycle']}, "
         f"orçamento {result['budget']})",
     )
+    if shadow is not None:
+        log_line(
+            run_dir,
+            "review",
+            f"{unit_id}: shadow rodada {result['round']} — motor liberaria="
+            f"{str(shadow['engine_would_release']).lower()}, autor aprovou="
+            f"{str(shadow['author_approved']).lower()} (sem bloquear; D7 continua)",
+        )
+        result["shadow_convergence"] = shadow
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -3078,6 +3130,88 @@ def cmd_review_triage(args) -> int:
         f"({len(result['findings'])} achados"
         + (f"; sinais {', '.join(result['signals'])}" if result["signals"] else "")
         + ")",
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_review_converge(args) -> int:
+    run_dir = resolve_run_dir(args)
+    unit_id = str(args.unit or "").strip()
+    if not unit_id:
+        die("converge exige --unit")
+    key = str(getattr(args, "key", "") or "").strip() or None
+    with notify_batch(), file_lock(run_dir):
+        state = load_state(run_dir)
+        config = _state_config(state)
+        try:
+            result = sk_review.converge(
+                state, unit_id, config, now_local(), key=key
+            )
+        except sk_review.ReviewError as exc:
+            die(f"{exc.check}: {exc.detail}")
+        save_state(run_dir, state)
+    log_line(
+        run_dir,
+        "review",
+        f"{unit_id}: converge={str(result['converge']).lower()} "
+        f"(rodada {result.get('round')} -> {result.get('next_round')}; "
+        f"head {str(result.get('head_sha') or '?')[:12]}"
+        + (f"; motivos {', '.join(result['reasons'])}" if result.get("reasons") else "")
+        + ")",
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_review_structural_block(args) -> int:
+    run_dir = resolve_run_dir(args)
+    unit_id = str(args.unit or "").strip()
+    if not unit_id:
+        die("structural-block exige --unit")
+    round_no = args.round
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+        die("structural-block exige --round inteiro positivo")
+    payload = {}
+    block_file = getattr(args, "block_file", None)
+    if block_file:
+        try:
+            raw = Path(block_file).expanduser().read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            die(f"--block-file ilegível ou JSON inválido: {exc}")
+        if not isinstance(parsed, dict):
+            die("--block-file deve conter um objeto JSON")
+        payload.update(parsed)
+    for key, attr in (
+        ("finding_id", "finding_id"),
+        ("why_patch_fails", "why_patch_fails"),
+        ("alternative", "alternative"),
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            payload[key] = value
+    with notify_batch(), file_lock(run_dir):
+        state = load_state(run_dir)
+        config = _state_config(state)
+        try:
+            result = sk_review.structural_block(
+                state,
+                unit_id,
+                config,
+                round_no,
+                now_local(),
+                payload=payload,
+                key=str(getattr(args, "key", "") or "").strip() or None,
+            )
+        except sk_review.ReviewError as exc:
+            die(f"{exc.check}: {exc.detail}")
+        save_state(run_dir, state)
+    log_line(
+        run_dir,
+        "review",
+        f"{unit_id}: BLOQUEIO ESTRUTURAL (B2) na rodada {round_no} "
+        f"({result['mode']}; head {result['head_sha'][:12]})",
     )
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -3398,6 +3532,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--round", type=int, required=True)
     p_rt.add_argument("--findings-file", required=True)
     p_rt.set_defaults(func=cmd_review_triage)
+
+    for name in ("converge", "review-converge"):
+        p_conv = sub.add_parser(
+            name, help="avalia convergência do ciclo e grava ticket protegido"
+        )
+        p_conv.add_argument("--run", required=True)
+        p_conv.add_argument("--unit", required=True)
+        p_conv.add_argument("--key")
+        p_conv.set_defaults(func=cmd_review_converge)
+
+    for name in ("structural-block", "review-structural-block", "review-b2"):
+        p_sb = sub.add_parser(
+            name, help="registra BLOQUEIO ESTRUTURAL (B2) do corretor com árvore limpa"
+        )
+        p_sb.add_argument("--run", required=True)
+        p_sb.add_argument("--unit", required=True)
+        p_sb.add_argument("--round", type=int, required=True)
+        p_sb.add_argument("--key")
+        p_sb.add_argument(
+            "--block-file", "--payload-file", "--evidence-file",
+            dest="block_file",
+        )
+        p_sb.add_argument("--finding-id")
+        p_sb.add_argument("--why-patch-fails")
+        p_sb.add_argument("--alternative")
+        p_sb.set_defaults(func=cmd_review_structural_block)
 
     p_rbind = sub.add_parser("review-bind", help="vincula revisor novo à rodada reservada")
     p_rbind.add_argument("--run", required=True)
