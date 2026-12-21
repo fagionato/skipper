@@ -568,11 +568,23 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 - **D18 (entregue em 2026-12-21)** — Revisão por convergência estendida a **Android
   (`android_candidate`) e etapas de bug (`execution_plan`)**: `review_mode = "convergence"` é o
   padrão universal em todos os fluxos (regular, iOS, Android e bugs em etapas), mantendo `budget`
-  e `shadow` como opções explícitas. Android usa a chave `<ID>#final` em `state.reviews`
-  (deduplicação da triagem única + `test-gate`, liberação de `correction_round >= 3` por ticket
-  ou `LOCAL`, `ESTRUTURAL` abrindo extensão via `sk_delivery.grant_extension`); etapas de bug
-  usam `<BUG>#<ETAPA>` com `review-begin/bind/complete/cancel`, `review-report --step`, proteção
-  de `execution_plan.steps.*.findings` e bloqueio de `step --action fix/review` por disjuntor.
+  e `shadow` como opções explícitas. Android usa a chave `<ID>#final` (ou
+  `<ID>#final@<integration_id>` em `merged_pending_validation`) em `state.reviews`
+  (deduplicação da triagem única + `test-gate`, liberação de `cycle_round > budget` por ticket
+  ou `LOCAL`, `ESTRUTURAL`/`review_limit` abrindo novo ciclo e extensão via
+  `sk_delivery.grant_extension`); etapas de bug usam `<BUG>#<ETAPA>` com `review-begin` +
+  `review-report --step` + `step --action review`, proteção de
+  `execution_plan.steps.*.findings` e bloqueio de `step --action fix/review` por disjuntor.
+- **D19 (decidida, 2026-12-21)** — Aviso de clone do Skipper desatualizado no pré-voo e no
+  `continuar`: o helper `sk_doctor.py self-check` faz `git fetch` no clone e compara `HEAD`
+  com `origin/main`; atrás mostra `Skipper N commits atrás` e o `pull` com caminho absoluto,
+  sem rede mostra `Skipper não verificado`. Fica **só como aviso**: não bloqueia e não faz
+  `pull` automático (trocar o código no meio de um run sem o autor saber fica fora de
+  escopo). A decisão do autor é aviso apenas (a pergunta "avisar ou bloquear?" foi
+  respondida com a recomendação de só avisar). **Paridade:** a base `ac-executar-fase` não
+  tem aviso equivalente — o pré-voo (§0) e a reconciliação fazem fetch só do checkout do
+  projeto; este aviso do clone do Skipper é uma adição específica do Skipper, registrada
+  aqui (D19).
 
 ## 14. Estado atual e backlog
 
@@ -589,7 +601,8 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | Confirmação antes do `init` | PR #40: `sk_state.py init` exige `--author-confirmation` com a resposta literal do autor, gravada em `state.author_confirmation` e no cabeçalho do `RUN_LOG.md`; nenhuma política de sessão nem a autorização permanente dispensa. Validado em run real da Fase 19 do Achei (2026-12-20): confirmação literal idêntica no estado e no log, sem worktree, heartbeat ou notificação antes da resposta |
 | Perfil DSH padrão (orquestrador DeepSeek) | PR #41: implementador normal DeepSeek V4.1 Flash `max` via DSH, complexo Gemini Helium `xhigh` via Antigravity; revisor normal Helium `high` via Antigravity, complexo DeepSeek `max` via DSH; árbitro Opus 5.5 `medium` via Antigravity (runner `antigravity` aceita Gemini e Claude). Validado no mesmo run real |
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
-| Revisão por convergência (R0–R5 + D18) | entregue em 2026-12-21 (D10–D15 + D18): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` universal (unidade regular, Android `android_candidate` em `<ID>#final` e etapas de bug em `<BUG>#<ETAPA>`). `/skipper doctor` explica `convergence` (padrão, review inteligente) vs `budget` (fixo) vs `shadow` (opcional) |
+| Revisão por convergência (R0–R5 + D18) | entregue em 2026-12-21 (D10–D15 + D18): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` universal (unidade regular, Android `android_candidate` em `<ID>#final`/`#final@<integration_id>` e etapas de bug em `<BUG>#<ETAPA>`). `/skipper doctor` explica `convergence` (padrão, review inteligente) vs `budget` (fixo) vs `shadow` (opcional) |
+| Aviso de clone do Skipper desatualizado (D19) | `sk_doctor.py self-check` (fetch + comparação `HEAD` × `origin/main`, atrás/atualizado/não verificado), aviso na confirmação do pré-voo e no `confirm-resume` do `continuar`, sem bloquear nem fazer `pull` (PR #48) |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por

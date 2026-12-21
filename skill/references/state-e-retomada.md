@@ -615,7 +615,12 @@ Caso contrário:
    decisões e restrições e o próximo passo (checkpoint), grava `waiting`
    (`reason: resume_confirm`) + `status: waiting_user`, dispara `needs_user` e espera o OK
    do autor via `resume --answer-file` normal. Apresente a confirmação e **encerre o
-   turno**; só depois do OK retome do checkpoint. **Nota de paridade (D5):** isto
+   turno**; só depois do OK retome do checkpoint. O `confirm-resume` também roda o
+   self-check do clone do Skipper (`sk_doctor.py self-check`): se o clone estiver atrás de
+   `origin/main`, a confirmação inclui `Skipper N commits atrás` e o comando
+   `git -C <caminho absoluto do clone> pull --ff-only origin main`; sem rede (ou sem
+   `origin/main`), avisa `Skipper não verificado`. O aviso **não bloqueia** e o Skipper
+   **nunca** faz `pull` automático. **Nota de paridade (D5):** isto
    **supera** a regra herdada da base `ac-executar-fase` "retomadas não perguntam de novo"
    (confirmação do perfil no início do run, pedido de 2026-10-07). A retomada
    **automática** (`claim` de cron/heartbeat, watchdog) não usa `confirm-resume`, não

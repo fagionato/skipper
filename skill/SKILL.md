@@ -32,7 +32,11 @@ CANONICAL="$(dirname "$GIT_COMMON")"            # checkout principal do projeto
 
 - `$SKIPPER_DIR/scripts` contém os helpers Python (somente biblioteca padrão) e os scripts
   de retomada/notificação (`notify.sh`, `watchdog.sh`). `$SKILL_DIR/references` contém as
-  referências abaixo.
+  referências abaixo. O clone do Skipper **não** se atualiza sozinho: no pré-voo e no
+  `continuar`, o `sk_doctor.py self-check` faz `git fetch` no clone e compara `HEAD` com
+  `origin/main`; se estiver atrás (ou `não verificado` sem rede), o aviso aparece na
+  confirmação com o comando de `pull` de caminho absoluto. É só aviso — nunca bloqueia e
+  nunca faz `pull` automático.
 - O adaptador é `$CANONICAL/.skipper.toml`. Valide-o com
   `python3 "$SKIPPER_DIR/scripts/sk_config.py" --repo "$CANONICAL"`: imprime o adaptador
   normalizado em JSON e sai `2` com erro claro se faltar ou for inválido. Nunca edite nem
@@ -111,7 +115,10 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   `sk_state.py confirm-resume --run "$RUN_DIR"` (D5): a confirmação mostra fila restante
   com status de cada unidade, perfil por papel, orquestrador gravado, decisões,
   restrições e próximo passo (checkpoint), grava `waiting` (`reason: resume_confirm`) +
-  `status: waiting_user` e só age depois do OK do autor via `resume --answer-file`. O D5
+  `status: waiting_user` e só age depois do OK do autor via `resume --answer-file`. O
+  `confirm-resume` também roda o self-check do clone do Skipper e inclui o aviso
+  `Skipper N commits atrás` (com o `pull` de caminho absoluto) ou `Skipper não verificado`;
+  o aviso não bloqueia. O D5
   **supera** a regra herdada da base "retomadas não perguntam de novo"; a retomada
   automática (`claim` por cron/heartbeat/watchdog) não pergunta nem usa `confirm-resume`.
   Sem run ativo, informe que não há o que retomar.
@@ -135,7 +142,12 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
 
 1. **Idempotência primeiro:** `sk_state.py find` e as regras de unicidade acima. Depois,
    pré-condições: `gh auth status` ok; checkout canônico limpo; `git -C "$CANONICAL" fetch
-   --prune origin main`.
+   --prune origin main`. **Clone do Skipper (só aviso, nunca bloqueia):** rode
+   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" self-check --json` — ele faz `git fetch` no
+   clone do Skipper e compara `HEAD` com `origin/main`. Se `warning` for verdadeiro
+   (`behind` = `Skipper N commits atrás` com o `pull` de caminho absoluto; `unverified` =
+   `Skipper não verificado` sem rede), inclua `message` na mensagem de confirmação do item
+   5. Nunca faça `pull` automático no clone.
 2. **Fila:** `python3 "$SKIPPER_DIR/scripts/sk_queue.py" resolve --repo "$CANONICAL"
    [--config <toml>] [--ref origin/<main_branch>] <seletor>`. Os seletores disponíveis são os do
    parser do adaptador (`--phase`, `--milestone`, `--epic`, `--workstream`, `--us`,
@@ -203,7 +215,9 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    fase/título, estado de cada unidade, dependências e gates), a tabela de modelo/esforço
    por papel para o nível normal e o complexo (e o fallback do implementador, quando houver),
    a classificação de risco, as decisões do pré-voo, as restrições do run ("algo que não
-   pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. Cada papel com
+   pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. Inclua o aviso do
+   clone do Skipper do item 1 quando houver (`Skipper N commits atrás` com o comando de
+   `pull` de caminho absoluto, ou `Skipper não verificado`). Cada papel com
    `override: true` no perfil resolvido aparece na tabela marcado **`(só neste run)`** com o
    `override_reason` (ex.: `- reviewer: gemini-4-hydrogen (xhigh) · runner antigravity (só
    neste run) — motivo: <pedido do autor>`); `sk_profiles.py show` com as mesmas opções de

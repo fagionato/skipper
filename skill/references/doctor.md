@@ -157,6 +157,21 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    Sem `--repo`, o `env` pula as checagens de repositório (`repo_git`, `origin_head`,
    `main_branch`, agentes locais) e procura o hook global do Codex em `$HOME`.
 
+   **Clone do Skipper (aviso, não bloqueia):**
+
+   ```bash
+   python3 "$SKIPPER_DIR/scripts/sk_doctor.py" self-check --json
+   ```
+
+   Faz `git fetch` no clone do Skipper (padrão: o checkout que contém o script; `--repo` ou
+   `SKIPPER_SELF_CHECK_ROOT` apontam outro clone) e compara `HEAD` com `origin/main`. Saída
+   JSON: `{command, schema, root, repo, status: "behind"|"up_to_date"|"unverified",
+   warning, behind, ahead, head, origin_main, pull_command, message, detail, ok,
+   exit_code: 0}`. Atrás: `Skipper N commits atrás — atualize: git -C <caminho absoluto>
+   pull --ff-only origin main`; sem rede/sem `origin/main`: `Skipper não verificado (...)`.
+   É só aviso: sai `0` em todos os estados, nunca bloqueia e nunca faz `pull` automático.
+   O `confirm-resume` do `continuar` roda o mesmo self-check e inclui o aviso na confirmação.
+
 4. Planeje e aplique o adaptador (sem criar run):
 
    ```bash
@@ -180,8 +195,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
 
 ## Saída, JSON e correções
 
-Os cinco subcomandos (`init`, `check`, `env`, `plan`, `apply`) aceitam `--json`. `init`, `check` e
-`env` usam o envelope de checklist:
+Os seis subcomandos (`init`, `check`, `env`, `plan`, `apply`, `self-check`) aceitam `--json`.
+`init`, `check` e `env` usam o envelope de checklist:
 
 ```json
 {
