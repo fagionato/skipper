@@ -1113,6 +1113,7 @@ def _cmd_review_final(ctx, args):
                 if is_inner:
                     sk_delivery.touch(outer)
                 unit["delivery"] = outer
+                sk_unit.project_delivery(unit)
 
         ctx.mutate(do_triage)
         ctx.log(f"triagem final {args.triage}: {json.dumps(findings, ensure_ascii=False)}")
@@ -1159,7 +1160,11 @@ def _cmd_review_final(ctx, args):
             else:
                 dstate = outer
             sk_delivery.import_budget(dstate, (unit.get("rounds") or {}).get("review", 0))
-            rkey = _final_review_key(ctx.unit_id, is_inner, dstate)
+            rkey = (
+                _final_review_key(ctx.unit_id, is_inner, dstate)
+                if effective_mode in ("shadow", "convergence")
+                else ctx.unit_id
+            )
             try:
                 ticket.update(
                     sk_delivery.begin_review(
@@ -1207,6 +1212,7 @@ def _cmd_review_final(ctx, args):
             if is_inner:
                 sk_delivery.touch(outer)
             unit["delivery"] = outer
+            sk_unit.project_delivery(unit)
 
         ctx.mutate(begin)
         if "exc" in err_holder:
@@ -1362,6 +1368,7 @@ def _cmd_review_final(ctx, args):
         if is_inner:
             sk_delivery.touch(outer)
         unit["delivery"] = outer
+        sk_unit.project_delivery(unit)
         if valid and structured_findings is not None:
             rev_obj = next(
                 (r for r in dstate.get("reviews") or [] if r.get("id") == args.finish),

@@ -1175,8 +1175,6 @@ class ProfileHookTests(Base):
             "[commit]\n"
             'lang = "pt-BR"\n'
             'trailer_template = "Co-Authored-By: {model} <noreply@example.test>"\n\n'
-            "[delivery]\n"
-            'merge = "gh"\n\n'
             "[delivery.post_merge]\n"
             'allowed_paths = ["STORIES.md"]\n'
             'gate = "light_ok"\n'
@@ -1213,8 +1211,6 @@ class ProfileHookTests(Base):
             f'command = "{command}"\n\n'
             "[branches]\n"
             'docs = "docs/{slug}"\n\n'
-            "[delivery]\n"
-            'merge = "gh"\n\n'
             "[delivery.post_merge]\n"
             'allowed_paths = ["STORIES.md"]\n'
             'gate = "review_required"\n'

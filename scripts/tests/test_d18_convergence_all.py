@@ -510,7 +510,7 @@ class AndroidConvergenceTests(Base):
         inner["needs_correction"] = False
         inner["verification"] = {"candidate_id": inner["candidate"]["id"], "passed": True, "commands": []}
         merge_head = int_head
-        receipt = {"merged": True, "merge_commit": merge_head}
+        receipt = {"merged": True, "merge_commit": merge_head, "merged_at": "2026-12-21T00:00:00-03:00"}
         outer["merge"] = {"receipt": receipt}
         outer["phase"] = "merged_pending_validation"
         outer["integration"] = {
