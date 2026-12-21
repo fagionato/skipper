@@ -275,7 +275,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    nunca vale); esgotar o orçamento vira `error` (`step: review_limit`), não pergunta.
    **Revisão por convergência (D10–D15, opcional em `[delivery] review_mode`):** o padrão
    continua `"budget"`; `"shadow"` aplica tudo sem bloquear/D7 e registra métricas;
-   `"convergence"` só vale para unidade regular (Android/etapa de bug seguem `budget`).
+   `"convergence"` ("review inteligente") é o padrão para unidade regular; Android/etapa de bug
+   sem chave explícita caem para `"budget"` com aviso (`"convergence"` explícito é recusado até D18).
    Nos modos novos, o relatório traz `## Achados (estruturado)` validado no `review-report`
    (ids `R<rodada>-<k>`, tags `nao_fechado`/`novo`, evidência obrigatória para
    `[estrutural]`), a triagem é protegida por `sk_state.py review-triage --run "$RUN_DIR"

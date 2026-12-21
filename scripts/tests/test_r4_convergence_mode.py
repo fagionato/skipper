@@ -762,6 +762,40 @@ class InitRefusalTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("resolver o perfil", proc.stderr)
 
+    def test_default_implicito_cai_para_budget_em_etapa_de_bug_e_android(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        repo = root / "repo"
+        repo.mkdir()
+        (repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n',
+            encoding="utf-8",
+        )
+        queue_file = root / "queue.json"
+        queue_file.write_text(
+            json.dumps({
+                "us": [{
+                    "id": "BUG-001", "title": "bug",
+                    "execution_plan": {"steps": [{"id": "E1", "status": "pending"}]},
+                }],
+            }),
+            encoding="utf-8",
+        )
+        profile = root / "profile.json"
+        profile.write_text(json.dumps({
+            "harness": "opencode",
+            "roles": {
+                "implementer": {"model": "m", "effort": "high"},
+                "reviewer": {"model": "m", "effort": "high"},
+            },
+        }), encoding="utf-8")
+        proc = self._run_init(repo, queue_file, profile)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("budget", proc.stderr)
+        st = sk_state.load_state(root / "runs" / "run1")
+        self.assertEqual(st.get("review_mode_override"), "budget")
+
 
 if __name__ == "__main__":
     unittest.main()

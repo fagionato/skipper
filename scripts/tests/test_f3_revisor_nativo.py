@@ -334,6 +334,16 @@ class F3PromptGoldenTests(unittest.TestCase):
 
 
 class F3ReviewReportTests(Base):
+    def setUp(self):
+        super().setUp()
+        cfg = self.can / ".skipper.toml"
+        text = cfg.read_text(encoding="utf-8")
+        if "[delivery]" in text:
+            text = text.replace("[delivery]\n", '[delivery]\nreview_mode = "budget"\n', 1)
+        else:
+            text += '\n[delivery]\nreview_mode = "budget"\n'
+        cfg.write_text(text, encoding="utf-8")
+
     def start_round(self, round_no=1, reviewer="revisor-f3"):
         code = self.sk_state_cmd("review-begin", "--run", str(self.run_dir), "--unit", "US-001")
         self.assertEqual(code, 0)

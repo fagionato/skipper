@@ -1103,7 +1103,8 @@ def cmd_review_report(ctx: Ctx, args):
     verdict = review_verdict(value)
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        mode = sk_review.review_mode(ctx.config)
+        effective_config = sk_review.apply_state_mode(ctx.config, ctx.state)
+        mode = sk_review.review_mode(effective_config)
     except sk_review.ReviewError as exc:
         raise Fail(exc.check, exc.detail)
     entry = (ctx.state.get("reviews") or {}).get(ctx.unit_id)

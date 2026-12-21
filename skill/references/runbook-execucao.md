@@ -492,16 +492,19 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   relançar uma rodada reservada já lançada é `review_relaunch` — cancele e reserve outra.
   O resultado do relatório guarda SHA-256 e é imutável; repetir com o mesmo relatório/
   resultado é idempotente, mudar é `review_immutable`.
-- **Modos de revisão (`[delivery] review_mode`):** `"budget"` (padrão atual, D7
-  inalterado), `"shadow"` (aplica bloco estruturado, `review-triage`, templates novos,
-  `converge`/disjuntores só para registro e aviso; D7 continua decidindo, nada bloqueia) e
-  `"convergence"` (tabela §3.8: D10 altera D7 nos termos abaixo). Chaves:
-  `review_budget` (padrão 2), `review_extra_with_author` (padrão `true`), `review_mode`,
-  `review_hard_cap` (padrão 5 por ciclo) e `review_total_cap` (padrão 8 por chave somando
-  ciclos); `review_hard_cap >= review_budget` e `review_total_cap >= review_hard_cap` são
-  validados quando o modo não é `budget` ou a chave é declarada. Na v1, `review_mode =
-  "convergence"` é recusado no `init` para unidade Android, perfil `android_candidate` e
-  etapa de bug (`execution_plan`): use `budget`/`shadow` nesses casos (D15/D18).
+- **Modos de revisão (`[delivery] review_mode`):** `"convergence"` ("review inteligente",
+  **padrão** em unidade regular — tabela §3.8: D10 altera D7 nos termos abaixo), `"budget"`
+  (fixo anterior, D7 inalterado; usado automaticamente em Android e etapas de bug sem chave
+  explícita até a D18) e `"shadow"` (opcional: aplica bloco estruturado, `review-triage`,
+  templates novos, `converge`/disjuntores só para registro e aviso; D7 continua decidindo,
+  nada bloqueia). Chaves: `review_budget` (padrão 2), `review_extra_with_author` (padrão
+  `true`), `review_mode` (padrão `"convergence"` em unidade regular), `review_hard_cap`
+  (padrão 5 por ciclo) e `review_total_cap` (padrão 8 por chave somando ciclos);
+  `review_hard_cap >= review_budget` e `review_total_cap >= review_hard_cap` são validados
+  quando o modo não é `budget` ou a chave é declarada. Na v1, `review_mode = "convergence"`
+  **explícito** é recusado no `init` (e no `steps-plan`) para unidade Android, perfil
+  `android_candidate` e etapa de bug (`execution_plan`); sem chave explícita, esses casos
+  caem automaticamente para `"budget"` com aviso (D15/D18).
 - **Achados estruturados e triagem protegida (D13, modos `shadow`/`convergence`):** o
   relatório do revisor traz a seção obrigatória `## Achados (estruturado)` com um bloco JSON
   (fenced `json` ou JSON puro): lista de `{id, severity, file, line, tags, parent,

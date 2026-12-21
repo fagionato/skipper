@@ -558,8 +558,11 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   estruturados (`## Achados (estruturado)`) e triagem protegida `review-triage` sem remover
   tag do revisor (D13), abordagem primeiro na rodada 1, rodada 2 estreita com tags,
   auditoria completa a partir da 3ª rodada e `BLOQUEIO ESTRUTURAL` do corretor só com árvore
-  limpa (D14), e implantação em `budget` por padrão, `shadow` por repo e `convergence` só
-  para unidade regular (D15). Texto completo em
+  limpa (D14), e implantação com `convergence` ("review inteligente") por padrão em
+  unidade regular — `shadow` opcional por repo e `budget` opcional ou fallback implícito em
+  Android/etapas de bug na v1 (D15, atualizada em 2026-12-21 pelo autor: padrão alterado de
+  `budget` para `convergence`, com o `/skipper doctor` explicando os dois modos e indicando
+  que o padrão é o review inteligente). Texto completo em
   [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md) §5.
 - **D16–D18 (adiadas em 2026-12-21)** — Reimplementação automática após `ESTRUTURAL` (D16),
   escalonamento automático do implementador para o nível complexo (D17) e extensão a Android
@@ -580,7 +583,7 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | Confirmação antes do `init` | PR #40: `sk_state.py init` exige `--author-confirmation` com a resposta literal do autor, gravada em `state.author_confirmation` e no cabeçalho do `RUN_LOG.md`; nenhuma política de sessão nem a autorização permanente dispensa. Validado em run real da Fase 19 do Achei (2026-12-20): confirmação literal idêntica no estado e no log, sem worktree, heartbeat ou notificação antes da resposta |
 | Perfil DSH padrão (orquestrador DeepSeek) | PR #41: implementador normal DeepSeek V4.1 Flash `max` via DSH, complexo Gemini Helium `xhigh` via Antigravity; revisor normal Helium `high` via Antigravity, complexo DeepSeek `max` via DSH; árbitro Opus 5.5 `medium` via Antigravity (runner `antigravity` aceita Gemini e Claude). Validado no mesmo run real |
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
-| Revisão por convergência (R0–R5) | entregue em 2026-12-21 (D10–D15): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` (tabela §3.8, `LOCAL`/`ESTRUTURAL`/`AUTOR`, resume estrutural). Padrão segue `budget`; v1 só unidade regular. Pendente: calibração em `shadow` (≥10 unidades com ≥2 rodadas) e números revisados pelo autor antes de ligar `convergence` |
+| Revisão por convergência (R0–R5) | entregue em 2026-12-21 (D10–D15): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` (tabela §3.8, `LOCAL`/`ESTRUTURAL`/`AUTOR`, resume estrutural). Atualizado em 2026-12-21: padrão em unidade regular passa a ser `convergence` ("review inteligente"); `/skipper doctor` explica `convergence` vs `budget` e indica que o padrão é o review inteligente; Android/etapas de bug sem `review_mode` explícito caem para `budget` (explícito continua recusado até a D18) |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por
@@ -611,7 +614,9 @@ resolveram saiu daqui; S9 e S10 não são trabalho de agente.
 4. **Revisão por convergência — calibração em `shadow` (implementada em 2026-12-21, D10–D15).**
    Fases R0–R5 entregues para unidade regular (relatório versionado, achados estruturados,
    `review-triage` protegida, templates, `converge`, disjuntores, modo `convergence` e
-   documentação); padrão continua `budget` e Android/etapas de bug seguem fora da v1
+   documentação); **padrão em unidade regular é `convergence`** (atualizado em 2026-12-21;
+   Android/etapas de bug sem chave explícita caem para `budget` e recusam `convergence`
+   explícito até a D18)
    (D18). Falta a calibração do autor: ligar `shadow` por repo, medir ruído de disjuntor,
    taxa de rejeição de `[estrutural]` na R1, `B4` evitados pela comparação por escopo e
    concordância com as decisões D7 do autor (sugestão: ≥10 unidades com ≥2 rodadas) antes

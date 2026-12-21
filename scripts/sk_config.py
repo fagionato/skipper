@@ -41,7 +41,7 @@ Chaves desta fase:
   [delivery] by_platform={}, merge="gh"|"label", merge_label="verde",
              ci="watch"|"reconcile", ci_timeout_min=60, auto_merge=true,
              review_budget=2, review_extra_with_author=true,
-             review_mode="budget"|"shadow"|"convergence",
+             review_mode="convergence"|"budget"|"shadow",
              review_hard_cap=5, review_total_cap=8,
              post_merge={allowed_paths=[], gate="review_required"}
   [delivery.android] each_sha=[], candidate=[], candidate_timeout_s=10800,
@@ -129,7 +129,7 @@ DEFAULT_DELIVERY_CI = "watch"
 DEFAULT_DELIVERY_CI_TIMEOUT_MIN = 60
 DEFAULT_DELIVERY_REVIEW_BUDGET = 2
 DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR = True
-DEFAULT_DELIVERY_REVIEW_MODE = "budget"
+DEFAULT_DELIVERY_REVIEW_MODE = "convergence"
 DEFAULT_DELIVERY_REVIEW_HARD_CAP = 5
 DEFAULT_DELIVERY_REVIEW_TOTAL_CAP = 8
 REVIEW_MODES = ("budget", "shadow", "convergence")
@@ -258,6 +258,21 @@ _DEFAULT_SECTIONS = {
         }
     },
 }
+
+
+def has_explicit_review_mode(canonical_dir) -> bool:
+    """True quando `.skipper.toml` declara `delivery.review_mode` explicitamente."""
+    if not canonical_dir:
+        return False
+    cfg_path = Path(canonical_dir).expanduser() / ".skipper.toml"
+    if not cfg_path.is_file():
+        return False
+    try:
+        raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    delivery = raw.get("delivery") if isinstance(raw, dict) else None
+    return isinstance(delivery, dict) and delivery.get("review_mode") is not None
 
 
 def default_sections() -> dict:
@@ -961,12 +976,37 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_bran
         path,
         DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR,
     )
+    by_platform = _profile_map(
+        delivery_raw.get("by_platform"), "delivery.by_platform", path
+    )
+    android_probe = delivery_raw.get("android")
+    has_android_table = isinstance(android_probe, dict) and any(
+        bool(android_probe.get(key))
+        for key in ("each_sha", "candidate", "integration", "device")
+    )
+    explicit_mode = (
+        "review_mode" in delivery_raw and delivery_raw.get("review_mode") is not None
+    )
+    has_android_candidate = (
+        any(str(value) == "android_candidate" for value in by_platform.values())
+        or has_android_table
+    )
+    default_mode = (
+        "budget" if (not explicit_mode and has_android_candidate) else DEFAULT_DELIVERY_REVIEW_MODE
+    )
+    if not explicit_mode and has_android_candidate:
+        print(
+            f"sk_config: aviso: delivery.review_mode omitido em {path} com "
+            "android_candidate; usando 'budget' até a D18 "
+            "(review inteligente ainda é só unidade regular)",
+            file=sys.stderr,
+        )
     review_mode = _delivery_choice(
         delivery_raw.get("review_mode"),
         "delivery.review_mode",
         path,
         REVIEW_MODES,
-        DEFAULT_DELIVERY_REVIEW_MODE,
+        default_mode,
     )
     review_hard_cap = _positive_int(
         delivery_raw.get("review_hard_cap"),
@@ -983,6 +1023,11 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_bran
     explicit_caps = (
         "review_hard_cap" in delivery_raw or "review_total_cap" in delivery_raw
     )
+    if not explicit_mode and not explicit_caps:
+        if review_hard_cap < review_budget:
+            review_hard_cap = review_budget
+        if review_total_cap < review_hard_cap:
+            review_total_cap = review_hard_cap
     if review_mode != "budget" or explicit_caps:
         if review_hard_cap < review_budget:
             raise ConfigError(
@@ -1028,9 +1073,6 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_bran
         "delivery.ci_timeout_min",
         path,
         DEFAULT_DELIVERY_CI_TIMEOUT_MIN,
-    )
-    by_platform = _profile_map(
-        delivery_raw.get("by_platform"), "delivery.by_platform", path
     )
     integration_pattern = _string(
         android_raw.get("integration_worktree_pattern")

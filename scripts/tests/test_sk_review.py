@@ -58,10 +58,11 @@ class ReviewBase(unittest.TestCase):
         self.reports = self.root / "reports"
         self.reports.mkdir()
 
-    def write_config(self, budget, extra):
+    def write_config(self, budget, extra, mode="budget"):
         (self.repo / ".skipper.toml").write_text(
             '[project]\nid = "demo"\nname = "Demo"\n\n'
             "[delivery]\n"
+            f'review_mode = "{mode}"\n'
             f"review_budget = {budget}\n"
             f"review_extra_with_author = {'true' if extra else 'false'}\n",
             encoding="utf-8",

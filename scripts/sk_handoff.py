@@ -225,8 +225,8 @@ def _review_budget_values(config: dict) -> tuple[int, bool]:
 
 def _review_mode_value(config: dict) -> str:
     delivery = config.get("delivery") or {}
-    mode = str(delivery.get("review_mode", "budget") or "budget").strip()
-    return mode if mode in ("budget", "shadow", "convergence") else "budget"
+    mode = str(delivery.get("review_mode", "convergence") or "convergence").strip()
+    return mode if mode in ("budget", "shadow", "convergence") else "convergence"
 
 
 def _round_value(vars_map: dict) -> int | None:
@@ -1819,6 +1819,13 @@ def render_handoff(
     if run_dir is not None or unit_id is not None:
         if run_dir is None:
             raise HandoffError("--unit exige --run <RUN_DIR>")
+        _, state_obj = _state_from_run(run_dir)
+        override = state_obj.get("review_mode_override") if isinstance(state_obj, dict) else None
+        if override in ("budget", "shadow", "convergence"):
+            config = dict(config or {})
+            delivery_copy = dict(config.get("delivery") or {})
+            delivery_copy["review_mode"] = override
+            config["delivery"] = delivery_copy
         overrides = dict(vars_map)
         if briefing_file:
             overrides["_briefing_file"] = briefing_file
