@@ -19,9 +19,11 @@ O perfil resolvido com `sk_profiles.py resolve --harness antigravity` vem de `pr
 
 Regras:
 
-- `gemini-*` ainda não tem posição aprovada em `[rank]` de `profiles/agents.toml`; por isso
-  `check-orchestrator` devolve conservadoramente `arbiter_writes_briefings: true` (o árbitro do
-  nível escreve os briefings do pré-voo, e você confere antes de apresentar).
+- Com `[rank]` em `profiles/agents.toml`:
+  - `gemini-4-neon` (`94`) supera os dois árbitros do perfil default (`gpt-6.2-sol` `92` e
+    `opencode-go/glm-5.3` `75`) → `arbiter_writes_briefings: false` nos dois níveis;
+  - `gemini-pro-orchestrator-neon` (`91`) e `gemini-helium` (`89`) ficam abaixo de `gpt-6.2-sol`
+    (`92`) no normal (`true`) e acima de `glm-5.3` (`75`) no complexo (`false`).
 - Os papéis do perfil default usam apenas runners externos (`opencode` e `codex`); o `runner:
   antigravity` continua proibido em `orchestrator`/`orchestrator_risk` (vale só para papéis
   externos).

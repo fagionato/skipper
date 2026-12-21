@@ -635,7 +635,8 @@ class MuseOrchestratorTests(unittest.TestCase):
         self.assertEqual(
             complexo["recommended"], {"model": "muse-ember-1.1", "effort": "max"}
         )
-        self.assertTrue(complexo["arbiter_writes_briefings"])
+        # muse-ember-1.1 (76) > opencode-go/glm-5.3 (75) no complexo.
+        self.assertFalse(complexo["arbiter_writes_briefings"])
 
         code, out, err = self.call([
             "check-orchestrator", "--harness", "muse",
@@ -683,7 +684,7 @@ class AntigravityOrchestratorTests(unittest.TestCase):
             base["recommended"], {"model": "gemini-helium", "effort": "high"}
         )
         self.assertEqual(base["effective"], {"model": "gemini-helium", "effort": "high"})
-        # gemini-* não está em [rank]: tratamento conservador.
+        # gemini-helium (89) < gpt-6.2-sol (92) no normal.
         self.assertTrue(base["arbiter_writes_briefings"])
         self.assertNotIn("reported_model", base)
 
@@ -703,7 +704,24 @@ class AntigravityOrchestratorTests(unittest.TestCase):
         self.assertEqual(
             complexo["recommended"], {"model": "gemini-helium", "effort": "xhigh"}
         )
-        self.assertTrue(complexo["arbiter_writes_briefings"])
+        # gemini-helium (89) > opencode-go/glm-5.3 (75) no complexo.
+        self.assertFalse(complexo["arbiter_writes_briefings"])
+
+        neon = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-4-neon-xhigh", "xhigh"
+        )
+        self.assertEqual(neon["status"], "warn")
+        self.assertFalse(neon["arbiter_writes_briefings"])
+
+        orch_neon_normal = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-pro-orchestrator-neon", "high"
+        )
+        self.assertTrue(orch_neon_normal["arbiter_writes_briefings"])
+        orch_neon_complexo = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-pro-orchestrator-neon", "high",
+            queue_has_complexo=True,
+        )
+        self.assertFalse(orch_neon_complexo["arbiter_writes_briefings"])
 
         code, out, err = self.call([
             "check-orchestrator", "--harness", "antigravity",

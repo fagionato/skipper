@@ -542,9 +542,11 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   `transcript.jsonl`/hook `Stop`. Portanto o harness `antigravity` **não** cai no cenário "sem
   retomada" e segue para a Fase B. Como o disparo de cron de 30 min e a sobrevivência a reinício
   completo do CLI não foram observados, a sentinela externa (`sk_sentinel.py`) permanece como rede
-  de segurança. Os modelos `gemini-*` ficam fora de `[rank]` até o autor definir a ordem relativa
-  (`check-orchestrator` devolve conservadoramente `arbiter_writes_briefings: true`). A guarda
-  preventiva de cota do Gemini continua fora de escopo (decisão de 2026-12-19).
+  de segurança. A guarda preventiva de cota do Gemini continua fora de escopo (decisão de
+  2026-12-19). Em 2026-12-21 o autor também aprovou a atualização de `[rank]` em
+  `profiles/agents.toml` (incluindo `gemini-4-neon`, `gemini-pro-orchestrator-neon` e
+  `gemini-helium`, reavaliando `deepseek-v4.1-flash` 1214, `muse-ember-1.1`, `claude-sonnet-5-5`,
+  `gpt-6.2-sol` e `gpt-6-luna`, e removendo `gpt-6.1-sol` da escala).
 
 ## 14. Estado atual e backlog
 
