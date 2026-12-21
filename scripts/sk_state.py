@@ -1560,6 +1560,14 @@ def _guard_manual_state_update(before: dict, after: dict):
         for unit in after.get("queue", [])
         if isinstance(unit, dict)
     }
+    try:
+        canonical = ((before.get("repo") or {}) if isinstance(before.get("repo"), dict) else {}).get(
+            "canonical_dir"
+        )
+        loaded = sk_config.try_load(canonical) if canonical else None
+        mode = sk_review.review_mode(loaded if loaded is not None else sk_config.default_sections())
+    except (sk_config.ConfigError, sk_review.ReviewError):
+        mode = "budget"
     def step_rounds(unit: dict):
         plan = unit.get("execution_plan") if isinstance(unit, dict) else None
         steps = plan.get("steps") if isinstance(plan, dict) else None
@@ -1588,6 +1596,15 @@ def _guard_manual_state_update(before: dict, after: dict):
                 "protected_evidence",
                 f"queue.{uid}.execution_plan.steps.*.rounds: campo protegido; "
                 "use `step`/`review-*`",
+            )
+        if (
+            mode in ("shadow", "convergence")
+            and old_unit.get("findings") != new_unit.get("findings")
+        ):
+            raise sk_delivery.DeliveryError(
+                "protected_evidence",
+                f"queue.{uid}.findings: campo protegido no modo {mode}; use "
+                "`review-triage --run ... --unit ... --round N --findings-file <json>`",
             )
 
 
@@ -3016,6 +3033,56 @@ def cmd_review_begin(args) -> int:
     return 0
 
 
+def cmd_review_triage(args) -> int:
+    run_dir = resolve_run_dir(args)
+    raw_unit = str(args.unit or "").strip()
+    if not raw_unit:
+        die("review-triage exige --unit")
+    base_unit, review_key = raw_unit, None
+    if "#" in raw_unit:
+        left, right = raw_unit.split("#", 1)
+        if not left.strip() or not right.strip():
+            die("unidade com etapa inválida; use ID ou ID#ETAPA")
+        base_unit, review_key = left.strip(), raw_unit
+    round_no = args.round
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+        die("review-triage exige --round inteiro positivo")
+    try:
+        raw = Path(args.findings_file).expanduser().read_text(encoding="utf-8")
+        payload = json.loads(raw)
+    except OSError as exc:
+        die(f"não foi possível ler --findings-file: {exc}")
+    except (ValueError, json.JSONDecodeError) as exc:
+        die(f"--findings-file não é JSON válido: {exc}")
+    with notify_batch(), file_lock(run_dir):
+        state = load_state(run_dir)
+        _review_guard_running(state, "review-triage")
+        config = _state_config(state)
+        try:
+            result = sk_review.apply_triage(
+                state,
+                base_unit,
+                round_no,
+                payload,
+                config,
+                now_local(),
+                key=review_key,
+            )
+        except sk_review.ReviewError as exc:
+            die(f"{exc.check}: {exc.detail}")
+        save_state(run_dir, state)
+    log_line(
+        run_dir,
+        "review",
+        f"{result['key']}: triagem da rodada {round_no} registrada "
+        f"({len(result['findings'])} achados"
+        + (f"; sinais {', '.join(result['signals'])}" if result["signals"] else "")
+        + ")",
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def cmd_review_bind(args) -> int:
     run_dir = resolve_run_dir(args)
     unit_id = str(args.unit or "").strip()
@@ -3321,6 +3388,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="aprovação literal do autor para a rodada extra além do orçamento",
     )
     p_rb.set_defaults(func=cmd_review_begin)
+
+    p_rt = sub.add_parser(
+        "review-triage",
+        help="registra triagem protegida dos achados estruturados da rodada",
+    )
+    p_rt.add_argument("--run", required=True)
+    p_rt.add_argument("--unit", required=True)
+    p_rt.add_argument("--round", type=int, required=True)
+    p_rt.add_argument("--findings-file", required=True)
+    p_rt.set_defaults(func=cmd_review_triage)
 
     p_rbind = sub.add_parser("review-bind", help="vincula revisor novo à rodada reservada")
     p_rbind.add_argument("--run", required=True)

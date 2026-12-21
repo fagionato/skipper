@@ -1102,8 +1102,14 @@ def cmd_review_report(ctx: Ctx, args):
     )
     verdict = review_verdict(value)
     digest = hashlib.sha256(raw).hexdigest()
+    try:
+        mode = sk_review.review_mode(ctx.config)
+    except sk_review.ReviewError as exc:
+        raise Fail(exc.check, exc.detail)
     entry = (ctx.state.get("reviews") or {}).get(ctx.unit_id)
     cycle_no = 1
+    cycle = {}
+    record = None
     if isinstance(entry, dict):
         cycles = entry.get("cycles") or []
         cycle = cycles[-1] if cycles and isinstance(cycles[-1], dict) else {}
@@ -1150,7 +1156,130 @@ def cmd_review_report(ctx: Ctx, args):
                 "review_immutable",
                 f"{dest.name} já existe com outro conteúdo; não sobrescreva",
             )
-    else:
+    result = "approved" if verdict == "APROVAR" else "changes"
+    findings = None
+    short_circuit = None
+    audit_mode = None
+    signals = []
+    if mode in ("shadow", "convergence"):
+        prev_record = sk_review._previous_round_record(cycle, round_no) if cycle else None
+        prev_findings = sk_review._findings_from_record(prev_record)
+        accepted_ids = sk_review._accepted_ids_from_triage(prev_record)
+        try:
+            findings = sk_review.validate_findings_block(
+                value,
+                round_no,
+                verdict=verdict,
+                previous_findings=prev_findings,
+                accepted_ids=accepted_ids,
+            )
+        except sk_review.ReviewError as exc:
+            if round_no == 1 and exc.extra.get("structural_rejection"):
+                now = sk_state.now_local()
+                def record_rejection(state, _unit):
+                    sk_review.record_structural_rejection(
+                        state,
+                        ctx.unit_id,
+                        round_no,
+                        now,
+                        detail=exc.detail,
+                        finding_id=exc.extra.get("finding_id"),
+                    )
+                ctx.mutate(record_rejection)
+            extra = {
+                key: val
+                for key, val in exc.extra.items()
+                if key != "structural_rejection"
+            }
+            raise Fail("review_findings", exc.detail, **extra)
+        short_circuit = bool(
+            round_no == 1
+            and findings
+            and all("estrutural" in item.get("tags", []) for item in findings)
+        )
+        forced = record.get("forced_audit_mode") if isinstance(record, dict) else None
+        audit_mode = (
+            getattr(args, "audit_mode", None)
+            or (forced if forced in ("full", "narrow") else None)
+            or ("narrow" if round_no == 2 else "full")
+        )
+        now = sk_state.now_local()
+        captured = {}
+
+        def persist(state, _unit):
+            entry_state = (state.get("reviews") or {}).get(ctx.unit_id)
+            cycles = entry_state.get("cycles") if isinstance(entry_state, dict) else None
+            cycle_state = cycles[-1] if cycles and isinstance(cycles[-1], dict) else None
+            rec = next(
+                (
+                    item for item in (cycle_state or {}).get("rounds") or []
+                    if isinstance(item, dict) and item.get("round") == round_no
+                ),
+                None,
+            )
+            if rec is not None:
+                rec.update(
+                    findings_structured=findings,
+                    audit_mode=audit_mode,
+                    short_circuit=short_circuit,
+                    verdict=verdict,
+                )
+            found_signals = []
+            structural = [
+                item["id"]
+                for item in findings
+                if "estrutural" in item.get("tags", [])
+                and item.get("severity") in ("blocker", "major")
+            ]
+            head_sha = rec.get("head_sha") if isinstance(rec, dict) else None
+            if structural:
+                found_signals.append("B1")
+                sk_review.record_breaker_signal(
+                    state,
+                    ctx.unit_id,
+                    ctx.config,
+                    "B1",
+                    round_no,
+                    now,
+                    head_sha=head_sha,
+                    finding_ids=structural,
+                    detail="achado blocker/major [estrutural] do revisor",
+                )
+            recurrences = (
+                sk_review.recurrence_finding_ids(cycle_state or {}, round_no, findings)
+                if cycle_state is not None
+                else []
+            )
+            if recurrences:
+                found_signals.append("B3")
+                sk_review.record_breaker_signal(
+                    state,
+                    ctx.unit_id,
+                    ctx.config,
+                    "B3",
+                    round_no,
+                    now,
+                    head_sha=head_sha,
+                    finding_ids=recurrences,
+                    detail="recorrência de nao_fechado com parent nao_fechado",
+                )
+            if rec is not None:
+                rec["breaker_signals"] = sorted(found_signals)
+            captured["signals"] = found_signals
+
+        ctx.mutate(persist)
+        signals = captured.get("signals") or []
+        if signals:
+            if mode == "shadow":
+                ctx.warnings.append(
+                    "shadow: sinal(is) de disjuntor "
+                    + ", ".join(signals)
+                    + " registrado(s) sem bloquear"
+                )
+                ctx.log(f"shadow: sinal(is) de disjuntor {', '.join(signals)} (aviso)")
+            else:
+                ctx.log(f"disjuntor aberto por {', '.join(signals)} na rodada {round_no}")
+    if not dest.exists():
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             tmp = dest.with_name(dest.name + ".tmp")
@@ -1158,9 +1287,8 @@ def cmd_review_report(ctx: Ctx, args):
             os.replace(tmp, dest)
         except OSError as exc:
             raise Usage(f"não foi possível gravar {dest}: {exc}") from exc
-    result = "approved" if verdict == "APROVAR" else "changes"
     ctx.log(f"relatório da rodada {round_no} salvo em {dest} (veredito {verdict})")
-    ctx.out(
+    payload = dict(
         report_path=str(dest),
         report=str(dest),
         path=str(dest),
@@ -1171,6 +1299,15 @@ def cmd_review_report(ctx: Ctx, args):
         sha256=digest,
         bytes=len(raw),
     )
+    if mode in ("shadow", "convergence"):
+        payload.update(
+            audit_mode=audit_mode,
+            short_circuit=bool(short_circuit),
+            findings_structured=findings,
+            signals=signals,
+            review_mode=mode,
+        )
+    ctx.out(**payload)
     ctx.done.append("review_report")
 
 
@@ -1362,8 +1499,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--brief", help="brief do pacote Android (teto de delivery.android.brief_max_tokens)")
     p.add_argument("--report", help="relatório do implementador")
     p.add_argument("--review", help="revisão adversarial (última rodada)")
-    p = add("review-report", "grava report-reviewer-<N>.md validado do relatório do revisor")
+    p = add("review-report", "grava report-reviewer-<chave>-c<ciclo>-r<rodada>.md validado do relatório do revisor")
     p.add_argument("--round", type=int, required=True, help="número da rodada (>= 1)")
+    p.add_argument("--audit-mode", choices=("full", "narrow"))
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--text-file", help="arquivo com o relatório completo do revisor")
     source.add_argument("--stdin", action="store_true", help="lê o relatório da entrada padrão")

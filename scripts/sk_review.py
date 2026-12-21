@@ -37,6 +37,7 @@ próprios (`queue[i].delivery`), sem disputar orçamento com este módulo.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -48,6 +49,37 @@ DIAGNOSIS_KEYS = ("unit", "cause", "corrective_action", "evidence")
 RESULTS = ("approved", "changes")
 DEFAULT_BUDGET = 2
 DEFAULT_EXTRA_WITH_AUTHOR = True
+DEFAULT_REVIEW_MODE = "budget"
+REVIEW_MODES = ("budget", "shadow", "convergence")
+DEFAULT_HARD_CAP = 5
+DEFAULT_TOTAL_CAP = 8
+FINDING_SEVERITIES = ("blocker", "major", "minor", "nit")
+STRUCTURAL_SIGNALS = (
+    "estado_duplicado",
+    "fallback_silencioso",
+    "caso_especial_em_vez_de_invariante",
+    "wrapper_sobre_contrato_quebrado",
+    "vazamento_entre_subsistemas",
+    "contradiz_contrato_ou_decisao",
+)
+FINDING_TAGS = ("estrutural", "nao_fechado", "novo")
+FINDING_REQUIRED_KEYS = ("id", "severity", "file", "line", "tags", "parent", "out_of_scope")
+FINDING_OPTIONAL_KEYS = (
+    "structural_signal",
+    "why_patch_fails",
+    "alternative",
+)
+FINDING_ALLOWED_KEYS = set(FINDING_REQUIRED_KEYS) | set(FINDING_OPTIONAL_KEYS)
+TRIAGE_VERDICTS = ("aceito", "rejeitado")
+TRIAGE_ALLOWED_KEYS = {
+    "id",
+    "verdict",
+    "motivo",
+    "severity",
+    "arbiter",
+    "tags",
+} | set(FINDING_OPTIONAL_KEYS)
+STRUCTURED_HEADING_RE = re.compile(r"(?m)^##[ \t]+Achados \(estruturado\)[ \t]*$")
 
 
 def safe_review_key(value) -> str:
@@ -136,6 +168,51 @@ def budget_settings(config) -> tuple[int, bool]:
     return budget, extra
 
 
+def review_settings(config) -> dict:
+    """Configuração efetiva de revisão (`[delivery]`), validada fail closed."""
+    delivery = (config or {}).get("delivery") or {}
+    budget, extra = budget_settings(config)
+    mode = delivery.get("review_mode", DEFAULT_REVIEW_MODE)
+    if not isinstance(mode, str) or mode.strip() not in REVIEW_MODES:
+        raise ReviewError(
+            "review_config",
+            "delivery.review_mode deve ser um de " + ", ".join(REVIEW_MODES),
+        )
+    mode = mode.strip()
+    hard_cap = delivery.get("review_hard_cap", DEFAULT_HARD_CAP)
+    total_cap = delivery.get("review_total_cap", DEFAULT_TOTAL_CAP)
+    for name, value in (("review_hard_cap", hard_cap), ("review_total_cap", total_cap)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ReviewError(
+                "review_config", f"delivery.{name} deve ser inteiro positivo"
+            )
+    explicit = "review_hard_cap" in delivery or "review_total_cap" in delivery
+    if mode != "budget" or explicit:
+        if hard_cap < budget:
+            raise ReviewError(
+                "review_config",
+                f"delivery.review_hard_cap ({hard_cap}) deve ser >= delivery.review_budget "
+                f"({budget})",
+            )
+        if total_cap < hard_cap:
+            raise ReviewError(
+                "review_config",
+                f"delivery.review_total_cap ({total_cap}) deve ser >= "
+                f"delivery.review_hard_cap ({hard_cap})",
+            )
+    return {
+        "mode": mode,
+        "budget": budget,
+        "extra_with_author": extra,
+        "hard_cap": hard_cap,
+        "total_cap": total_cap,
+    }
+
+
+def review_mode(config) -> str:
+    return review_settings(config)["mode"]
+
+
 def allowed_rounds(config) -> tuple[int, ...]:
     budget, extra = budget_settings(config)
     return tuple(range(1, budget + (1 if extra else 0) + 1))
@@ -190,6 +267,727 @@ def _plain_answer(text) -> str:
 def is_continuation_answer(text) -> bool:
     """True para retomadas genéricas que nunca valem como aprovação de rodada extra."""
     return _plain_answer(text) in CONTINUATION_ANSWERS
+
+
+# ---------------------------------------------------------------- achados estruturados e triagem
+
+
+def _structured_section(report_text: str) -> str:
+    match = STRUCTURED_HEADING_RE.search(report_text or "")
+    if not match:
+        raise ReviewError(
+            "review_findings",
+            "relatório sem a seção obrigatória `## Achados (estruturado)`",
+        )
+    rest = report_text[match.end():]
+    next_heading = re.search(r"(?m)^##[ \t]+\S", rest)
+    return rest[: next_heading.start()] if next_heading else rest
+
+
+def parse_structured_findings(report_text: str):
+    """Extrai o bloco JSON da seção `## Achados (estruturado)` (fenced ou JSON puro)."""
+    section = _structured_section(report_text)
+    fenced = list(
+        re.finditer(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", section, re.S)
+    )
+    if len(fenced) > 1:
+        raise ReviewError(
+            "review_findings",
+            "`## Achados (estruturado)` deve conter exatamente um bloco JSON",
+        )
+    if fenced:
+        raw_json = fenced[0].group(1)
+    else:
+        stripped = section.strip()
+        if not stripped:
+            raise ReviewError(
+                "review_findings",
+                "`## Achados (estruturado)` vazia: esperado bloco JSON",
+            )
+        raw_json = stripped
+    try:
+        data = json.loads(raw_json)
+    except (ValueError, TypeError) as exc:
+        raise ReviewError(
+            "review_findings",
+            f"JSON inválido em `## Achados (estruturado)`: {exc}",
+        ) from exc
+    if not isinstance(data, list):
+        raise ReviewError(
+            "review_findings",
+            "`## Achados (estruturado)` deve ser uma lista de objetos JSON",
+        )
+    return data
+
+
+def _string_list_tags(value, finding_id: str) -> list[str]:
+    if not isinstance(value, list):
+        raise ReviewError(
+            "review_findings", f"{finding_id}: 'tags' deve ser uma lista"
+        )
+    tags = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ReviewError(
+                "review_findings", f"{finding_id}: tag inválida {item!r}"
+            )
+        tag = item.strip()
+        if tag not in FINDING_TAGS:
+            raise ReviewError(
+                "review_findings",
+                f"{finding_id}: tag desconhecida {tag!r} (esperado: {', '.join(FINDING_TAGS)})",
+            )
+        if tag in tags:
+            raise ReviewError(
+                "review_findings", f"{finding_id}: tag duplicada {tag!r}"
+            )
+        tags.append(tag)
+    return tags
+
+
+def validate_findings_block(
+    report_text: str,
+    round_no: int,
+    *,
+    verdict: str | None = None,
+    previous_findings=None,
+    accepted_ids=None,
+) -> list[dict]:
+    """Valida `## Achados (estruturado)` contra o schema da proposta v3 (fail closed)."""
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+        raise ReviewError("review_findings", f"rodada inválida: {round_no!r}")
+    data = parse_structured_findings(report_text)
+    previous_list = [item for item in (previous_findings or []) if isinstance(item, dict)]
+    previous_by_id = {
+        str(item.get("id")): item for item in previous_list if item.get("id")
+    }
+    if accepted_ids is None:
+        derived = set()
+        for item in previous_list:
+            verdict_value = str(item.get("verdict") or "").strip().lower()
+            if verdict_value.startswith("aceit") or item.get("accepted") is True:
+                derived.add(str(item.get("id")))
+        accepted_ids = derived
+    accepted = {str(item) for item in accepted_ids or ()}
+    id_re = re.compile(rf"^R{round_no}-([1-9]\d*)$")
+    seen_ids = set()
+    normalized = []
+    for index, item in enumerate(data):
+        where = f"achado #{index + 1}"
+        if not isinstance(item, dict):
+            raise ReviewError(
+                "review_findings", f"{where}: cada achado deve ser um objeto JSON"
+            )
+        missing = [key for key in FINDING_REQUIRED_KEYS if key not in item]
+        if missing:
+            raise ReviewError(
+                "review_findings",
+                f"{where}: campo(s) obrigatório(s) ausente(s): {', '.join(missing)}",
+            )
+        unknown = sorted(set(item) - FINDING_ALLOWED_KEYS)
+        if unknown:
+            raise ReviewError(
+                "review_findings",
+                f"{where}: campo(s) desconhecido(s): {', '.join(unknown)}",
+            )
+        finding_id = item.get("id")
+        if not isinstance(finding_id, str) or not finding_id.strip():
+            raise ReviewError("review_findings", f"{where}: 'id' deve ser texto não vazio")
+        finding_id = finding_id.strip()
+        if not id_re.fullmatch(finding_id):
+            raise ReviewError(
+                "review_findings",
+                f"{where}: id {finding_id!r} deve seguir R{round_no}-<k> (k >= 1)",
+            )
+        if finding_id in seen_ids:
+            raise ReviewError(
+                "review_findings", f"id duplicado na rodada: {finding_id}"
+            )
+        seen_ids.add(finding_id)
+        severity = item.get("severity")
+        if not isinstance(severity, str) or severity not in FINDING_SEVERITIES:
+            raise ReviewError(
+                "review_findings",
+                f"{finding_id}: severity inválida {severity!r} "
+                f"(esperado: {', '.join(FINDING_SEVERITIES)})",
+            )
+        file_value = item.get("file")
+        if not isinstance(file_value, str) or not file_value.strip():
+            raise ReviewError(
+                "review_findings", f"{finding_id}: 'file' deve ser texto não vazio"
+            )
+        line_value = item.get("line")
+        if (
+            isinstance(line_value, bool)
+            or not isinstance(line_value, int)
+            or line_value <= 0
+        ):
+            raise ReviewError(
+                "review_findings", f"{finding_id}: 'line' deve ser inteiro positivo"
+            )
+        if type(item.get("out_of_scope")) is not bool:
+            raise ReviewError(
+                "review_findings", f"{finding_id}: 'out_of_scope' deve ser booleano"
+            )
+        tags = _string_list_tags(item.get("tags"), finding_id)
+        parent = item.get("parent")
+        if parent is not None and (not isinstance(parent, str) or not parent.strip()):
+            raise ReviewError(
+                "review_findings",
+                f"{finding_id}: 'parent' deve ser null ou id de achado",
+            )
+        parent = parent.strip() if isinstance(parent, str) else None
+        if round_no == 1:
+            if "nao_fechado" in tags:
+                raise ReviewError(
+                    "review_findings",
+                    f"{finding_id}: rodada 1 não aceita tag 'nao_fechado'",
+                )
+            if parent is not None:
+                raise ReviewError(
+                    "review_findings",
+                    f"{finding_id}: rodada 1 exige parent null",
+                )
+        else:
+            has_closed = "nao_fechado" in tags
+            has_new = "novo" in tags
+            if has_closed == has_new:
+                raise ReviewError(
+                    "review_findings",
+                    f"{finding_id}: rodada {round_no} exige exatamente uma tag entre "
+                    "'nao_fechado' e 'novo'",
+                )
+            if has_new and parent is not None:
+                raise ReviewError(
+                    "review_findings",
+                    f"{finding_id}: achado 'novo' exige parent null",
+                )
+            if has_closed:
+                if not parent:
+                    raise ReviewError(
+                        "review_findings",
+                        f"{finding_id}: 'nao_fechado' exige parent de achado aceito da rodada "
+                        f"{round_no - 1}",
+                    )
+                if parent not in previous_by_id:
+                    raise ReviewError(
+                        "review_findings",
+                        f"{finding_id}: parent {parent!r} inexistente na rodada {round_no - 1}",
+                    )
+                if parent not in accepted:
+                    raise ReviewError(
+                        "review_findings",
+                        f"{finding_id}: parent {parent!r} não foi aceito na rodada {round_no - 1}",
+                    )
+        structural = "estrutural" in tags
+        if structural:
+            missing_structural = []
+            signal = item.get("structural_signal")
+            if not isinstance(signal, str) or signal.strip() not in STRUCTURAL_SIGNALS:
+                missing_structural.append("structural_signal")
+            for key in ("why_patch_fails", "alternative"):
+                value = item.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    missing_structural.append(key)
+            if missing_structural:
+                raise ReviewError(
+                    "review_findings",
+                    f"{finding_id}: achado [estrutural] exige "
+                    + ", ".join(missing_structural)
+                    + " válidos/não vazios",
+                    structural_rejection=True,
+                    finding_id=finding_id,
+                    missing_fields=missing_structural,
+                )
+        if (
+            isinstance(verdict, str)
+            and verdict.strip().upper() == "APROVAR"
+            and severity in ("blocker", "major")
+            and item.get("out_of_scope") is False
+        ):
+            raise ReviewError(
+                "review_findings",
+                f"veredito APROVAR incoerente com achado {finding_id} "
+                f"{severity} no escopo",
+            )
+        entry = {
+            "id": finding_id,
+            "severity": severity,
+            "file": file_value.strip(),
+            "line": line_value,
+            "tags": tags,
+            "parent": parent,
+            "out_of_scope": item["out_of_scope"],
+        }
+        if structural:
+            entry.update(
+                structural_signal=item["structural_signal"].strip(),
+                why_patch_fails=item["why_patch_fails"].strip(),
+                alternative=item["alternative"].strip(),
+            )
+        normalized.append(entry)
+    return normalized
+
+
+def round_counts(findings, round_no: int | None = None) -> dict:
+    """Contagens brutas da rodada (reported_severity; exclui só out_of_scope=true)."""
+    blockers = majors = new = minors = 0
+    for item in findings or []:
+        if not isinstance(item, dict) or item.get("out_of_scope") is True:
+            continue
+        severity = str(
+            item.get("reported_severity") or item.get("severity") or ""
+        ).strip().lower()
+        if severity == "blocker":
+            blockers += 1
+        elif severity == "major":
+            majors += 1
+        elif severity == "minor":
+            minors += 1
+        tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+        is_new = "novo" in tags or (round_no == 1 and "nao_fechado" not in tags)
+        if is_new:
+            new += 1
+    return {
+        "blockers": blockers,
+        "majors": majors,
+        "new": new,
+        "minors": minors,
+    }
+
+
+def _record_structural_rejection(
+    state: dict, unit_id: str, round_no: int, now: str, *, key=None, detail=None, finding_id=None
+) -> None:
+    _, entry = _entry(state, unit_id, now, key=key)
+    cycle = _cycle(entry)
+    rejections = cycle.setdefault("structural_rejections", [])
+    if not isinstance(rejections, list):
+        rejections = []
+        cycle["structural_rejections"] = rejections
+    rejections.append(
+        {
+            "round": round_no,
+            "cycle": cycle.get("cycle"),
+            "reason": "missing_evidence",
+            "finding_id": finding_id,
+            "detail": detail,
+            "at": now,
+        }
+    )
+
+
+def record_structural_rejection(
+    state: dict, unit_id: str, round_no: int, now: str, *, key=None, detail=None, finding_id=None
+) -> None:
+    _record_structural_rejection(
+        state, unit_id, round_no, now, key=key, detail=detail, finding_id=finding_id
+    )
+
+
+def _breaker_list(cycle: dict, shadow: bool = False) -> list:
+    name = "shadow_breakers" if shadow else "breakers"
+    value = cycle.get(name)
+    if not isinstance(value, list):
+        value = []
+        cycle[name] = value
+    return value
+
+
+def open_breakers(cycle: dict) -> list[dict]:
+    """Disjuntores abertos do ciclo (persistidos em `cycles[].breakers`)."""
+    if not isinstance(cycle, dict):
+        return []
+    return [
+        item
+        for item in cycle.get("breakers") or []
+        if isinstance(item, dict) and not item.get("closed_at") and not item.get("closed_by")
+    ]
+
+
+def record_breaker_signal(
+    state: dict,
+    unit_id: str,
+    config,
+    signal: str,
+    round_no: int,
+    now: str,
+    *,
+    key=None,
+    head_sha=None,
+    finding_ids=None,
+    detail=None,
+) -> dict | None:
+    """Registra sinal de disjuntor: abre em `convergence`, só avisa em `shadow`."""
+    mode = review_mode(config)
+    if mode == "budget":
+        return None
+    _, entry = _entry(state, unit_id, now, key=key)
+    cycle = _cycle(entry)
+    shadow = mode == "shadow"
+    breakers = _breaker_list(cycle, shadow=shadow)
+    head = str(head_sha).strip() if isinstance(head_sha, str) and head_sha.strip() else None
+    record = None
+    for item in breakers:
+        if (
+            isinstance(item, dict)
+            and not item.get("closed_at")
+            and item.get("round") == round_no
+            and item.get("head_sha") == head
+        ):
+            record = item
+            break
+    if record is None:
+        signals = [signal]
+        record = {
+            "id": f"brk-{signal}-r{round_no}-c{cycle.get('cycle')}-{len(breakers) + 1}",
+            "round": round_no,
+            "signals": signals,
+            "head_sha": head,
+            "opened_at": now,
+            "verdict": None,
+            "closed_by": None,
+            "closed_at": None,
+        }
+        if shadow:
+            record["shadow"] = True
+        if finding_ids:
+            record["finding_ids"] = sorted(set(str(item) for item in finding_ids))
+        breakers.append(record)
+    else:
+        signals = record.setdefault("signals", [])
+        if signal not in signals:
+            signals.append(signal)
+        if finding_ids:
+            ids = set(record.get("finding_ids") or [])
+            ids.update(str(item) for item in finding_ids)
+            record["finding_ids"] = sorted(ids)
+    if shadow:
+        warnings = cycle.setdefault("convergence_warnings", [])
+        if not isinstance(warnings, list):
+            warnings = []
+            cycle["convergence_warnings"] = warnings
+        warnings.append(
+            {
+                "signal": signal,
+                "round": round_no,
+                "at": now,
+                "head_sha": head,
+                "finding_ids": sorted(set(str(item) for item in finding_ids or ())),
+                "detail": detail,
+            }
+        )
+    if detail:
+        record["detail"] = detail
+    return record
+
+
+def _findings_from_record(record) -> list:
+    if not isinstance(record, dict):
+        return []
+    findings = record.get("findings_structured")
+    return findings if isinstance(findings, list) else []
+
+
+def _previous_round_record(cycle: dict, round_no: int):
+    return _find_round(cycle, round_no - 1)
+
+
+def _accepted_ids_from_triage(record) -> set:
+    if not isinstance(record, dict):
+        return set()
+    triage = record.get("triage")
+    if isinstance(triage, dict):
+        items = triage.get("findings")
+    elif isinstance(triage, list):
+        items = triage
+    else:
+        items = None
+    accepted = set()
+    for item in items or []:
+        if isinstance(item, dict) and str(item.get("verdict") or "").strip().lower() == "aceito":
+            if item.get("id"):
+                accepted.add(str(item["id"]))
+    return accepted
+
+
+def validate_triage_entries(findings_structured, raw) -> list[dict]:
+    if isinstance(raw, dict) and "findings" in raw:
+        raw = raw.get("findings")
+    if not isinstance(raw, list):
+        raise ReviewError(
+            "review_triage", "--findings-file deve conter uma lista JSON de triagens"
+        )
+    structured_by_id = {
+        str(item.get("id")): item
+        for item in findings_structured or []
+        if isinstance(item, dict) and item.get("id")
+    }
+    if not structured_by_id:
+        raise ReviewError(
+            "review_triage",
+            "rodada sem achados estruturados; rode review-report no modo novo antes da triagem",
+        )
+    seen = set()
+    normalized = []
+    for index, item in enumerate(raw):
+        where = f"triagem #{index + 1}"
+        if not isinstance(item, dict):
+            raise ReviewError("review_triage", f"{where}: deve ser objeto JSON")
+        unknown_keys = sorted(set(item) - TRIAGE_ALLOWED_KEYS)
+        if unknown_keys:
+            raise ReviewError(
+                "review_triage",
+                f"{where}: campo(s) desconhecido(s): {', '.join(unknown_keys)}",
+            )
+        finding_id = item.get("id")
+        if not isinstance(finding_id, str) or not finding_id.strip():
+            raise ReviewError("review_triage", f"{where}: 'id' obrigatório")
+        finding_id = finding_id.strip()
+        if finding_id not in structured_by_id:
+            raise ReviewError(
+                "review_triage",
+                f"{where}: id {finding_id!r} não existe no bloco estruturado da rodada",
+            )
+        if finding_id in seen:
+            raise ReviewError(
+                "review_triage", f"id duplicado na triagem: {finding_id}"
+            )
+        seen.add(finding_id)
+        verdict = item.get("verdict")
+        if not isinstance(verdict, str) or verdict.strip() not in TRIAGE_VERDICTS:
+            raise ReviewError(
+                "review_triage",
+                f"{finding_id}: verdict deve ser aceito ou rejeitado",
+            )
+        verdict = verdict.strip()
+        motivo = item.get("motivo")
+        if not isinstance(motivo, str) or not motivo.strip():
+            raise ReviewError(
+                "review_triage", f"{finding_id}: 'motivo' deve ser texto não vazio"
+            )
+        reported = structured_by_id[finding_id].get("severity")
+        severity = item.get("severity", reported)
+        if not isinstance(severity, str) or severity not in FINDING_SEVERITIES:
+            raise ReviewError(
+                "review_triage",
+                f"{finding_id}: severity inválida {severity!r}",
+            )
+        reviewer_tags = list(structured_by_id[finding_id].get("tags") or [])
+        input_tags = item.get("tags", [])
+        if input_tags is None:
+            input_tags = []
+        if not isinstance(input_tags, list) or not all(
+            isinstance(tag, str) and tag.strip() for tag in input_tags
+        ):
+            raise ReviewError(
+                "review_triage", f"{finding_id}: 'tags' deve ser lista de textos"
+            )
+        extra_tags = []
+        for tag in input_tags:
+            tag = tag.strip()
+            if tag not in FINDING_TAGS:
+                raise ReviewError(
+                    "review_triage", f"{finding_id}: tag desconhecida {tag!r}"
+                )
+            if tag in reviewer_tags or tag == "estrutural":
+                if tag not in reviewer_tags and tag == "estrutural":
+                    extra_tags.append(tag)
+            else:
+                raise ReviewError(
+                    "review_triage",
+                    f"{finding_id}: triagem só pode acrescentar 'estrutural' (não pode "
+                    "remover nem trocar tags do revisor)",
+                )
+        tags = list(reviewer_tags)
+        for tag in extra_tags:
+            if tag not in tags:
+                tags.append(tag)
+        entry = {
+            "id": finding_id,
+            "verdict": verdict,
+            "motivo": motivo.strip(),
+            "severity": severity,
+            "reported_severity": reported,
+            "tags": tags,
+        }
+        if "arbiter" in item:
+            entry["arbiter"] = item["arbiter"]
+        for key in FINDING_OPTIONAL_KEYS:
+            if key in item and key not in structured_by_id[finding_id]:
+                value = item[key]
+                if key == "structural_signal":
+                    if not isinstance(value, str) or value not in STRUCTURAL_SIGNALS:
+                        raise ReviewError(
+                            "review_triage",
+                            f"{finding_id}: structural_signal inválido {value!r}",
+                        )
+                elif not isinstance(value, str) or not value.strip():
+                    raise ReviewError(
+                        "review_triage", f"{finding_id}: {key} deve ser texto não vazio"
+                    )
+                entry[key] = value.strip() if isinstance(value, str) else value
+        normalized.append(entry)
+    missing = sorted(set(structured_by_id) - seen)
+    if missing:
+        raise ReviewError(
+            "review_triage",
+            "todo achado do revisor precisa de veredito; faltando: " + ", ".join(missing),
+        )
+    by_id = {item["id"]: item for item in normalized}
+    ordered = []
+    for finding_id in structured_by_id:
+        ordered.append(by_id[finding_id])
+    return ordered
+
+
+def _recurrence_ids(cycle: dict, round_no: int, findings) -> list[str]:
+    if round_no < 2:
+        return []
+    prev = _previous_round_record(cycle, round_no)
+    prev_map = {
+        str(item.get("id")): item
+        for item in _findings_from_record(prev)
+        if isinstance(item, dict) and item.get("id")
+    }
+    recurrences = []
+    for item in findings or []:
+        if not isinstance(item, dict):
+            continue
+        parent = item.get("parent")
+        if not parent:
+            continue
+        prev_item = prev_map.get(str(parent))
+        if prev_item and "nao_fechado" in (prev_item.get("tags") or []):
+            recurrences.append(str(item.get("id") or parent))
+    return recurrences
+
+
+def recurrence_finding_ids(cycle: dict, round_no: int, findings) -> list[str]:
+    """Ids de achados `nao_fechado` cujo parent já era `nao_fechado` na rodada anterior (B3)."""
+    return _recurrence_ids(cycle, round_no, findings)
+
+
+def apply_triage(
+    state: dict,
+    unit_id: str,
+    round_no: int,
+    raw_findings,
+    config,
+    now: str,
+    *,
+    key=None,
+) -> dict:
+    unit, entry = _entry(state, unit_id, now, key=key)
+    review_key = key or unit_id
+    cycle = _cycle(entry)
+    record = _find_round(cycle, round_no)
+    if record is None:
+        raise ReviewError(
+            "review_triage",
+            f"rodada {round_no} não existe no ciclo {cycle.get('cycle')} de {review_key}",
+        )
+    structured = _findings_from_record(record)
+    if not isinstance(record.get("findings_structured"), list):
+        raise ReviewError(
+            "review_triage",
+            f"rodada {round_no} sem findings_structured; rode review-report antes",
+        )
+    triaged = validate_triage_entries(structured, raw_findings)
+    structured_by_id = {item["id"]: item for item in structured}
+    projected = []
+    for item in triaged:
+        source = structured_by_id[item["id"]]
+        entry_out = {
+            "id": item["id"],
+            "round": round_no,
+            "cycle": cycle.get("cycle"),
+            "reported_severity": source.get("severity"),
+            "severity": item["severity"],
+            "ref": f"{source['file']}:{source['line']}",
+            "file": source["file"],
+            "line": source["line"],
+            "verdict": item["verdict"],
+            "motivo": item["motivo"],
+            "tags": item["tags"],
+            "parent": source.get("parent"),
+            "out_of_scope": source.get("out_of_scope"),
+            "source": "review-triage",
+        }
+        if "arbiter" in item:
+            entry_out["arbiter"] = item["arbiter"]
+        for extra_key in FINDING_OPTIONAL_KEYS:
+            if extra_key in source:
+                entry_out[extra_key] = source[extra_key]
+            elif extra_key in item:
+                entry_out[extra_key] = item[extra_key]
+        projected.append(entry_out)
+    record["triage"] = {
+        "round": round_no,
+        "cycle": cycle.get("cycle"),
+        "triaged_at": now,
+        "findings": projected,
+    }
+    findings = unit.get("findings")
+    if not isinstance(findings, list):
+        findings = []
+        unit["findings"] = findings
+    ids = {item["id"] for item in projected}
+    findings[:] = [
+        existing
+        for existing in findings
+        if not (
+            isinstance(existing, dict)
+            and existing.get("round") == round_no
+            and str(existing.get("id")) in ids
+        )
+    ]
+    findings.extend(copy.deepcopy(projected))
+    signals = []
+    structural = [
+        item
+        for item in projected
+        if "estrutural" in (item.get("tags") or [])
+        and item.get("severity") in ("blocker", "major")
+    ]
+    if structural:
+        signals.append("B1")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B1",
+            round_no,
+            now,
+            key=key,
+            head_sha=record.get("head_sha"),
+            finding_ids=[item["id"] for item in structural],
+            detail="achado blocker/major [estrutural] acrescentado pela triagem",
+        )
+    recurrences = _recurrence_ids(cycle, round_no, structured)
+    if recurrences:
+        signals.append("B3")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B3",
+            round_no,
+            now,
+            key=key,
+            head_sha=record.get("head_sha"),
+            finding_ids=recurrences,
+            detail="recorrência de achado nao_fechado cujo parent já era nao_fechado",
+        )
+    return {
+        "unit": unit_id,
+        "key": review_key,
+        "cycle": cycle.get("cycle"),
+        "round": round_no,
+        "findings": projected,
+        "signals": signals,
+        "triage": record["triage"],
+    }
 
 
 def _extra_questions(state: dict) -> list:
@@ -382,6 +1180,9 @@ def _entry(
                     "rounds": [],
                     "diagnosis": None,
                     "fingerprint": None,
+                    "breakers": [],
+                    "convergence_tickets": [],
+                    "convergence_warnings": [],
                 }
             ],
             "diagnoses": [],
@@ -398,6 +1199,9 @@ def _entry(
                 "rounds": [],
                 "diagnosis": None,
                 "fingerprint": None,
+                "breakers": [],
+                "convergence_tickets": [],
+                "convergence_warnings": [],
             }
         ]
     if not isinstance(entry.get("diagnoses"), list):
@@ -947,6 +1751,9 @@ def apply_diagnosis(
         "rounds": [],
         "diagnosis": normalized,
         "fingerprint": fingerprint,
+        "breakers": [],
+        "convergence_tickets": [],
+        "convergence_warnings": [],
     }
     entry["cycles"].append(new_cycle)
     return {
