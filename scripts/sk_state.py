@@ -32,6 +32,10 @@ Uso principal:
   sk_state.py review-bind --run D --unit ID --round N --reviewer-id ID
   sk_state.py review-complete --run D --unit ID --round N --report FILE --result approved|changes
   sk_state.py review-cancel --run D --unit ID --round N [--reason TEXTO]
+  sk_state.py review-triage --run D --unit ID --round N --findings-file FILE
+  sk_state.py converge --run D --unit ID [--key CHAVE]
+  sk_state.py review-structural-verdict --run D --unit ID --result-file FILE
+  sk_state.py review-structural-block --run D --unit ID --round N --block-file FILE
   sk_state.py resume --run D --answer-file FILE [--diagnosis-file JSON]
   sk_state.py fail   --run D --step S --message M [--unit ID] [--evidence E]
   sk_state.py disarm --run D --reason "pedido explícito de pausa"
@@ -106,6 +110,7 @@ RUNTIME_FILES = (
     "sk_wait.py",
     "sk_config.py",
     "sk_profiles.py",
+    "sk_scope.py",
     "sk_handoff.py",
     "sk_preamble.py",
 )
@@ -3311,7 +3316,6 @@ def _structural_verdict_failure(state: dict, unit_id: str, key: str | None, deta
         )
         state["waiting"] = waiting
         old_status = change_status(state, "waiting_user")
-        save_state_with_transition(state=state, run_dir=None, old_status=old_status) if False else None
         return waiting
     return None
 

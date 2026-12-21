@@ -269,6 +269,35 @@ class ReviewReportValidationTests(StructuredBase):
         self.assertIn("não foi aceito", out["failed"]["detail"])
 
 
+class ValidationUnitTests(unittest.TestCase):
+    def test_rodada_2_exige_tag_e_parent_coerente(self):
+        prev = [{"id": "R1-1", "severity": "major", "file": "a", "line": 1,
+                 "tags": [], "parent": None, "out_of_scope": False}]
+        accepted = {"R1-1"}
+        base = "## Veredito\nMUDANÇAS NECESSÁRIAS\n\n## Achados (estruturado)\n"
+        missing_tag = json.dumps([finding("R2-1")])
+        with self.assertRaises(sk_review.ReviewError):
+            sk_review.validate_findings_block(
+                base + "```json\n" + missing_tag + "\n```\n", 2,
+                verdict="MUDANÇAS NECESSÁRIAS", previous_findings=prev,
+                accepted_ids=accepted,
+            )
+        both_tags = json.dumps([finding("R2-1", tags=["novo", "nao_fechado"], parent="R1-1")])
+        with self.assertRaises(sk_review.ReviewError):
+            sk_review.validate_findings_block(
+                base + "```json\n" + both_tags + "\n```\n", 2,
+                verdict="MUDANÇAS NECESSÁRIAS", previous_findings=prev,
+                accepted_ids=accepted,
+            )
+        ok = json.dumps([finding("R2-1", tags=["nao_fechado"], parent="R1-1")])
+        result = sk_review.validate_findings_block(
+            base + "```json\n" + ok + "\n```\n", 2,
+            verdict="MUDANÇAS NECESSÁRIAS", previous_findings=prev,
+            accepted_ids=accepted,
+        )
+        self.assertEqual(result[0]["id"], "R2-1")
+
+
 class BreakerSignalTests(StructuredBase):
     def test_shadow_registra_aviso_sem_disjuntor(self):
         self.begin_round(1)

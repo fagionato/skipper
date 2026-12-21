@@ -12,7 +12,7 @@ primeiro problema com um diagnóstico em JSON):
   pr          §7.3 portão de completude + PR (reaproveita PR aberto)
   evidence    §5.5 coleta a evidência da suíte pelo perfil de entrega
   artifacts   brief/relatório/revisão da unidade no run dir + `*_path` no estado
-  review-report  grava report-reviewer-<N>.md validado do revisor nativo (ou --stdin)
+  review-report  grava report-reviewer-<chave>-c<ciclo>-r<rodada>.md validado do revisor nativo (ou --stdin)
   design-review  revisão de desenho D-029 (perfil com gate de desenho)
   merge       §7.6 merge do PR pelo perfil + higiene pós-merge
   reconcile   reavalia CI/merge pendente registrado pelo perfil (sem bloquear o turno)

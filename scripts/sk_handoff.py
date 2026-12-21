@@ -1698,6 +1698,10 @@ def state_handoff_data(
         findings = _round_findings(item, current_round - 1)
         values["run.accepted_refs"] = _format_findings(findings, True)
         values["run.rejected_refs"] = _format_findings(findings, False)
+        if _review_mode_value(config) in ("shadow", "convergence") and current_round >= 3:
+            values["run.previous_findings"] = _format_previous_findings(
+                previous_round, current_round - 1
+            )
         commits = _git_output(worktree, "log", "--oneline", f"{previous_sha}..HEAD")
         values["run.correction_commits"] = commits or "nenhum commit novo desde a rodada anterior"
     elif role in ("reviewer", "final_review"):

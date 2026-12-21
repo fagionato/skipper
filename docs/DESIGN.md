@@ -252,6 +252,7 @@ schema = 1
                    # docs_checks[], map{glob = [alvos]}, long_cmd_timeout_s, locks[]
 [gate]             # pr_checks[] ([[gate.checks]] declarativos ficam para fase futura)
 [delivery]         # profile por plataforma, auto_merge, merge (gh|label), ci, review_budget,
+                   # review_mode (budget|shadow|convergence), review_hard_cap, review_total_cap,
                    # [delivery.qa], [delivery.android], [delivery.post_merge]
 [agents]           # override da tabela global (§6.2); vazio na v1
 [sandbox]          # extra_ro[], extra_rw[], env[]
@@ -547,14 +548,22 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   `profiles/agents.toml` (incluindo `gemini-4-neon`, `gemini-pro-orchestrator-neon` e
   `gemini-helium`, reavaliando `deepseek-v4.1-flash` 1214, `muse-ember-1.1`, `claude-sonnet-5-5`,
   `gpt-6.2-sol` e `gpt-6-luna`, e removendo `gpt-6.1-sol` da escala).
-- **D10–D15 (propostas, 2026-12-21, aguardando o autor)** — Revisão por convergência com disjuntor
-  estrutural: rodada além do orçamento liberada por script quando o ciclo converge (D10, altera
-  D7), disjuntor que interrompe remendos (D11), revisão estrutural do árbitro em que só `LOCAL`
-  segue sozinho e `ESTRUTURAL` vai ao autor (D12), achados estruturados e triagem protegida (D13),
-  abordagem primeiro e auditoria completa a partir da 3ª rodada (D14) e implantação em sombra só
-  para unidade regular (D15); D16–D18 ficam adiadas. Texto completo em
-  [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md) §5;
-  nada vale até o autor aceitar cada uma aqui.
+- **D10–D15 (aceitas pelo autor em 2026-12-21)** — Revisão por convergência com disjuntor
+  estrutural, implementada na v1 (unidade regular, fases R0–R5): rodada além do orçamento
+  liberada por script quando o ciclo converge por comparação de escopo (D10, altera D7 — D7
+  continua nos modos `budget`/`shadow`, no perfil sem árbitro e nos tetos), disjuntor
+  persistido que interrompe remendos (D11), revisão estrutural do árbitro de contexto frio
+  em que só `LOCAL` segue sozinho (+1 rodada completa; segundo disjuntor → autor) e
+  `ESTRUTURAL`/`AUTOR` vão ao autor com diagnóstico e opções fechadas (D12), achados
+  estruturados (`## Achados (estruturado)`) e triagem protegida `review-triage` sem remover
+  tag do revisor (D13), abordagem primeiro na rodada 1, rodada 2 estreita com tags,
+  auditoria completa a partir da 3ª rodada e `BLOQUEIO ESTRUTURAL` do corretor só com árvore
+  limpa (D14), e implantação em `budget` por padrão, `shadow` por repo e `convergence` só
+  para unidade regular (D15). Texto completo em
+  [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md) §5.
+- **D16–D18 (adiadas em 2026-12-21)** — Reimplementação automática após `ESTRUTURAL` (D16),
+  escalonamento automático do implementador para o nível complexo (D17) e extensão a Android
+  e etapas de bug (D18).
 
 ## 14. Estado atual e backlog
 
@@ -569,6 +578,7 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | S10 | não iniciada — só com ordem do autor |
 | F1–F8 | entregues: F1 (#31), F2 (#34), F3 (#35), F4 (#36), F5 (#37), F6 (#33), F7 (#38) e F8 (PR #39) |
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
+| Revisão por convergência (R0–R5) | entregue em 2026-12-21 (D10–D15): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` (tabela §3.8, `LOCAL`/`ESTRUTURAL`/`AUTOR`, resume estrutural). Padrão segue `budget`; v1 só unidade regular. Pendente: calibração em `shadow` (≥10 unidades com ≥2 rodadas) e números revisados pelo autor antes de ligar `convergence` |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por
@@ -593,12 +603,15 @@ resolveram saiu daqui; S9 e S10 não são trabalho de agente.
 3. **S10 — remoção das skills antigas (só com ordem do autor).** Remover `ac-`/`ef-`/`cc-`, o
    fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por repositório, somente depois da
    validação S9 e com ordem explícita do autor.
-4. **Revisão por convergência (proposta, aguardando D10–D15).** Rodadas fixas (2 + extra com o
-   autor) viram gargalo, e rodadas estreitas já remendaram falha estrutural até piorar o código →
-   [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md), fases
-   R0–R5 (v1 só unidade regular), começando em modo sombra → verificação: golden tests por cenário (incluindo o caso
-   histórico reconstruído) e números do modo `shadow` revisados pelo autor antes de ligar
-   `convergence`.
+4. **Revisão por convergência — calibração em `shadow` (implementada em 2026-12-21, D10–D15).**
+   Fases R0–R5 entregues para unidade regular (relatório versionado, achados estruturados,
+   `review-triage` protegida, templates, `converge`, disjuntores, modo `convergence` e
+   documentação); padrão continua `budget` e Android/etapas de bug seguem fora da v1
+   (D18). Falta a calibração do autor: ligar `shadow` por repo, medir ruído de disjuntor,
+   taxa de rejeição de `[estrutural]` na R1, `B4` evitados pela comparação por escopo e
+   concordância com as decisões D7 do autor (sugestão: ≥10 unidades com ≥2 rodadas) antes
+   de ligar `convergence`. Verificação: golden tests por cenário (incluindo o caso histórico
+   reconstruído) e números do modo `shadow` revisados pelo autor.
 5. **Itens de desenho deixados para "fase futura" (baixa prioridade, sem fase definida).** CLI
    `cc_plan.next_unit` (§3.7); comando de "novo doc" (`[docs].learnings`/`new_doc_cmd`, §4.2);
    `[[gate.checks]]` declarativos por `stage` (`each_sha`/candidato, §4.2 e §5).

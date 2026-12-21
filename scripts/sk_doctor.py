@@ -3011,7 +3011,8 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
             [
                 "delivery.auto_merge", "delivery.merge", "delivery.merge_label",
                 "delivery.ci", "delivery.ci_timeout_min", "delivery.review_budget",
-                "delivery.review_extra_with_author",
+                "delivery.review_extra_with_author", "delivery.review_mode",
+                "delivery.review_hard_cap", "delivery.review_total_cap",
             ],
             "política de entrega não é dedutível do repositório",
             current=_get_dotted(current_source, "delivery.auto_merge"),
@@ -3861,6 +3862,7 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
             allowed = {
                 "mode", "auto_merge", "merge", "merge_label", "ci",
                 "ci_timeout_min", "review_budget", "review_extra_with_author",
+                "review_mode", "review_hard_cap", "review_total_cap",
             }
             _check_object_keys("delivery", answer, allowed)
             updates = {}
@@ -3884,7 +3886,7 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
                 if answer["ci"] not in ("watch", "reconcile"):
                     raise InputError("delivery.ci deve ser watch ou reconcile")
                 updates["ci"] = answer["ci"]
-            for key in ("ci_timeout_min", "review_budget"):
+            for key in ("ci_timeout_min", "review_budget", "review_hard_cap", "review_total_cap"):
                 if key in answer:
                     if type(answer[key]) is not int or answer[key] <= 0:
                         raise InputError(f"delivery.{key} deve ser inteiro positivo")
@@ -3893,6 +3895,10 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
                 if type(answer["review_extra_with_author"]) is not bool:
                     raise InputError("delivery.review_extra_with_author deve ser booleano")
                 updates["review_extra_with_author"] = answer["review_extra_with_author"]
+            if "review_mode" in answer:
+                if answer["review_mode"] not in ("budget", "shadow", "convergence"):
+                    raise InputError("delivery.review_mode deve ser budget, shadow ou convergence")
+                updates["review_mode"] = answer["review_mode"]
         else:
             raise InputError("resposta de delivery deve ser texto ou objeto")
         if not updates:

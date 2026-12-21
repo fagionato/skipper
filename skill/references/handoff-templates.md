@@ -322,7 +322,9 @@ Monte o prompt com `sk_handoff.py render --config <.skipper.toml> --role reviewe
 worktree, decisões, restrições, achados aceitos/rejeitados, commits de correção e delta). No
 harness nativo, devolva o relatório completo no formato exato abaixo e grave-o sem transcrição
 manual com `sk_unit.py review-report --run <RUN_DIR> --unit <ID> --round <n> --text-file <F>`
-(ou `--stdin`), que valida `## Veredito` e grava `report-reviewer-<n>.md`. Antes de lançar o
+(ou `--stdin`), que valida `## Veredito` e grava o relatório versionado
+`report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md` (runs antigos com
+`report-reviewer-<n>.md` seguem legíveis como fallback). Antes de lançar o
 revisor, reserve a rodada com `sk_state.py review-begin --run <RUN_DIR> --unit <ID>`;
 depois de obter o id da sessão do revisor, vincule-o com `sk_state.py review-bind --run <RUN_DIR>
 --unit <ID> --round <n> --reviewer-id <id-da-sessão>` e, ao concluir, registre o relatório com
@@ -452,6 +454,22 @@ critérios, não crie PR.
 Fila de bugs: troque `US`/critérios por `Bug: <BUG-NNN> em {{docs.bugs}}` e audite 1) a causa raiz
 corrigida (não só o sintoma), 2) o teste de regressão falha sem a correção, além dos itens 2–6.
 
+**Modos `shadow` e `convergence` (D10–D15).** Com `[delivery] review_mode = "shadow"` ou
+`"convergence"`, o mesmo `sk_handoff.py render` ativa os blocos novos: item 0 de abordagem
+com curto-circuito e checklist fechado dos 6 sinais (rodada 1 e rodadas ≥3 completas,
+exigindo `structural_signal`, `why_patch_fails` e `alternative`), tags obrigatórias
+`nao_fechado`/`novo` na rodada 2, auditoria completa na rodada ≥3 com os ids anteriores
+(`audit_mode = full`), seção obrigatória `## Achados (estruturado)` com o JSON validado no
+`review-report`, saída de emergência `BLOQUEIO ESTRUTURAL` no `fixer`, seção
+**Convergência** no corpo do PR (§5) e o papel **`arbiter_structural`** (§4.4, contexto frio
+com diff inteiro, histórico do ciclo, sinais do disjuntor e veredito JSON
+`LOCAL|ESTRUTURAL|AUTOR`). Em `review_mode = "budget"` a saída dos templates
+`reviewer`/`reviewer_round`/`fixer` permanece a atual (sem os blocos novos). A triagem nesses
+modos é feita por `sk_state.py review-triage --run <RUN_DIR> --unit <ID> --round <N>
+--findings-file <json>` (protegida; projeta em `queue[i].findings`); a convergência/ticket e
+os disjuntores ficam em `state.reviews[...].cycles[]` e são decididos por `sk_state.py
+converge --run <RUN_DIR> --unit <ID>`.
+
 **Rodada 2/3 (escopo estreito).** A rodada 2 só existe quando a rodada 1 teve **blocker ou major
 aceito** (runbook §4). O orçamento do repo é `delivery.review_budget`; quando
 `delivery.review_extra_with_author = true`, existe a rodada extra (`review_budget + 1`) somente com
@@ -560,6 +578,12 @@ Somente leitura, contexto frio, uma chamada curta por decisão. Existe quando o 
 `arbiter` (runbook § Árbitro diz quando chamar). O árbitro **opina**; quem grava a triagem, marca
 critérios e fala com o autor continua sendo o orquestrador. Ele nunca recebe o relatório do
 implementador como prova: recebe o que conferir no código.
+
+O papel **`arbiter_structural`** (§4.4) é o árbitro de contexto frio do disjuntor estrutural
+(modos `shadow`/`convergence`): recebe o diff inteiro, o bloco da unidade, decisões e
+não-objetivos, o histórico do ciclo e os sinais que abriram o disjuntor, e responde em JSON
+validado pelo motor (`LOCAL | ESTRUTURAL | AUTOR` + evidência/diagnóstico); só `LOCAL` fecha o
+disjuntor sozinho.
 
 ### 4.1 Triagem contestada
 
