@@ -41,6 +41,8 @@ Chaves desta fase:
   [delivery] by_platform={}, merge="gh"|"label", merge_label="verde",
              ci="watch"|"reconcile", ci_timeout_min=60, auto_merge=true,
              review_budget=2, review_extra_with_author=true,
+             review_mode="budget"|"shadow"|"convergence",
+             review_hard_cap=5, review_total_cap=8,
              post_merge={allowed_paths=[], gate="review_required"}
   [delivery.android] each_sha=[], candidate=[], candidate_timeout_s=10800,
                      integration=[], device="", device_lock_script="", build="",
@@ -127,6 +129,10 @@ DEFAULT_DELIVERY_CI = "watch"
 DEFAULT_DELIVERY_CI_TIMEOUT_MIN = 60
 DEFAULT_DELIVERY_REVIEW_BUDGET = 2
 DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR = True
+DEFAULT_DELIVERY_REVIEW_MODE = "budget"
+DEFAULT_DELIVERY_REVIEW_HARD_CAP = 5
+DEFAULT_DELIVERY_REVIEW_TOTAL_CAP = 8
+REVIEW_MODES = ("budget", "shadow", "convergence")
 DEFAULT_DELIVERY_POST_MERGE = {"allowed_paths": [], "gate": "review_required"}
 ON_DONE_STRATEGIES = (
     "markdown_before_pr",
@@ -231,6 +237,9 @@ _DEFAULT_SECTIONS = {
         "auto_merge": True,
         "review_budget": DEFAULT_DELIVERY_REVIEW_BUDGET,
         "review_extra_with_author": DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR,
+        "review_mode": DEFAULT_DELIVERY_REVIEW_MODE,
+        "review_hard_cap": DEFAULT_DELIVERY_REVIEW_HARD_CAP,
+        "review_total_cap": DEFAULT_DELIVERY_REVIEW_TOTAL_CAP,
         "post_merge": copy.deepcopy(DEFAULT_DELIVERY_POST_MERGE),
         "android": {
             "each_sha": [],
@@ -898,6 +907,9 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_bran
             "auto_merge",
             "review_budget",
             "review_extra_with_author",
+            "review_mode",
+            "review_hard_cap",
+            "review_total_cap",
             "post_merge",
             "android",
         },
@@ -949,6 +961,39 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_bran
         path,
         DEFAULT_DELIVERY_REVIEW_EXTRA_WITH_AUTHOR,
     )
+    review_mode = _delivery_choice(
+        delivery_raw.get("review_mode"),
+        "delivery.review_mode",
+        path,
+        REVIEW_MODES,
+        DEFAULT_DELIVERY_REVIEW_MODE,
+    )
+    review_hard_cap = _positive_int(
+        delivery_raw.get("review_hard_cap"),
+        "delivery.review_hard_cap",
+        path,
+        DEFAULT_DELIVERY_REVIEW_HARD_CAP,
+    )
+    review_total_cap = _positive_int(
+        delivery_raw.get("review_total_cap"),
+        "delivery.review_total_cap",
+        path,
+        DEFAULT_DELIVERY_REVIEW_TOTAL_CAP,
+    )
+    explicit_caps = (
+        "review_hard_cap" in delivery_raw or "review_total_cap" in delivery_raw
+    )
+    if review_mode != "budget" or explicit_caps:
+        if review_hard_cap < review_budget:
+            raise ConfigError(
+                f"delivery.review_hard_cap ({review_hard_cap}) deve ser >= "
+                f"delivery.review_budget ({review_budget}) em {path}"
+            )
+        if review_total_cap < review_hard_cap:
+            raise ConfigError(
+                f"delivery.review_total_cap ({review_total_cap}) deve ser >= "
+                f"delivery.review_hard_cap ({review_hard_cap}) em {path}"
+            )
     android_raw = delivery_raw.get("android", {})
     if android_raw is None:
         android_raw = {}
@@ -1079,6 +1124,9 @@ def _normalize_sections(raw: dict, path: Path, project_name: str = "", main_bran
         ),
         "review_budget": review_budget,
         "review_extra_with_author": review_extra_with_author,
+        "review_mode": review_mode,
+        "review_hard_cap": review_hard_cap,
+        "review_total_cap": review_total_cap,
         "post_merge": post_merge,
         "android": android,
     }

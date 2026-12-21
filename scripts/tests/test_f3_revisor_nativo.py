@@ -349,7 +349,7 @@ class F3ReviewReportTests(Base):
         source = self.root / "relatorio.md"
         source.write_text(text, encoding="utf-8")
         out = self.ok("review-report", "US-001", "--round", "1", "--text-file", str(source))
-        expected = self.run_dir / "report-reviewer-1.md"
+        expected = self.run_dir / "report-reviewer-US-001-c1-r1.md"
         self.assertEqual(out["report_path"], str(expected))
         self.assertEqual(out["verdict"], "MUDANÇAS NECESSÁRIAS")
         self.assertEqual(out["result"], "changes")
@@ -377,7 +377,7 @@ class F3ReviewReportTests(Base):
             out = self.ok("review-report", "US-001", "--round", "1", "--stdin")
         self.assertEqual(out["verdict"], "APROVAR")
         self.assertEqual(out["result"], "approved")
-        path = self.run_dir / "report-reviewer-1.md"
+        path = self.run_dir / "report-reviewer-US-001-c1-r1.md"
         self.assertEqual(path.read_text(encoding="utf-8"), text)
 
     def test_review_report_rejects_invalid_text_fail_closed(self):
@@ -386,7 +386,7 @@ class F3ReviewReportTests(Base):
         missing.write_text("## Achados\nsem veredito\n", encoding="utf-8")
         self.fails("review-report", "review_verdict", "US-001", "--round", "1",
                    "--text-file", str(missing))
-        self.assertFalse((self.run_dir / "report-reviewer-1.md").exists())
+        self.assertFalse((self.run_dir / "report-reviewer-US-001-c1-r1.md").exists())
         empty = self.root / "vazio.md"
         empty.write_text("   \n", encoding="utf-8")
         self.fails("review-report", "review_report", "US-001", "--round", "1",
@@ -409,7 +409,7 @@ class F3ReviewReportTests(Base):
         other.write_text("## Veredito\nMUDANÇAS NECESSÁRIAS\n", encoding="utf-8")
         self.fails("review-report", "review_immutable", "US-001", "--round", "1",
                    "--text-file", str(other))
-        self.assertIn("APROVAR", (self.run_dir / "report-reviewer-1.md").read_text(encoding="utf-8"))
+        self.assertIn("APROVAR", (self.run_dir / "report-reviewer-US-001-c1-r1.md").read_text(encoding="utf-8"))
 
     def test_review_report_never_overwrites_existing_different_bytes_any_status(self):
         # Rodada reservada/vinculada (ainda não concluída): mesma bytes idempotente, outro falha.
@@ -422,10 +422,10 @@ class F3ReviewReportTests(Base):
         other.write_text("## Veredito\nMUDANÇAS NECESSÁRIAS\n", encoding="utf-8")
         self.fails("review-report", "review_immutable", "US-001", "--round", "1",
                    "--text-file", str(other))
-        self.assertEqual((self.run_dir / "report-reviewer-1.md").read_text(encoding="utf-8"),
+        self.assertEqual((self.run_dir / "report-reviewer-US-001-c1-r1.md").read_text(encoding="utf-8"),
                          same.read_text(encoding="utf-8"))
         # Sem rodada no estado (review-begin ausente): arquivo existente também é protegido.
-        path2 = self.run_dir / "report-reviewer-2.md"
+        path2 = self.run_dir / "report-reviewer-US-001-c1-r2.md"
         path2.write_text("## Veredito\nAPROVAR\n", encoding="utf-8")
         self.fails("review-report", "review_immutable", "US-001", "--round", "2",
                    "--text-file", str(other))
@@ -435,10 +435,10 @@ class F3ReviewReportTests(Base):
         state = sk_state.load_state(self.run_dir)
         state["reviews"]["US-001"]["cycles"][-1]["rounds"].append(
             {"round": 3, "status": "completed", "report_sha256": None,
-             "result": "approved", "report": str(self.run_dir / "report-reviewer-3.md")}
+             "result": "approved", "report": str(self.run_dir / "report-reviewer-US-001-c1-r3.md")}
         )
         sk_state.save_state(self.run_dir, state)
-        path3 = self.run_dir / "report-reviewer-3.md"
+        path3 = self.run_dir / "report-reviewer-US-001-c1-r3.md"
         path3.write_text("## Veredito\nAPROVAR\n", encoding="utf-8")
         self.fails("review-report", "review_immutable", "US-001", "--round", "3",
                    "--text-file", str(other))

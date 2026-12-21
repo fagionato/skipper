@@ -44,6 +44,7 @@ ROLES = (
     "arbiter_triage",
     "arbiter_criteria",
     "arbiter_briefing",
+    "arbiter_structural",
     "final_review",
     "pr_body",
     "run_report",
@@ -59,6 +60,7 @@ ROLE_CAPS = {
     "arbiter_triage": "arbiter_kb",
     "arbiter_criteria": "arbiter_kb",
     "arbiter_briefing": "arbiter_kb",
+    "arbiter_structural": "arbiter_kb",
 }
 
 ROLE_MARKER = re.compile(
@@ -221,6 +223,22 @@ def _review_budget_values(config: dict) -> tuple[int, bool]:
     return budget, extra
 
 
+def _review_mode_value(config: dict) -> str:
+    delivery = config.get("delivery") or {}
+    mode = str(delivery.get("review_mode", "budget") or "budget").strip()
+    return mode if mode in ("budget", "shadow", "convergence") else "budget"
+
+
+def _round_value(vars_map: dict) -> int | None:
+    raw = vars_map.get("run.round")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    text = str(raw or "").strip()
+    return int(text) if text.isdigit() else None
+
+
 def _condition_values(config: dict, role: str, harness: str | None, vars_map: dict) -> dict:
     harness_name = (harness or "").strip().casefold()
     harness_cfg = (config.get("harness") or {}).get(harness_name) or {}
@@ -230,9 +248,31 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
         reviewer_may = harness_name == "claude"
     budget, extra = _review_budget_values(config)
     max_rounds = budget + (1 if extra else 0)
+    mode = _review_mode_value(config)
+    new_mode = mode in ("shadow", "convergence")
+    round_val = _round_value(vars_map)
+    convergence_mode = new_mode and role != "final_review"
+    full_round3 = (
+        new_mode
+        and role in ("reviewer", "reviewer_round")
+        and round_val is not None
+        and round_val >= 3
+    )
+    reviewer_round_cond = role == "reviewer_round" and not full_round3
+    reviewer_full = role in ("reviewer", "reviewer_round") and not reviewer_round_cond
     return {
         "android_candidate": _has_android_candidate(config),
-        "reviewer_round": role == "reviewer_round",
+        "reviewer_round": reviewer_round_cond,
+        "reviewer_full": reviewer_full,
+        "reviewer_full_round3": full_round3,
+        "reviewer_needs_tags": (
+            new_mode and role in ("reviewer", "reviewer_round")
+            and round_val is not None and round_val >= 2
+        ),
+        "convergence_mode": convergence_mode,
+        "convergence_shadow": convergence_mode and mode == "shadow",
+        "convergence_active": convergence_mode and mode == "convergence",
+        "arbiter_structural": role == "arbiter_structural",
         "final_review": role == "final_review",
         "review_extra_with_author": extra,
         "review_budget_nondefault": not (budget == 2 and extra is True),
@@ -799,6 +839,10 @@ RUNTIME_DEFAULTS = {
     "run.accepted_findings": "<somente os aceitos, copiados literalmente do revisor, com a nota de triagem se houver>",
     "run.accepted_refs": "<lista com ref>",
     "run.decisions_and_non_objectives": "<literais>",
+    "run.breaker_signals": "<sinais que abriram o disjuntor (B1..B4, rodada, achados)>",
+    "run.cycle_history": "<histórico do ciclo: rodadas, achados com ids/tags/desfecho, correções>",
+    "run.convergence_section": "<tabela por rodada B/M/N, escopo, ticket converge, disjuntores e informativos>",
+    "run.previous_findings": "<achados anteriores com id, severidade, tags e veredito>",
     "run.focus": "<<CAMPO 9>>",
     "run.rejected_refs": "<achados rejeitados da rodada anterior com motivo>",
     "run.correction_commits": "<commits de correção desde a rodada anterior>",
@@ -947,6 +991,9 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
     "verify.long_cmds",
     "verify.selected",
     "delivery.review_budget",
+    "delivery.review_mode",
+    "delivery.review_hard_cap",
+    "delivery.review_total_cap",
     "review.rounds_phrase",
     "review.budget_line",
     "delivery.android.each_sha",
@@ -984,6 +1031,13 @@ KNOWN_BASE_KEYS = set(RUNTIME_DEFAULTS) | {
 KNOWN_CONDITIONS = {
     "android_candidate",
     "reviewer_round",
+    "reviewer_full",
+    "reviewer_full_round3",
+    "reviewer_needs_tags",
+    "convergence_mode",
+    "convergence_shadow",
+    "convergence_active",
+    "arbiter_structural",
     "final_review",
     "review_extra_with_author",
     "review_budget_nondefault",
@@ -1259,6 +1313,106 @@ def _review_round_for_delivery(review, reviews, seen=None):
             seen.add(review.get("id"))
             return _review_round_for_delivery(by_id[previous_id], reviews, seen) + 1
     return 1
+
+
+def _format_previous_findings(round_record, round_no):
+    findings = sk_review_findings(round_record)
+    if not findings:
+        return "nenhum"
+    verdicts = {}
+    triage = round_record.get("triage") if isinstance(round_record, dict) else None
+    items = triage.get("findings") if isinstance(triage, dict) else triage
+    for item in items or []:
+        if isinstance(item, dict) and item.get("id"):
+            verdicts[str(item["id"])] = item.get("verdict")
+    lines = []
+    for item in findings:
+        fid = str(item.get("id") or "?")
+        tags = ", ".join(item.get("tags") or []) or "-"
+        verdict = verdicts.get(fid) or "sem triagem"
+        parent = item.get("parent") or "-"
+        lines.append(
+            f"- {fid} [{item.get('severity')}] veredito={verdict} tags={tags} "
+            f"parent={parent} {item.get('file')}:{item.get('line')}"
+        )
+    return "\n".join(lines) if lines else "nenhum"
+
+
+def sk_review_findings(record):
+    if not isinstance(record, dict):
+        return []
+    findings = record.get("findings_structured")
+    return findings if isinstance(findings, list) else []
+
+
+def _breaker_signals_text(cycle):
+    breakers = []
+    if isinstance(cycle, dict):
+        breakers = [
+            item
+            for item in (cycle.get("breakers") or []) + (cycle.get("shadow_breakers") or [])
+            if isinstance(item, dict)
+        ]
+    if not breakers:
+        return "nenhum disjuntor registrado no ciclo"
+    lines = []
+    for item in breakers:
+        signals = ", ".join(item.get("signals") or [])
+        lines.append(
+            f"- {item.get('id')}: sinais={signals} rodada={item.get('round')} "
+            f"head={item.get('head_sha')} aberto_em={item.get('opened_at')} "
+            f"veredito={item.get('verdict')} fechado_por={item.get('closed_by')} "
+            f"fechado_em={item.get('closed_at')} head_drifted={bool(item.get('head_drifted'))}"
+        )
+    return "\n".join(lines)
+
+
+def _cycle_history_text(entry):
+    if not isinstance(entry, dict):
+        return "sem histórico de revisão"
+    lines = []
+    cycles = entry.get("cycles") or []
+    for cycle in cycles:
+        if not isinstance(cycle, dict):
+            continue
+        lines.append(
+            f"Ciclo {cycle.get('cycle')} (aberto {cycle.get('opened_at')})"
+            + (
+                f" diagnóstico={json.dumps(cycle.get('diagnosis'), ensure_ascii=False)}"
+                if cycle.get("diagnosis")
+                else ""
+            )
+        )
+        for record in cycle.get("rounds") or []:
+            if not isinstance(record, dict):
+                continue
+            findings = sk_review_findings(record)
+            triage = record.get("triage")
+            verdicts = {}
+            items = triage.get("findings") if isinstance(triage, dict) else triage
+            for item in items or []:
+                if isinstance(item, dict) and item.get("id"):
+                    verdicts[str(item["id"])] = item.get("verdict")
+            summary = ", ".join(
+                f"{item.get('id')}[{item.get('severity')}|"
+                f"{'+'.join(item.get('tags') or []) or '-'}|"
+                f"{verdicts.get(str(item.get('id')), 'sem triagem')}]"
+                for item in findings
+            ) or "sem achados estruturados"
+            lines.append(
+                f"- R{record.get('round')}: status={record.get('status')} "
+                f"resultado={record.get('result')} audit_mode={record.get('audit_mode')} "
+                f"head_sha={record.get('head_sha')} short_circuit={bool(record.get('short_circuit'))} "
+                f"achados: {summary}"
+            )
+        for breaker in (cycle.get("breakers") or []) + (cycle.get("shadow_breakers") or []):
+            if isinstance(breaker, dict):
+                lines.append(
+                    f"- disjuntor {breaker.get('id')}: sinais={breaker.get('signals')} "
+                    f"rodada={breaker.get('round')} veredito={breaker.get('verdict')} "
+                    f"fechado_por={breaker.get('closed_by')} head_drifted={bool(breaker.get('head_drifted'))}"
+                )
+    return "\n".join(lines) if lines else "sem histórico de revisão"
 
 
 def _round_findings(item, round_no):
@@ -1544,11 +1698,30 @@ def state_handoff_data(
         findings = _round_findings(item, current_round - 1)
         values["run.accepted_refs"] = _format_findings(findings, True)
         values["run.rejected_refs"] = _format_findings(findings, False)
+        if _review_mode_value(config) in ("shadow", "convergence") and current_round >= 3:
+            values["run.previous_findings"] = _format_previous_findings(
+                previous_round, current_round - 1
+            )
         commits = _git_output(worktree, "log", "--oneline", f"{previous_sha}..HEAD")
         values["run.correction_commits"] = commits or "nenhum commit novo desde a rodada anterior"
     elif role in ("reviewer", "final_review"):
         if role == "reviewer":
             values["run.round"] = str(current_round) if current_round is not None else "1"
+            if _review_mode_value(config) in ("shadow", "convergence") and (
+                current_round is not None and current_round >= 3
+            ):
+                previous = next(
+                    (
+                        r for r in reversed(rounds)
+                        if isinstance(r, dict)
+                        and isinstance(r.get("round"), int)
+                        and r.get("round") < current_round
+                    ),
+                    None,
+                )
+                values["run.previous_findings"] = _format_previous_findings(
+                    previous, current_round - 1
+                )
         if role == "final_review":
             delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else {}
             candidate = delivery.get("candidate") if isinstance(delivery.get("candidate"), dict) else None
@@ -1604,6 +1777,19 @@ def state_handoff_data(
                         findings = _round_findings(item, round_of_previous)
                     values["run.accepted_previous"] = _format_findings(findings or [], True)
                     values["run.rejected_previous"] = _format_findings(findings or [], False)
+    elif role == "arbiter_structural":
+        values["run.head_sha"] = _git_output(worktree, "rev-parse", "HEAD")
+        entry = (state.get("reviews") or {}).get(resolved_id)
+        cycle = {}
+        if isinstance(entry, dict) and entry.get("cycles"):
+            cycle = entry["cycles"][-1] if isinstance(entry["cycles"][-1], dict) else {}
+        values["run.breaker_signals"] = _breaker_signals_text(cycle)
+        values["run.cycle_history"] = _cycle_history_text(entry)
+        decisions = values.get("run.decisions") or "nenhuma"
+        non_objectives = values.get("run.non_objectives") or "ver briefing da unidade"
+        values["run.decisions_and_non_objectives"] = (
+            f"Decisões do autor: {decisions}; Não-objetivos: {non_objectives}"
+        )
     return unit_view, values
 
 def render_handoff(
@@ -1628,6 +1814,8 @@ def render_handoff(
             f"papel inválido: {role!r} (esperado um de: {', '.join(ROLES)})"
         )
     vars_map = dict(vars or {})
+    if round_no is not None and "run.round" not in vars_map:
+        vars_map["run.round"] = str(round_no)
     if run_dir is not None or unit_id is not None:
         if run_dir is None:
             raise HandoffError("--unit exige --run <RUN_DIR>")

@@ -459,14 +459,18 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   python3 "$S/sk_state.py" review-bind --run "$RUN_DIR" --unit <ID> --round <N> --reviewer-id "<id-da-sessão>"
   python3 "$S/sk_unit.py" review-report --run "$RUN_DIR" --unit <ID> --round <N> --text-file "<arquivo>"
   python3 "$S/sk_state.py" review-complete --run "$RUN_DIR" --unit <ID> --round <N> \
-    --report "$RUN_DIR/report-reviewer-<N>.md" --result approved|changes
+    --report "$RUN_DIR/report-reviewer-<ID>-c<ciclo>-r<N>.md" --result approved|changes
   ```
 
   No revisor nativo (subagente do harness), o relatório chega como mensagem: grave-o sem
   transcrição manual com `sk_unit.py review-report --run "$RUN_DIR" --unit <ID> --round <N>
   --text-file <F>` (ou `--stdin`), que valida `## Veredito` (APROVAR|MUDANÇAS NECESSÁRIAS) e
-  grava `$RUN_DIR/report-reviewer-<N>.md`; repasse esse caminho ao `review-complete`. O
-  comando não sobrescreve rodada concluída com outro texto (`review_immutable`).
+  grava o nome versionado `$RUN_DIR/report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md`
+  (ex.: `BUG-001#E1` ciclo 2 rodada 1 → `report-reviewer-BUG-001_u23_E1-c2-r1.md`); repasse o
+  caminho devolvido no JSON ao `review-complete`. Runs antigos com o nome legado
+  `report-reviewer-<N>.md` continuam legíveis (fallback quando o versionado não existe). O
+  comando não sobrescreve rodada concluída com outro texto (`review_immutable`) e, nos modos
+  `shadow`/`convergence`, valida o bloco estruturado **antes** de gravar o relatório.
 
   O orçamento vem de `[delivery] review_budget` (padrão 2) + `review_extra_with_author`
   (padrão `true`). Com `review_extra_with_author = true` existe a rodada extra
@@ -488,6 +492,89 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   relançar uma rodada reservada já lançada é `review_relaunch` — cancele e reserve outra.
   O resultado do relatório guarda SHA-256 e é imutável; repetir com o mesmo relatório/
   resultado é idempotente, mudar é `review_immutable`.
+- **Modos de revisão (`[delivery] review_mode`):** `"budget"` (padrão atual, D7
+  inalterado), `"shadow"` (aplica bloco estruturado, `review-triage`, templates novos,
+  `converge`/disjuntores só para registro e aviso; D7 continua decidindo, nada bloqueia) e
+  `"convergence"` (tabela §3.8: D10 altera D7 nos termos abaixo). Chaves:
+  `review_budget` (padrão 2), `review_extra_with_author` (padrão `true`), `review_mode`,
+  `review_hard_cap` (padrão 5 por ciclo) e `review_total_cap` (padrão 8 por chave somando
+  ciclos); `review_hard_cap >= review_budget` e `review_total_cap >= review_hard_cap` são
+  validados quando o modo não é `budget` ou a chave é declarada. Na v1, `review_mode =
+  "convergence"` é recusado no `init` para unidade Android, perfil `android_candidate` e
+  etapa de bug (`execution_plan`): use `budget`/`shadow` nesses casos (D15/D18).
+- **Achados estruturados e triagem protegida (D13, modos `shadow`/`convergence`):** o
+  relatório do revisor traz a seção obrigatória `## Achados (estruturado)` com um bloco JSON
+  (fenced `json` ou JSON puro): lista de `{id, severity, file, line, tags, parent,
+  out_of_scope}`; `id` = `R<rodada>-<k>` único; `severity` em `blocker|major|minor|nit`;
+  `line` inteiro positivo; rodada 1 é implicitamente `novo` e exige `parent: null`; rodada
+  ≥2 exige exatamente uma tag `nao_fechado` (com `parent` = id de achado **aceito** da rodada
+  anterior) ou `novo` (com `parent: null`); `estrutural` pode ser somada em qualquer rodada e
+  exige `structural_signal` (enum fechado: `estado_duplicado`, `fallback_silencioso`,
+  `caso_especial_em_vez_de_invariante`, `wrapper_sobre_contrato_quebrado`,
+  `vazamento_entre_subsistemas`, `contradiz_contrato_ou_decisao`), `why_patch_fails` e
+  `alternative` não vazios; `APROVAR` não pode ter blocker/major com `out_of_scope: false`.
+  Relatório inválido é recusado (`review_findings`) sem gravar arquivo (a rodada reservada
+  continua relançável); a rejeição de `[estrutural]` sem evidência na R1 fica registrada em
+  `cycles[].structural_rejections` para a métrica do `shadow`. `review-report` grava no
+  registro da rodada `findings_structured`, `audit_mode` (`full` na rodada 1/≥3, `narrow` na
+  rodada 2, ou `full` forçado por `LOCAL`), `short_circuit` (R1 só com achado(s)
+  `[estrutural]`) e os sinais B1/B3. A triagem é feita **só** por `sk_state.py review-triage
+  --run "$RUN_DIR" --unit <ID> --round <N> --findings-file <json>`: o JSON lista todos e
+  somente os ids estruturados da rodada com `{id, verdict: "aceito"|"rejeitado", motivo,
+  severity?, arbiter?, tags?}`; o comando persiste em
+  `state.reviews[...].cycles[].rounds[].triage`, preserva a severidade original em
+  `reported_severity`, só permite **acrescentar** `estrutural` (nunca remover tag do
+  revisor) e projeta em `queue[i].findings`. Nos modos novos, `push`/`set` direto em
+  `queue.*.findings` é recusado (`protected_evidence`). Sinais: **B1** blocker/major com
+  `estrutural` (revisor ou triagem); **B3** `nao_fechado` cujo `parent` já era `nao_fechado`
+  na rodada anterior; em `shadow` viram aviso/evento em `cycles[].shadow_breakers` e
+  `convergence_warnings`, em `convergence` abrem `cycles[].breakers`.
+- **Convergência (D10/D11, `convergence`):** depois da rodada e antes de reservar a
+  seguinte, rode `sk_state.py converge --run "$RUN_DIR" --unit <ID>` (mesma avaliação via
+  `sk_review.py converge --run "$RUN_DIR" --unit <ID>`, com a trava do run). Contagens
+  brutas por `reported_severity` (exclui só `out_of_scope: true`; não desconta rejeição nem
+  árbitro): `B_n/M_n/N_n` (`N_n` = `novo` de qualquer severidade). Regra: mesmo escopo ou
+  estreitando compara com `n-1` (`C1`: `B_n ≤ B_ref` e `B_n+M_n < B_ref+M_ref`; `C2`:
+  `N_n ≤ N_ref`; `C3`: nenhum disjuntor aberto no ciclo); transição estreita→completa (`R3`
+  completa após `R2` estreita) exige **ambas** completa×última completa (ignorando R1
+  `short_circuit: true`) e delta×estreita por `git diff --name-only
+  <head_da_ultima_completa>..HEAD` (só `nao_fechado` ou arquivos tocados; `B_n_delta`,
+  `M_n_delta` e `N_n_delta`). O comando grava ticket protegido em
+  `cycles[].convergence_tickets` amarrado ao `HEAD` atual (`head_sha`, `next_round`,
+  `converge`, `reasons`, `checks`, `counts`, `reference`, `naive_would_open_b4`,
+  `informatives` com numstat docs×código via `sk_scope.py`, achados `novo` no mesmo arquivo
+  em rodadas seguidas e minors) e devolve `converge: false` fail closed quando falta bloco
+  estruturado/`audit_mode`/`head_sha` ou o git falha. Com ticket válido para o mesmo `HEAD`,
+  `review-begin` libera `budget+1…review_hard_cap` sem pergunta (com notificação
+  informativa) quando há árbitro; sem ticket válido abre `B4` e aciona o árbitro
+  estrutural (`review_breaker_open`). Acima de `review_hard_cap` (ciclo) ou
+  `review_total_cap` (chave) vira `review_limit` + diagnóstico, como hoje. `LOCAL` libera +1
+  rodada de auditoria completa (fora da checagem de convergência, dentro dos tetos).
+- **Disjuntor estrutural e árbitro (`D11/D12`, `convergence`):** B1–B4 ficam em
+  `cycles[].breakers` (`{id, round, signals, head_sha, opened_at, verdict, closed_by,
+  closed_at, r1_local_exempt?, head_drifted?}`). Com disjuntor aberto `review-begin` é
+  recusado (`review_breaker_open`): com árbitro no perfil, rode o template §4.4
+  (`sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role arbiter_structural
+  --run "$RUN_DIR" --unit <ID> --repo "$CANONICAL"`, sessão nova/contexto frio, somente
+  leitura, família ≠ implementador) e registre o veredito estruturado com
+  `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID> --result-file <json>`
+  (`LOCAL|ESTRUTURAL|AUTOR` + `evidence`/`diagnosis`); sem árbitro (ou com `HEAD` andando
+  desde o disjuntor) vai a `waiting_user` (`reason: structural`). `LOCAL` fecha o disjuntor
+  e libera +1 rodada completa; em geral um segundo disjuntor no ciclo vai ao autor (exceção
+  única na R1: o primeiro `B1` da R1 com `short_circuit: true` revertido para `LOCAL` não
+  consome a cota e fica `r1_local_exempt: true`, máximo 1 por ciclo; segundo `B1` na R1 ou
+  segundo disjuntor seguem ao autor). `ESTRUTURAL` grava diagnóstico pronto (`cause`,
+  `corrective_action`, `evidence`, `approach`, `return_point`) e leva a `waiting_user`
+  (`reason: structural`, 4 opções fechadas); `AUTOR` também. Falha/cota mantém o disjuntor
+  aberto; saída malformada tenta de novo (segunda malformada → `waiting_user`). O corretor
+  tem saída de emergência `BLOQUEIO ESTRUTURAL` (B2): registre com `sk_state.py
+  review-structural-block --run "$RUN_DIR" --unit <ID> --round <N> --block-file <json>`,
+  que exige árvore limpa e `HEAD == head_sha` da rodada (edição parcial/árvore suja →
+  erro claro, sem abrir disjuntor). A resposta do autor ao `waiting_user` `structural`
+  entra por `resume --answer-file` com decisão explícita `LOCAL | ESTRUTURAL | ABORT`
+  (`ESTRUTURAL` exige `--diagnosis-file` e valida `return_point` ancestral do `HEAD` e
+  posterior à base; `ABORT` encerra o run). Nada de `reset --hard`, force-push ou
+  escalonamento automático de modelo.
 - **Prompt do revisor:** `handoff-templates.md` §2, renderizado a partir do estado/git:
   `sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role reviewer|reviewer_round
   --run "$RUN_DIR" --unit <ID> [--round <N>] --repo "$CANONICAL"` (rodada N≥2 estreita:
@@ -507,9 +594,10 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   `reviewer_may_run_tests` vem de `[harness.<nome>]` (padrão `claude=true`, demais
   `false`); o preâmbulo/template avisa quando pode rodar build/teste focado.
 - **Triagem pelo orquestrador (por regra; registre em `queue[i].findings` e no log):**
-  para cada achado grave `severity`, `ref` (`arquivo:linha`), `verdict` `aceito|rejeitado`
-  e `motivo` via `sk_state.py push --run "$RUN_DIR" queue.<i>.findings '<json>'` (o campo
-  é criado no primeiro push) e log:
+  no modo `budget`, para cada achado grave `severity`, `ref` (`arquivo:linha`), `verdict`
+  `aceito|rejeitado` e `motivo` via `sk_state.py push --run "$RUN_DIR"
+  queue.<i>.findings '<json>'` (o campo é criado no primeiro push) e log; nos modos
+  `shadow`/`convergence` use `review-triage` (acima), que projeta o mesmo campo:
   - **blocker/major → aceitos por padrão**; rejeitar exige evidência no código/documento e,
     com `arbiter` no perfil, passa antes pelo árbitro (§ Árbitro, template §4.1 — só vale
     se ele confirmar); **rejeitar blocker ainda exige perguntar ao autor**
@@ -540,11 +628,14 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     testes focados e registra "rodada 2 dispensada" no log e no PR;
   - novo achado numa 2ª rodada passa pela mesma triagem; fora do que a correção tocou vai
     ao `CONTEXTO.md` e não justifica sozinho uma 3ª rodada;
-  - sem 4ª rodada automática: 3ª rodada só com pergunta dedicada `review_extra`
-    (`ask-extra-round` + resposta via `resume --answer-file` + `review-begin
+  - sem 4ª rodada automática no modo `budget`: 3ª rodada só com pergunta dedicada
+    `review_extra` (`ask-extra-round` + resposta via `resume --answer-file` + `review-begin
     --author-approved "<resposta literal>"`), escopo estreito; depois do limite, achado
     ainda aberto não trivial → `waiting_user`/`error review_limit` conforme o caso (ver
-    `contrato-saida.md`).
+    `contrato-saida.md`). Nos modos `shadow`/`convergence`, a rodada 2 continua estreita e
+    a rodada ≥3 volta a ser **auditoria completa** (template `reviewer` com item 0 e lista
+    dos ids anteriores); além do orçamento segue a tabela §3.8 (ticket `converge` com
+    árbitro, D7 sem árbitro, tetos).
   Registre cada rodada no log (achados, desfechos); após correções, refaça `hygiene`,
   `publish` e os testes focados antes da próxima rodada.
 
@@ -951,8 +1042,10 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   (item + como + onde) e **encerre o turno**. Razões de `waiting`: `question`, `user_qa`,
   `asset_pending`, `preexisting_branch`, `preexisting_failure`, `resume_confirm`
   (confirmação do `continuar` manual, D5), `review_extra` (pergunta dedicada de rodada
-  extra, D7), `quota_wait`/`rate_limit` (reset de limite acima do teto automático, gravado
-  por `wait-limit`), `other` (texto livre; o script não restringe). Logo após, o autor responde; grave a resposta em arquivo e chame
+  extra, D7), `structural` (disjuntor aberto/`ESTRUTURAL`/`AUTOR`/segundo disjuntor/`HEAD`
+  andado; responda `LOCAL | ESTRUTURAL | ABORT` em `resume --answer-file`, com
+  `--diagnosis-file` em `ESTRUTURAL`), `quota_wait`/`rate_limit` (reset de limite acima do
+  teto automático, gravado por `wait-limit`), `other` (texto livre; o script não restringe). Logo após, o autor responde; grave a resposta em arquivo e chame
   `sk_state.py resume --run "$RUN_DIR" --answer-file <arquivo>` (não vazio) — `set`/`push`
   não saem de `waiting_user`/`error`. `resume` registra `resume_history`, volta a
   `running`, limpa `waiting`/`error` e zera tentativas da retomada; depois rearmar (S6d).

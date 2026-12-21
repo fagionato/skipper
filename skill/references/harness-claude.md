@@ -101,8 +101,10 @@ pelo `runner-opencode.md`. O fallback normal é o `skipper-implementador` nativo
   após `sk_unit.py review-final --start`). O subagente devolve o relatório completo no
   formato exato do template (§2: `## Veredito`, `## Achados`, cobertura e guardrails). Grave
   a resposta sem transcrever à mão: `sk_unit.py review-report --run "$RUN_DIR" --unit <ID>
-  --round <N> --text-file <F>` (ou `--stdin`) grava `$RUN_DIR/report-reviewer-<N>.md` para o
-  `review-complete`; na revisão final, `sk_unit.py review-final --run "$RUN_DIR" --unit <ID>
+  --round <N> --text-file <F>` (ou `--stdin`) grava o relatório versionado
+  `$RUN_DIR/report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md` (devolvido no JSON; fallback
+  legado `report-reviewer-<N>.md`) para o `review-complete`; na revisão final,
+  `sk_unit.py review-final --run "$RUN_DIR" --unit <ID>
   --native-result --review-id <RID> --text-file <F> [--started-at ISO]` monta o JSON
   aceito por `--finish` (ou `--finish <RID> --text-file <F>` faz os dois). Nunca fabrique o
   JSON de `--finish` copiando resultado antigo.

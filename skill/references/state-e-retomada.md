@@ -22,6 +22,7 @@ sentinela) ficam na referência S6d.
 ├── brief-<unidade>.md         # brief do pacote Android (`sk_unit.py artifacts --brief`)
 ├── report-<unidade>.md        # relatório do implementador (`artifacts --report`)
 ├── review-<unidade>.md        # última revisão adversarial (`artifacts --review`)
+├── report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md  # relatório versionado do revisor (`review-report`); leitura legada de `report-reviewer-<N>.md`
 ├── queue-origin-main.json     # cópia recomendada do envelope resolvido (orquestrador)
 ├── watchdog.log               # saída do watchdog (OpenCode)
 ├── watchdog.lock/             # lock do watchdog (mkdir atômico; pid dentro)
@@ -115,8 +116,26 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
                                        //   rounds:[{round, status: reserved|bound|completed|cancelled,
                                        //     reserved_at, reviewer_id, bound_at, report, report_sha256,
                                        //     result: approved|changes, launched_at, launch_pid,
-                                       //     launch_runner, extra_author, author_approval, ...}],
+                                       //     launch_runner, extra_author, author_approval,
+                                       //     head_sha, audit_mode: full|narrow, short_circuit,
+                                       //     findings_structured:[{id, severity, file, line, tags, parent,
+                                       //       out_of_scope, structural_signal?, why_patch_fails?, alternative?}],
+                                       //     triage:{round, triaged_at, findings:[{id, reported_severity,
+                                       //       severity, ref, verdict: aceito|rejeitado, motivo, tags, arbiter?}]},
+                                       //     released_by_local?, forced_audit_mode?, released_by_convergence?,
+                                       //     convergence_ticket_id?, ...}],
+                                       //   breakers:[{id, round, signals:[B1..B4], head_sha, opened_at,
+                                       //     verdict: LOCAL|ESTRUTURAL|AUTOR|null, closed_by, closed_at,
+                                       //     r1_local_exempt?, head_drifted?, diagnosis?, finding_ids?}],
+                                       //   convergence_tickets:[{ticket_id, round, next_round, head_sha,
+                                       //     converge, reasons, checks:{C1,C2,C3}, counts:{blockers,majors,new,minors},
+                                       //     reference?, scope_transition, naive_would_open_b4, informatives}],
+                                       //   local_grants:[{round, breaker_id, granted_by, granted_at, used}],
+                                       //   structural_rejections?, structural_diagnoses?,
+                                       //   convergence_warnings?, shadow_breakers?, shadow_decisions?,
                                        //   diagnosis, fingerprint}], diagnoses:[...]}
+                                       // queue[i].findings é projetado por review-triage nos modos shadow/convergence
+                                       // (push/set direto recusado como protected_evidence).
   "resume_history": [],                // [{at, from_status, answer, answer_file, error, waiting,
                                        //   diagnosis?, fingerprint?, review_cycle?}]
   "watchdog": {"last_resume_at": null, "resumes": 0},
@@ -205,14 +224,19 @@ Campos adicionados durante o fluxo (não escreva à mão os protegidos):
   `{current_step, steps:[{id, title, briefing, status, entry_sha, exit_sha, agents,
   findings, rounds:{review,fix}, evidence, handoff, author_approval?,
   pending_author_approval?}]}`.
-- `findings` — lista de triagem registrada pelo orquestrador com
+- `findings` — lista de triagem registrada pelo orquestrador. No modo `budget`, com
   `sk_state.py push --run "$RUN_DIR" queue.<i>.findings '<json>'` (entrada recomendada:
   `{round, severity, ref, verdict: aceito|rejeitado, motivo, arbiter?}`). O `init` não
-  cria o campo; o primeiro `push` cria a lista. `sk_metrics.py`: lê severidade/veredito.
+  cria o campo; o primeiro `push` cria a lista. Nos modos `shadow`/`convergence`, use
+  `sk_state.py review-triage --run "$RUN_DIR" --unit <ID> --round <N> --findings-file
+  <json>` (protegido; projeta os mesmos campos com `reported_severity`, `id`, `tags`,
+  `parent` e `cycle`); `push`/`set` direto em `queue.*.findings` é recusado. O `init` não
+  cria o campo. `sk_metrics.py`: lê severidade/veredito.
 
 Campos **protegidos** (recusados por `set`/`push`): `status` saindo de
 `waiting_user`/`error` (só `resume`), gravar `status = error` (só `fail`/review-limit),
-`reviews`, `resume_history`, `error`, `questions`, `queue.*.rounds` e
+`reviews`, `resume_history`, `error`, `questions`, `queue.*.findings` (modos
+`shadow`/`convergence`; use `review-triage`), `queue.*.rounds` e
 `queue.*.execution_plan.steps.*.rounds` (e subchaves), e no Android `delivery`,
 `design_review`, `qa_green_head`, projeções de status/PR de candidato existente e
 respostas de `user_test` (só `needed`/`checklist` antes do candidato). `set`/`push`
@@ -295,8 +319,11 @@ Ao parar para falar com o autor:
    `review_extra` (pergunta dedicada para aprovar rodada extra/3ª/extensão, D7; gravada por
    `ask-extra-round` com `question_id` em `waiting`), `quota_wait`/`rate_limit` (pergunta ao
    autor quando o reset de um limite excede o teto automático; gravada por `wait-limit`),
-   `other`. Limite de rodadas de revisão **não** é `waiting_user`: é `error` com
-   `step = review_limit`. A espera automática por limite dentro do teto mantém
+   `structural` (disjuntor aberto / veredito `ESTRUTURAL`/`AUTOR` / segundo disjuntor /
+   `HEAD` andado com disjuntor aberto; tem `options` com as 4 opções fechadas,
+   `breaker_id`, `unit`/`cycle` e `diagnosis?`), `other`. Limite de rodadas de revisão
+   **não** é `waiting_user`: é `error` com `step = review_limit`. A espera automática por
+   limite dentro do teto mantém
    `status: running` e usa `waiting` com `reason: quota_wait`/`rate_limit` (abaixo).
 3. A transição `running → waiting_user` dispara a notificação `needs_user` automaticamente
    (ledger abaixo) com `reason`, perguntas e checklist. Responda ao autor com perguntas
@@ -319,7 +346,11 @@ Ao parar para falar com o autor:
    correspondente em `state.questions` como `answered`, guarda `answer`/`answer_file`/
    `answered_at` e o `question_id`; resposta de `resume_confirm` (ou "continue"/"pode
    seguir") **nunca** vira aprovação de rodada extra. `set`/`push` não forjam
-   `questions` (protegido). Em seguida registre a resposta no
+   `questions` (protegido). Em `waiting_user` com `reason: structural`, o arquivo de
+   resposta traz decisão explícita `LOCAL | ESTRUTURAL | ABORT`: `LOCAL` fecha o disjuntor
+   pelo autor e concede +1 rodada completa; `ESTRUTURAL` exige `--diagnosis-file` (abre novo
+   ciclo e valida `return_point` ancestral do `HEAD` e posterior à base quando informado);
+   `ABORT` grava `status: aborted` e fecha o disjuntor pelo autor. Em seguida registre a resposta no
    `RUN_LOG.md`; decisões de produto/processo viram documentação canônica
    (`runbook-execucao.md` §6); rearme a retomada (S6d) e continue do ponto exato.
    `set`/`push` **não** tiram o run de `waiting_user`/`error`.
@@ -626,6 +657,8 @@ retoma; `continuar` é que reconcilia e retoma.
 - `sk_state.py status` e `get` são as leituras; `sk_state.py log` só acrescenta linha;
   `beat` só atualiza heartbeat. a rotina interna `die` do `sk_state.py` (estado ilegível/recusa de gravação/uso)
   sai com código 2 e mensagem em stderr; erros de `argparse` também saem 2 sem JSON.
-- `sk_review.py` é a biblioteca do orçamento de revisão chamada por `sk_state.py` (não
-  tem CLI própria); o contrato de `review-begin/bind/complete/cancel` está em
-  `contrato-saida.md` e em `runbook-execucao.md` §4.
+- `sk_review.py` é a biblioteca do orçamento de revisão chamada pelo `sk_state.py`; tem CLI
+  própria para `converge --run <RUN_DIR> --unit <ID>` (mesma trava do run; equivalente a
+  `sk_state.py converge`); o contrato de `review-begin/bind/complete/cancel`,
+  `review-triage`, `converge`, `review-structural-verdict` e `review-structural-block`
+  está em `contrato-saida.md` e em `runbook-execucao.md` §4.

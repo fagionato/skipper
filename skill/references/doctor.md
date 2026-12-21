@@ -77,7 +77,7 @@ Perguntas possíveis (`id` → campo principal):
 | `platforms` | plataformas e entrega `android_candidate` | `delivery.by_platform` (`delivery.by_platform`, `delivery.android`, `queue.options.platforms`, `default_platform`) |
 | `verify` | comandos de teste por nível (rápido/completo/gate) | `verify.focused` (`bootstrap`, `build`, `focused`, `full`, `docs_checks`/`gate`, `map`, `full_when`, ...) |
 | `docs` | documentos, regra de divergência e guardrails | `docs.canonical` (`docs.*`, `guardrails.source`, `guardrails.reviewer_checks`; a regra de divergência vai em `docs.spec_read_protocol`) |
-| `delivery` | merge automático, QA do autor ou merge só com OK | `delivery.auto_merge` (`delivery.auto_merge`, `merge`, `merge_label`, `ci`, `ci_timeout_min`, `review_budget`, `review_extra_with_author`) |
+| `delivery` | merge automático, QA do autor ou merge só com OK | `delivery.auto_merge` (`delivery.auto_merge`, `merge`, `merge_label`, `ci`, `ci_timeout_min`, `review_budget`, `review_extra_with_author`, `review_mode`, `review_hard_cap`, `review_total_cap`) |
 | `profile` | tabela global ou override por papel; fallback | `agents` (`agents.<harness>.<nível>.<papel>`; `override` aceita objeto `overrides`/`harness`/`fallback`) |
 | `risk` | rótulos/estratégia de complexidade/risco | `risk.seed` (`risk.levels`, `risk.seed`, `risk.complexo_when`) |
 | `commit_trailer` | trailer de commit (com `{model}`) e idioma | `commit.trailer_template` (`commit.lang`, `commit.trailer_template`) |

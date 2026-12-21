@@ -322,7 +322,9 @@ Monte o prompt com `sk_handoff.py render --config <.skipper.toml> --role reviewe
 worktree, decisões, restrições, achados aceitos/rejeitados, commits de correção e delta). No
 harness nativo, devolva o relatório completo no formato exato abaixo e grave-o sem transcrição
 manual com `sk_unit.py review-report --run <RUN_DIR> --unit <ID> --round <n> --text-file <F>`
-(ou `--stdin`), que valida `## Veredito` e grava `report-reviewer-<n>.md`. Antes de lançar o
+(ou `--stdin`), que valida `## Veredito` e grava o relatório versionado
+`report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md` (runs antigos com
+`report-reviewer-<n>.md` seguem legíveis como fallback). Antes de lançar o
 revisor, reserve a rodada com `sk_state.py review-begin --run <RUN_DIR> --unit <ID>`;
 depois de obter o id da sessão do revisor, vincule-o com `sk_state.py review-bind --run <RUN_DIR>
 --unit <ID> --round <n> --reviewer-id <id-da-sessão>` e, ao concluir, registre o relatório com
@@ -362,6 +364,25 @@ revisão; nunca `{{verify.full}}`).{{else}}.{{/if}}
 {{#if android_candidate}}Em unidade `android`, o brief da §0.3 (colado neste prompt) é o contexto do pacote: avalie o diff
 contra ele e {{run.android_brief_context}}, sem exigir leitura da {{docs.spec_stem}} inteira. {{/if}}Leia as seções da {{docs.spec_stem}} citadas e,
 do {{docs.agent_rules_name}}, {{guardrails.source}}{{docs.reviewer_docs_clause}}.{{#if harness.reviewer_may_run_tests}} Você pode rodar build e testes focados que não alterem arquivos versionados; não rode a suíte completa.{{/if}} Audite:
+{{#if convergence_mode}}{{#if reviewer_full}}
+0. **Abordagem primeiro (curto-circuito) — julgue a abordagem antes das linhas.** Checklist fechado de
+   sinais de remendo:
+   - `estado_duplicado` — duas fontes de verdade para o mesmo estado;
+   - `fallback_silencioso` — erro escondido em valor padrão, retry ou ramo vazio;
+   - `caso_especial_em_vez_de_invariante` — exceção pontual em vez de garantir a regra;
+   - `wrapper_sobre_contrato_quebrado` — adaptador em cima de contrato que já não se cumpre;
+   - `vazamento_entre_subsistemas` — lógica de um subsistema dentro de outro;
+   - `contradiz_contrato_ou_decisao` — desmente contrato, spec ou decisão registrada.
+   Se a abordagem estiver errada, reporte SÓ o achado `[estrutural]` com `structural_signal` do
+   checklist, `why_patch_fails` e `alternative` não vazios, pare (curto-circuito) e não liste achados
+   de linha. Sem os três campos o `review-report` recusa o achado.
+{{/if}}{{/if}}
+{{#if reviewer_full_round3}}
+Auditoria completa da rodada {{run.round}} (`audit_mode = full`; a rodada 2 foi estreita). Achados
+anteriores com id, severidade, tags e veredito — marque `nao_fechado` com `parent` nos aceitos que
+continuam e `novo` para os demais:
+{{run.previous_findings}}
+{{/if}}
 {{#if reviewer_round}}Esta é a rodada {{run.round}} ({{review.rounds_phrase}}). A rodada anterior teve estes achados ACEITOS pelo orquestrador:
 {{run.accepted_refs}}
 Achados REJEITADOS na rodada anterior (não reabra nem reporte de novo):
@@ -371,6 +392,10 @@ Commits de correção desde a rodada anterior (`git -C {{run.wt}} log --oneline 
 Audite SOMENTE: 1) cada achado aceito foi fechado (evidência no diff dos commits novos:
 `git diff {{run.previous_sha}}..HEAD`, na worktree com `git -C {{run.wt}} diff {{run.previous_sha}}..HEAD`);
 2) a correção não quebrou nada nem saiu do escopo.
+{{#if convergence_mode}}
+Nesta rodada, todo achado deve ter exatamente uma tag `nao_fechado` (parent = id aceito da rodada
+anterior) ou `novo` (parent null); a tag `estrutural` pode ser somada.
+{{/if}}
 Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada critério aberto tem implementação correta e evidência real (não tautológica) no diff/testes?
 2. Casos de borda da US e regressões nos subsistemas tocados.
 3. Guardrails: {{guardrails.reviewer_checks}}
@@ -381,7 +406,7 @@ Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada cr
 
 Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
 {{#if final_review}}orquestrador captura a resposta do subagente nativo com `sk_unit.py review-final --native-result --review-id <RID> --text-file <F>` (ou `--finish <RID> --text-file <F>`).{{else}}orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
-`report-reviewer-<n>.md`.{{/if}}
+{{#if convergence_mode}}`report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md` (nome versionado; o caminho exato volta no JSON do comando).{{else}}`report-reviewer-<n>.md`.{{/if}}{{/if}}
 Formato da resposta (obrigatório):
 ## Veredito
 APROVAR
@@ -392,6 +417,22 @@ MUDANÇAS NECESSÁRIAS
 1. [blocker|major|minor|nit] <arquivo:linha> — problema — critério/§ afetado — por que importa —
    correção sugerida.
 (ordem de severidade; "Nenhum." se não houver)
+{{#if convergence_mode}}
+## Achados (estruturado)
+Além da lista acima, responda com a seção `## Achados (estruturado)` contendo um bloco JSON (lista de
+objetos com `id` = `R{{run.round}}-<k>` único, `severity`, `file`, `line`, `tags`, `parent` e
+`out_of_scope`). Cite o mesmo id na lista de `## Achados`.
+{{/if}}
+{{#if reviewer_needs_tags}}
+Em rodada >= 2, cada achado tem exatamente uma tag entre `nao_fechado` (parent = id de achado ACEITO
+da rodada anterior) e `novo` (parent null), podendo somar `estrutural`.
+{{/if}}
+{{#if convergence_mode}}
+Quando `tags` incluir `estrutural`, inclua também `structural_signal` (um de: estado_duplicado,
+fallback_silencioso, caso_especial_em_vez_de_invariante, wrapper_sobre_contrato_quebrado,
+vazamento_entre_subsistemas, contradiz_contrato_ou_decisao), `why_patch_fails` e `alternative` não
+vazios. APROVAR não pode ter achado blocker/major com `out_of_scope: false`.
+{{/if}}
 ## Cobertura dos critérios
 - <critério> → evidência encontrada / faltando
 ## Guardrails e testes
@@ -412,6 +453,22 @@ critérios, não crie PR.
 
 Fila de bugs: troque `US`/critérios por `Bug: <BUG-NNN> em {{docs.bugs}}` e audite 1) a causa raiz
 corrigida (não só o sintoma), 2) o teste de regressão falha sem a correção, além dos itens 2–6.
+
+**Modos `shadow` e `convergence` (D10–D15).** Com `[delivery] review_mode = "shadow"` ou
+`"convergence"`, o mesmo `sk_handoff.py render` ativa os blocos novos: item 0 de abordagem
+com curto-circuito e checklist fechado dos 6 sinais (rodada 1 e rodadas ≥3 completas,
+exigindo `structural_signal`, `why_patch_fails` e `alternative`), tags obrigatórias
+`nao_fechado`/`novo` na rodada 2, auditoria completa na rodada ≥3 com os ids anteriores
+(`audit_mode = full`), seção obrigatória `## Achados (estruturado)` com o JSON validado no
+`review-report`, saída de emergência `BLOQUEIO ESTRUTURAL` no `fixer`, seção
+**Convergência** no corpo do PR (§5) e o papel **`arbiter_structural`** (§4.4, contexto frio
+com diff inteiro, histórico do ciclo, sinais do disjuntor e veredito JSON
+`LOCAL|ESTRUTURAL|AUTOR`). Em `review_mode = "budget"` a saída dos templates
+`reviewer`/`reviewer_round`/`fixer` permanece a atual (sem os blocos novos). A triagem nesses
+modos é feita por `sk_state.py review-triage --run <RUN_DIR> --unit <ID> --round <N>
+--findings-file <json>` (protegida; projeta em `queue[i].findings`); a convergência/ticket e
+os disjuntores ficam em `state.reviews[...].cycles[]` e são decididos por `sk_state.py
+converge --run <RUN_DIR> --unit <ID>`.
 
 **Rodada 2/3 (escopo estreito).** A rodada 2 só existe quando a rodada 1 teve **blocker ou major
 aceito** (runbook §4). O orçamento do repo é `delivery.review_budget`; quando
@@ -489,6 +546,12 @@ O review adversarial da {{unit.id}} (rodada {{run.round}}) levantou achados; o o
 foram ACEITOS. Corrija CADA um (não há deferimento: se um deles estiver errado ou for inviável, PARE e
 explique com evidência). Não mexa no que não está na lista. Depois (tudo em primeiro plano; não deixe
 job em segundo plano nem encerre o turno "aguardando retomada"):
+{{#if convergence_mode}}
+Saída de emergência (BLOQUEIO ESTRUTURAL): se fechar algum achado exige mudar a abordagem (não só o
+trecho citado), NÃO corrija nada: responda exatamente `BLOQUEIO ESTRUTURAL` com o id do achado, por que
+o remendo não basta e a alternativa concreta. O motor só aceita B2 com árvore limpa e HEAD igual ao da
+rodada; edição parcial é erro (fail closed).
+{{/if}}
 {{#if android_candidate}}- rode o gate da plataforma do que mudou: `ios` → `{{verify.build}}` + `{{verify.focused_short}}`;
   `android` → {{delivery.android.each_sha}} (+ {{delivery.android.candidate}} só no caso do item 2 do
   template §1; instrumentado só com `{{delivery.android.device_lock_script}}`, sem ele pare e reporte);{{else}}- rode o gate do que mudou: `{{verify.build}}` + `{{verify.focused}}`;{{/if}}
@@ -515,6 +578,12 @@ Somente leitura, contexto frio, uma chamada curta por decisão. Existe quando o 
 `arbiter` (runbook § Árbitro diz quando chamar). O árbitro **opina**; quem grava a triagem, marca
 critérios e fala com o autor continua sendo o orquestrador. Ele nunca recebe o relatório do
 implementador como prova: recebe o que conferir no código.
+
+O papel **`arbiter_structural`** (§4.4) é o árbitro de contexto frio do disjuntor estrutural
+(modos `shadow`/`convergence`): recebe o diff inteiro, o bloco da unidade, decisões e
+não-objetivos, o histórico do ciclo e os sinais que abriram o disjuntor, e responde em JSON
+validado pelo motor (`LOCAL | ESTRUTURAL | AUTOR` + evidência/diagnóstico); só `LOCAL` fecha o
+disjuntor sozinho.
 
 ### 4.1 Triagem contestada
 
@@ -583,6 +652,55 @@ sugerida, e a lista de decisões de produto previsíveis (pergunta + alternativa
 ```
 <!-- /role -->
 
+### 4.4 Revisão estrutural (disjuntor aberto — contexto frio)
+
+Sessão nova, somente leitura, papel `arbiter`/`arbiter_risk`, família de modelo diferente do
+implementador. Recebe o diff inteiro, o bloco da unidade, briefing/decisões/não-objetivos, o
+histórico do ciclo e os sinais que abriram o disjuntor. O veredito é validado pelo motor:
+`LOCAL | ESTRUTURAL | AUTOR` + evidência/diagnóstico em JSON.
+
+<!-- role: arbiter_structural -->
+```text
+Você é o árbitro estrutural de contexto frio da unidade {{unit.id}} no app {{project.name}}, chamado
+porque um disjuntor abriu no ciclo de revisão. Não edite nada; audite a abordagem, não só as linhas.
+
+  Worktree: {{run.worktree}}   Branch: {{branches.story}}   Head: {{run.head_sha}}
+  Diff inteiro: `git -C {{run.wt}} log --oneline origin/{{project.main_branch}}..HEAD` e
+  `git -C {{run.wt}} diff origin/{{project.main_branch}}...HEAD`
+  Unidade: {{unit.label}} | Refs: <{{unit.refs}}> | Risco: {{unit.risk}}
+
+Bloco da unidade:
+{{unit.block}}
+
+Decisões do autor e não-objetivos:
+{{run.decisions_and_non_objectives}}
+Restrições do autor neste run: {{run.constraints}}
+
+Sinais que abriram o disjuntor:
+{{run.breaker_signals}}
+
+Histórico do ciclo (rodadas, achados com ids/tags/desfecho, correções e disjuntores):
+{{run.cycle_history}}
+
+Pergunta: os achados são sintomas de defeito de desenho? A abordagem cumpre a unidade sem remendos?
+Leia o código e o diff inteiro antes de responder. Responda em UM objeto JSON válido, sem texto fora
+dele, no formato:
+{"verdict": "LOCAL|ESTRUTURAL|AUTOR", "evidence": "<evidência verificável>",
+ "diagnosis": {
+   "cause": "...", "corrective_action": "...", "evidence": "...", "approach": "...",
+   "return_point": "<SHA sugerido ou null>"
+ }
+}
+Regras:
+- `LOCAL`: a abordagem está correta e os achados são locais/corrigíveis no diff atual; `evidence`
+  obrigatória.
+- `ESTRUTURAL`: há defeito de desenho/arquitetura e o remendo local não resolve; preencha `diagnosis`
+  com `cause`, `corrective_action`, `evidence`, `approach` e `return_point` sugerido (pode ser null).
+- `AUTOR`: a decisão toca decisão/não-objetivo/escopo do autor ou você não consegue decidir; explique
+  em `evidence`.
+```
+<!-- /role -->
+
 ## 5. Corpo do PR
 
 <!-- role: pr_body -->
@@ -619,6 +737,10 @@ Refs: <{{unit.refs}} da {{docs.spec_stem}}> · Fase {{unit.phase}} · Plataforma
 {{/if}}{{#if review_no_round3}}- Rodada 3 não existe (orçamento {{delivery.review_budget}}, sem extra)
 {{/if}}{{/if}}- **Majors rejeitados (auditar):** {{run.rejected_majors}}
 
+{{#if convergence_mode}}
+### Convergência
+{{run.convergence_section}}
+{{/if}}
 ### Aprendizados e decisões
 - {{docs.learnings_example}}
 

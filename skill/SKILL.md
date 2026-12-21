@@ -273,6 +273,27 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    --round <N>`, aguardar a resposta do autor via `resume --answer-file` e reservar com
    `--author-approved "<resposta literal>"` (D7: "continue"/resposta de `resume_confirm`
    nunca vale); esgotar o orçamento vira `error` (`step: review_limit`), não pergunta.
+   **Revisão por convergência (D10–D15, opcional em `[delivery] review_mode`):** o padrão
+   continua `"budget"`; `"shadow"` aplica tudo sem bloquear/D7 e registra métricas;
+   `"convergence"` só vale para unidade regular (Android/etapa de bug seguem `budget`).
+   Nos modos novos, o relatório traz `## Achados (estruturado)` validado no `review-report`
+   (ids `R<rodada>-<k>`, tags `nao_fechado`/`novo`, evidência obrigatória para
+   `[estrutural]`), a triagem é protegida por `sk_state.py review-triage --run "$RUN_DIR"
+   --unit <ID> --round <N> --findings-file <json>` (nunca `push` em `queue.*.findings`) e a
+   rodada ≥3 é auditoria completa. Antes de pedir rodada além do orçamento, rode
+   `sk_state.py converge --run "$RUN_DIR" --unit <ID>`: ticket válido no `HEAD` libera sem
+   pergunta quando há árbitro (notificação informativa); sem ticket/abertura de B1–B4 o
+   disjuntor fica em `cycles[].breakers`, `review-begin` é recusado (`review_breaker_open`)
+   e o orquestrador chama o árbitro de contexto frio (template §4.4,
+   `sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role arbiter_structural
+   --run "$RUN_DIR" --unit <ID> --repo "$CANONICAL"`), registrando o veredito com
+   `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID> --result-file <json>`.
+   `LOCAL` fecha e libera +1 rodada completa; `ESTRUTURAL`/`AUTOR`/segundo disjuntor vão a
+   `waiting_user` (`reason: structural`, 4 opções fechadas) e o autor responde em `resume
+   --answer-file` com `LOCAL | ESTRUTURAL | ABORT` (`ESTRUTURAL` com `--diagnosis-file`).
+   `BLOQUEIO ESTRUTURAL` do corretor (B2) só é aceito com árvore limpa e `HEAD` da rodada
+   via `sk_state.py review-structural-block --run "$RUN_DIR" --unit <ID> --round <N>
+   --block-file <json>`; nunca há reset, force-push ou troca automática de modelo.
 7. Verifique critérios com evidência real (`sk_tests.py select`/`run`/`proven`,
    `sk_unit.py test-gate`, `sk_unit.py evidence`; Android: `test-gate` no SHA candidato).
    Em unidade de risco alto com `arbiter` no perfil, chame o árbitro de critérios antes de
@@ -304,7 +325,9 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   notificação a cargo da transição (notificação automática) e **encerre o turno** com as
   perguntas/checklist. `continuar` manual usa `waiting` (`reason: resume_confirm`) até o
   OK do autor (D5); rodada extra usa `reason: review_extra` com pergunta dedicada
-  respondida por `resume` (D7). Nunca entre em `waiting_user` com trabalho sem commit/push.
+  respondida por `resume` (D7); disjuntor estrutural usa `reason: structural` com
+  diagnóstico/opções e resposta `LOCAL | ESTRUTURAL | ABORT`. Nunca entre em `waiting_user`
+  com trabalho sem commit/push.
 - Falha operacional/gate que não é pergunta ao autor vai para `sk_state.py fail --run
   "$RUN_DIR" --step <etapa> --message "<texto>" [--unit <ID>] [--evidence '<texto|json>']`
   → `status: error`. Retomada é sempre explícita: `sk_state.py resume --run "$RUN_DIR"

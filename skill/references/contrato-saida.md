@@ -34,7 +34,8 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   `waiting_user`.
 - `set`/`push` não tiram o run de `waiting_user`/`error` (só `resume`), não gravam
   `status = error` (só `fail`/review-limit) e protegem `reviews`, `resume_history`,
-  `error`, `queue.*.rounds` e `queue.*.execution_plan.steps.*.rounds` (e subchaves).
+  `error`, `questions`, `queue.*.findings` (modos `shadow`/`convergence`, use
+  `review-triage`), `queue.*.rounds` e `queue.*.execution_plan.steps.*.rounds` (e subchaves).
   `emit_transition(state, old, new)` é chamado depois de persistir cada troca de status,
   inclusive `None → running` no `init`.
 - `fail --step S --message M [--unit U] [--evidence E]` registra erro operacional/gate
@@ -69,6 +70,64 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
   (e pid/runner) na rodada reservada, e um segundo lançamento da mesma rodada antes do
   bind é recusado (`review_relaunch`): para relançar use `review-cancel` na reserva sem
   vínculo e novo `review-begin`. `--final-review` Android continua no `sk_delivery`.
+- **Revisão por convergência (D10–D15, modos `shadow`/`convergence`):**
+  - `sk_unit.py review-report --run RUN --unit ID --round N --text-file F` (ou `--stdin`;
+    `--audit-mode full|narrow` opcional) valida `## Veredito` e, nos modos novos, a seção
+    obrigatória `## Achados (estruturado)` contra o schema (ids `R<N>-<k>` únicos,
+    severidade/linha/tipos, `parent` aceito da rodada anterior para `nao_fechado`, campos
+    `structural_signal`/`why_patch_fails`/`alternative` quando `estrutural`, coerência com
+    `APROVAR`). Relatório inválido sai `1` com `failed.check = "review_findings"` sem
+    gravar arquivo (`review_immutable` continua protegendo rodada concluída/arquivo
+    existente); a rejeição de `[estrutural]` da R1 incrementa
+    `cycles[].structural_rejections`. O JSON de saída ganha `audit_mode`, `short_circuit`,
+    `findings_structured`, `signals` e `review_mode`; o registro da rodada recebe os campos
+    e os sinais B1/B3 (em `shadow` viram `shadow_breakers`/`convergence_warnings`; em
+    `convergence` abrem `breakers`). O arquivo é gravado como
+    `report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md` (fallback de leitura legado
+    `report-reviewer-<N>.md`).
+  - `sk_state.py review-triage --run RUN --unit ID --round N --findings-file JSON` exige
+    todos e somente os ids estruturados da rodada (`{id, verdict: aceito|rejeitado, motivo,
+    severity?, arbiter?, tags?}`; `severity` corrigida preserva `reported_severity`; só
+    acrescenta `estrutural`). Persiste em `rounds[].triage` (protegido) e projeta em
+    `queue[i].findings`; sai `2` em erro claro (id faltando/desconhecido, motivo vazio,
+    rodada sem bloco estruturado). Pode abrir B1/B3.
+  - `sk_state.py converge --run RUN --unit ID` (alias `review-converge`; mesma avaliação em
+    `sk_review.py converge --run RUN --unit ID`, ambos com a trava do run) imprime JSON com
+    `converge`, `round`, `next_round`, `head_sha`, `reasons`, `checks` (`C1`/`C2`/`C3`),
+    `counts` (`blockers/majors/new/minors` brutos por `reported_severity`, sem
+    `out_of_scope: true`), `reference` (inclusive `scope_transition`, `last_full`,
+    `delta_counts`, `touched_files`), `naive_would_open_b4`, `informatives` (numstat
+    docs×código, achados `novo` no mesmo arquivo em rodadas seguidas, minors) e
+    `ticket_id`; grava ticket em `cycles[].convergence_tickets` amarrado ao `HEAD` atual.
+    Dado ausente/inválido ou git falhando não é exceção: sai `0` com `converge: false` e o
+    motivo em `reasons` (fail closed na liberação).
+  - `sk_state.py review-structural-verdict --run RUN --unit ID --result-file JSON`
+    (aliases `structural-verdict`/`arbiter-structural`; `--verdict`, `--breaker-id`,
+    `--diagnosis-file`, `--evidence` opcionais) valida o JSON do árbitro (`LOCAL |
+    ESTRUTURAL | AUTOR` + evidência; `ESTRUTURAL` exige `diagnosis.cause`,
+    `corrective_action`, `evidence`, `approach` e aceita `return_point`) e imprime
+    `verdict`, `closed`, `status` (`running`/`waiting_user`), `breaker_id`, `waiting?`,
+    `r1_local_exempt?`, `grant_round?`. `LOCAL` fecha e concede +1 rodada completa (isenção
+    única do primeiro `B1` da R1 com `short_circuit: true`; segundo disjuntor do ciclo vai a
+    `waiting_user` `structural`); `ESTRUTURAL`/`AUTOR` gravam diagnóstico/análise e vão a
+    `waiting_user` `structural` com as 4 opções; `HEAD` andando com disjuntor aberto grava
+    `head_drifted: true` e exige autor; JSON malformado sai `2` mantendo o disjuntor aberto
+    (segunda falha malformada → `waiting_user`).
+  - `sk_state.py review-structural-block --run RUN --unit ID --round N --block-file JSON`
+    (aliases `structural-block`/`review-b2`; `--finding-id`, `--why-patch-fails`,
+    `--alternative` opcionais) registra B2 só com `git status --porcelain` vazio e
+    `HEAD == head_sha` da rodada; árvore suja (`structural_block_dirty`) ou HEAD divergente
+    (`structural_block_head`) falha fechado sem abrir disjuntor.
+  - `sk_state.py resume --run RUN --answer-file F --diagnosis-file D?` em `waiting_user`
+    `reason: structural` valida decisão explícita `LOCAL | ESTRUTURAL | ABORT`; `LOCAL`
+    fecha pelo autor e concede +1 rodada completa; `ESTRUTURAL` exige diagnóstico e valida
+    `return_point` (ancestral do `HEAD` e posterior à base) abrindo novo ciclo; `ABORT`
+    encerra com `status: aborted`. Em `convergence`, a tabela §3.8 decide `budget+1…
+    review_hard_cap` por ticket válido no `HEAD` (sem pergunta, com notificação
+    informativa), por `review_extra` (D7) quando não há árbitro, ou por `review_limit` acima
+    de `review_hard_cap`/`review_total_cap`; `review-begin` imprime também
+    `released_by_convergence`, `convergence_ticket_id`, `released_by_local` e
+    `forced_audit_mode`.
 - O fluxo Android mantém o `review_limit` próprio em `sk_delivery.py` (correção 2 + 3ª
   com pergunta dedicada `review_extra` respondida via `resume` + `--author-approved`
   igual à resposta gravada, D7; extensões idem). `review-*` vale também para a unidade Android regular (rodada

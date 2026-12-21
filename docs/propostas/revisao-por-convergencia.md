@@ -1,13 +1,18 @@
-# Proposta — Revisão por convergência com disjuntor estrutural
+# Revisão por convergência com disjuntor estrutural
 
-**Estado:** proposta revisada (2026-12-21), aguardando decisão do autor. Nada aqui vale até as
-decisões D10–D15 entrarem como aceitas no `docs/DESIGN.md` §13.
+**Estado:** implementada (v1, unidade regular, 2026-12-21) — decisões **D10–D15 aceitas pelo autor
+em 2026-12-21** no `docs/DESIGN.md` §13; D16–D18 continuam adiadas. Fases R0–R5 entregues:
+relatório versionado, achados estruturados e triagem protegida, templates de convergência e
+`arbiter_structural`, `converge`/disjuntores/métricas `shadow`, modo `convergence` e documentação.
+O padrão continua `review_mode = "budget"`; a calibração em `shadow` antecede ligar `convergence`
+(D15).
 **Histórico:** v1 escrita em 2026-12-21; revisada por Gemini Helium (`high`, runner Antigravity,
 somente leitura) com veredito "aprovar com ajustes"; v2 incorporou os ajustes aceitos (§8); v3
 inclui comparação por escopo na transição estreita→completa, evidência obrigatória para
 `[estrutural]` e isenção única do `LOCAL` na rodada 1 (§8.1).
 **Escopo da primeira entrega:** unidade regular (fluxo `standard`). Revisão final Android e etapas
-de bug continuam no modo atual até as pendências do §7 serem resolvidas (D15).
+de bug continuam no modo atual até as pendências do §7 serem resolvidas (D15) — `sk_state.py init`
+recusa `review_mode = "convergence"` nesses casos.
 
 ## 1. Problema
 
