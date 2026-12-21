@@ -17,6 +17,7 @@ Skipper**. Para **usar** o Skipper num projeto, o contrato é `skill/SKILL.md`.
 | Runners externos (`opencode`, `codex`, `claude`, `muse`, `antigravity`, `dsh`) | `skill/references/runner-*.md`, incluindo [`runner-dsh.md`](skill/references/runner-dsh.md) e [`runner-antigravity.md`](skill/references/runner-antigravity.md) |
 | Tabela global de perfis por papel | [`profiles/agents.toml`](profiles/agents.toml) |
 | Probes de CLIs externas | [`docs/probes/`](docs/probes/) |
+| Propostas de desenho em avaliação (não valem até decisão no §13) | [`docs/propostas/`](docs/propostas/) |
 
 Conhecimento de processo/arquitetura fica **aqui, versionado** — nunca só na memória do agente.
 Descobriu algo não óbvio ao mexer no motor? Registre no documento da tabela acima, no mesmo PR.
