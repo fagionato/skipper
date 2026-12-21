@@ -328,7 +328,13 @@ class ConfirmResumeTests(unittest.TestCase):
     def test_confirm_resume_prints_text_and_json_writes_waiting_and_ok_via_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = self.make_run(tmp)
-            proc = sk_state_call("confirm-resume", "--run", run_dir)
+            proc = sk_state_call(
+                "confirm-resume",
+                "--run",
+                run_dir,
+                "--skipper-root",
+                Path(tmp) / "skipper-inexistente",
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             text, payload = split_confirmation(proc.stdout)
             for expected in (
@@ -371,7 +377,13 @@ class ConfirmResumeTests(unittest.TestCase):
 
             # Idempotente enquanto espera o OK: não altera o estado.
             before = (run_dir / "state.json").read_bytes()
-            again = sk_state_call("confirm-resume", "--run", run_dir)
+            again = sk_state_call(
+                "confirm-resume",
+                "--run",
+                run_dir,
+                "--skipper-root",
+                Path(tmp) / "skipper-inexistente",
+            )
             self.assertEqual(again.returncode, 0, again.stderr)
             self.assertEqual((run_dir / "state.json").read_bytes(), before)
 
@@ -399,7 +411,13 @@ class ConfirmResumeTests(unittest.TestCase):
                         waiting={"reason": "question", "questions": ["?"]},
                     )
                     before = (run_dir / "state.json").read_bytes()
-                    proc = sk_state_call("confirm-resume", "--run", run_dir)
+                    proc = sk_state_call(
+                        "confirm-resume",
+                        "--run",
+                        run_dir,
+                        "--skipper-root",
+                        Path(tmp) / "skipper-inexistente",
+                    )
                     self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
                     self.assertEqual((run_dir / "state.json").read_bytes(), before)
 
@@ -443,7 +461,13 @@ class ConfirmResumeTests(unittest.TestCase):
                 self.assertEqual(json.dumps(state.get(key), sort_keys=True), value)
 
             # Confirm-resume manual deixa waiting_user; claim automático para.
-            proc = sk_state_call("confirm-resume", "--run", run_dir)
+            proc = sk_state_call(
+                "confirm-resume",
+                "--run",
+                run_dir,
+                "--skipper-root",
+                Path(tmp) / "skipper-inexistente",
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             waiting_bytes = (run_dir / "state.json").read_bytes()
             result = sk_state.claim(run_dir, "cron-1", 1800000600)
@@ -542,7 +566,13 @@ class ReviewExtraQuestionTests(unittest.TestCase):
 
     def test_round3_requires_dedicated_question_and_continue_never_approves(self):
         # Resposta de resume_confirm (D5) não pode servir como aprovação de rodada extra.
-        confirmation = sk_state_call("confirm-resume", "--run", self.run_dir)
+        confirmation = sk_state_call(
+            "confirm-resume",
+            "--run",
+            self.run_dir,
+            "--skipper-root",
+            self.root / "skipper-inexistente",
+        )
         self.assertEqual(confirmation.returncode, 0, confirmation.stderr)
         _, confirmation_payload = split_confirmation(confirmation.stdout)
         self.assertEqual(confirmation_payload["action"], "confirm-resume")

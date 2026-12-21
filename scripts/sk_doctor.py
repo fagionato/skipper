@@ -7,6 +7,7 @@ Uso:
   sk_doctor.py env   [--repo <abs>] [--probe] [--json]
   sk_doctor.py plan  --repo <abs> [--json]
   sk_doctor.py apply --repo <abs> --answers <json> [--write] [--replace] [--json]
+  sk_doctor.py self-check [--repo <abs>] [--json]
 
 `init` detecta stack, fila, docs, CI e branch principal e imprime um `.skipper.toml`
 proposto com `# CONFIRMAR` onde não houve certeza; com `--write`, grava o arquivo e
@@ -35,6 +36,11 @@ resolve a fila, faz o pré-voo em seco (sem criar run) e só grava com `--write`
 adaptador novo usa `O_CREAT|O_EXCL|O_NOFOLLOW`; existente exige `--replace` e grava por
 arquivo temporário + rename atômico.
 
+`self-check` faz `git fetch` no clone do Skipper (padrão: o checkout que contém este
+script) e compara `HEAD` com `origin/main`. Se estiver atrás, mostra "Skipper N commits
+atrás" com o comando de `pull` de caminho absoluto; sem rede (ou sem `origin/main`), avisa
+"não verificado". É só aviso: nunca bloqueia, nunca faz `pull` automático e sai `0`.
+
 Saída humana: checklist com `✓`/`⚠`/`✗`; todo comando de correção usa caminho absoluto.
 Saída `--json`: envelopes estáveis `{"command", "repo", "ok", "exit_code", ...}`.
 Exit: 0 sem falha (avisos e perguntas não falham), 1 com falha de diagnóstico/validação
@@ -59,6 +65,7 @@ import tomllib
 from pathlib import Path
 
 import sk_config
+import sk_selfcheck
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKIPPER_ROOT = SCRIPTS_DIR.parent
@@ -2215,6 +2222,23 @@ def cmd_env(args):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return code
     _print_checklist(items)
+    return code
+
+
+def cmd_self_check(args):
+    raw = getattr(args, "repo", None)
+    payload = sk_selfcheck.self_check(raw)
+    payload["repo"] = payload["root"]
+    code = 0
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return code
+    item = _item(
+        "skipper_clone",
+        "warn" if payload.get("warning") else "ok",
+        payload.get("message") or "Skipper não verificado",
+    )
+    _print_checklist([item])
     return code
 
 
@@ -5041,6 +5065,17 @@ def build_parser():
         help="permite substituir adaptador existente via arquivo temporário + rename (exige --write)",
     )
     p_apply.add_argument("--json", action="store_true", help="saída JSON")
+    p_self = sub.add_parser(
+        "self-check",
+        help="confere se o clone do Skipper está atrás de origin/main (só aviso)",
+    )
+    p_self.add_argument(
+        "--repo",
+        "--root",
+        dest="repo",
+        help="raiz do clone do Skipper (padrão: checkout que contém este script)",
+    )
+    p_self.add_argument("--json", action="store_true", help="saída JSON")
     return parser
 
 
@@ -5056,6 +5091,8 @@ def main(argv=None):
         return cmd_plan(args)
     if args.command == "apply":
         return cmd_apply(args)
+    if args.command == "self-check":
+        return cmd_self_check(args)
     return 2
 
 

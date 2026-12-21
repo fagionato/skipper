@@ -671,7 +671,14 @@ class InitProfileTests(unittest.TestCase):
             )
             status = run_script("sk_state.py", "status", "--run", run_dir)
             self.assertEqual(status.returncode, 0, status.stderr)
-            confirmation = run_script("sk_state.py", "confirm-resume", "--run", run_dir)
+            confirmation = run_script(
+                "sk_state.py",
+                "confirm-resume",
+                "--run",
+                run_dir,
+                "--skipper-root",
+                Path(tmp) / "skipper-inexistente",
+            )
             self.assertEqual(confirmation.returncode, 0, confirmation.stderr)
             text, payload = split_confirmation(confirmation.stdout)
             self.assertIn("run sem perfil confirmado", text)
@@ -732,7 +739,14 @@ class ConfirmationOverrideTests(unittest.TestCase):
     def test_confirm_resume_text_and_payload_show_override_with_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = self.make_run(tmp)
-            proc = run_script("sk_state.py", "confirm-resume", "--run", run_dir)
+            proc = run_script(
+                "sk_state.py",
+                "confirm-resume",
+                "--run",
+                run_dir,
+                "--skipper-root",
+                Path(tmp) / "skipper-inexistente",
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             text, payload = split_confirmation(proc.stdout)
             self.assertIn(
