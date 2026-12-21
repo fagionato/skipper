@@ -568,6 +568,8 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | S9 | parcial: runs reais no ConciliaCartão (unidade de spike) e no Achei Android (USs e bugs da Fase 19, com paralelismo). A validação restante em TemplateApp, DiarioApp e Achei iOS passou a ser do autor via `/skipper doctor` (D8) |
 | S10 | não iniciada — só com ordem do autor |
 | F1–F8 | entregues: F1 (#31), F2 (#34), F3 (#35), F4 (#36), F5 (#37), F6 (#33), F7 (#38) e F8 (PR #39) |
+| Confirmação antes do `init` | PR #40: `sk_state.py init` exige `--author-confirmation` com a resposta literal do autor, gravada em `state.author_confirmation` e no cabeçalho do `RUN_LOG.md`; nenhuma política de sessão nem a autorização permanente dispensa. Validado em run real da Fase 19 do Achei (2026-12-20): confirmação literal idêntica no estado e no log, sem worktree, heartbeat ou notificação antes da resposta |
+| Perfil DSH padrão (orquestrador DeepSeek) | PR #41: implementador normal DeepSeek V4.1 Flash `max` via DSH, complexo Gemini Helium `xhigh` via Antigravity; revisor normal Helium `high` via Antigravity, complexo DeepSeek `max` via DSH; árbitro Opus 5.5 `medium` via Antigravity (runner `antigravity` aceita Gemini e Claude). Validado no mesmo run real |
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
@@ -576,6 +578,9 @@ diagnóstico e `reconcile --author-approved` (PR #26); test-gate solta a trava d
 de simulador por repositório (PR #27); confirmação do `continuar` e orquestrador efetivo (F1), runner
 DSH (F2), revisor nativo (F3), limite/cota como espera (F4), override por papel só no run (F5),
 métricas de rodadas/DSH/revisor nativo (F6) e `/skipper doctor` interativo (F7).
+
+O run real de validação também confirmou o pré-voo: unidades já entregues entraram como
+`merged`/`skipped` e ficaram sem briefing; só as unidades pendentes receberam briefing e brief.
 
 ### 14.2 Backlog priorizado
 
