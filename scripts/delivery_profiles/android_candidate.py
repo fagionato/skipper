@@ -1027,6 +1027,13 @@ def _cmd_review_final(ctx, args):
         )
         ctx.done.append("native_result")
         return
+    def _final_review_key(unit_id, is_inner, dstate):
+        if is_inner:
+            ident = (dstate.get("candidate") or {}).get("identity") or {}
+            iid = ident.get("integration_id") or (dstate.get("candidate") or {}).get("id") or "int"
+            return f"{unit_id}#final@{iid}"
+        return f"{unit_id}#final"
+
     if args.triage:
         if not args.findings_file:
             raise sk_unit_core.Usage("--triage exige --findings-file")
@@ -1080,16 +1087,27 @@ def _cmd_review_final(ctx, args):
                     (r for r in dstate.get("reviews") or [] if r.get("id") == args.triage),
                     {},
                 )
-                rno = int(rev_obj.get("correction_round") or dstate.get("correction_round") or 1)
-                sk_review.record_final_triage(
-                    full_state,
-                    ctx.unit_id,
-                    ctx.config,
-                    rno,
-                    findings,
-                    rev_obj.get("head_sha") or (dstate.get("candidate") or {}).get("identity", {}).get("head_sha"),
-                    triage_now,
+                rno = int(
+                    rev_obj.get("cycle_round")
+                    or rev_obj.get("correction_round")
+                    or dstate.get("correction_round")
+                    or 1
                 )
+                rkey = _final_review_key(ctx.unit_id, is_inner, dstate)
+                try:
+                    sk_review.record_final_triage(
+                        full_state,
+                        ctx.unit_id,
+                        ctx.config,
+                        rno,
+                        findings,
+                        rev_obj.get("head_sha") or (dstate.get("candidate") or {}).get("identity", {}).get("head_sha"),
+                        triage_now,
+                        key=rkey,
+                        paired=bool(args.paired_round1),
+                    )
+                except sk_review.ReviewError as exc:
+                    raise sk_unit_core.Fail(exc.check, exc.detail) from exc
             if dstate != before_json:
                 sk_delivery.refresh_phase(dstate, ctx.profile.design_review_required(unit))
                 if is_inner:
@@ -1141,6 +1159,7 @@ def _cmd_review_final(ctx, args):
             else:
                 dstate = outer
             sk_delivery.import_budget(dstate, (unit.get("rounds") or {}).get("review", 0))
+            rkey = _final_review_key(ctx.unit_id, is_inner, dstate)
             try:
                 ticket.update(
                     sk_delivery.begin_review(
@@ -1150,7 +1169,7 @@ def _cmd_review_final(ctx, args):
                         args.author_approved,
                         approval_state=full_state,
                         approval_unit=ctx.unit_id,
-                        approval_key=f"{ctx.unit_id}#final",
+                        approval_key=rkey,
                         review_mode=effective_mode,
                         config=ctx.config,
                         has_arbiter=has_arbiter,
@@ -1165,6 +1184,9 @@ def _cmd_review_final(ctx, args):
                     err_holder["old_status"] = sk_state.change_status(full_state, "waiting_user")
                 err_holder["exc"] = exc
                 return
+            if is_inner and effective_mode in ("shadow", "convergence"):
+                _, entry = sk_review._entry(full_state, ctx.unit_id, started_at, key=rkey)
+                entry["worktree"] = str(ctx.profile.review_worktree(ctx))
             record = next(
                 (r for r in dstate.get("reviews") or [] if r.get("id") == ticket["id"]),
                 None,
@@ -1180,7 +1202,11 @@ def _cmd_review_final(ctx, args):
         if "exc" in err_holder:
             exc = err_holder["exc"]
             if "old_status" in err_holder:
-                sk_state.emit_transition(ctx.state, err_holder["old_status"], ctx.state.get("status"))
+                tok = sk_state._RUN_DIR_CTX.set(ctx.run_dir)
+                try:
+                    sk_state.emit_transition(ctx.state, err_holder["old_status"], ctx.state.get("status"))
+                finally:
+                    sk_state._RUN_DIR_CTX.reset(tok)
             raise sk_unit_core.Fail(exc.check, exc.detail)
         ctx.out(
             review_id=ticket["id"],
@@ -1239,6 +1265,9 @@ def _cmd_review_final(ctx, args):
     effective_mode = sk_review.review_mode(
         sk_review.apply_state_mode(ctx.config, ctx.state)
     )
+    outer_finish = ctx.unit.get("delivery") or sk_delivery.initial()
+    is_inner_finish = outer_finish.get("phase") == "merged_pending_validation"
+    rkey_finish = _final_review_key(ctx.unit_id, is_inner_finish, state)
     structured_findings = None
     short_circuit = False
     if valid and effective_mode in ("shadow", "convergence"):
@@ -1246,8 +1275,13 @@ def _cmd_review_final(ctx, args):
             (r for r in state.get("reviews") or [] if r.get("id") == args.finish),
             {},
         )
-        rno = int(rev_obj.get("correction_round") or state.get("correction_round") or 1)
-        final_entry = (ctx.state.get("reviews") or {}).get(f"{ctx.unit_id}#final")
+        rno = int(
+            rev_obj.get("cycle_round")
+            or rev_obj.get("correction_round")
+            or state.get("correction_round")
+            or 1
+        )
+        final_entry = (ctx.state.get("reviews") or {}).get(rkey_finish)
         final_cycle = (
             final_entry["cycles"][-1]
             if isinstance(final_entry, dict) and final_entry.get("cycles")
@@ -1268,7 +1302,7 @@ def _cmd_review_final(ctx, args):
                 ctx.mutate(
                     lambda s, _u: sk_review.record_structural_rejection(
                         s, ctx.unit_id, rno, now_rej,
-                        key=f"{ctx.unit_id}#final",
+                        key=rkey_finish,
                         detail=exc.detail,
                         finding_id=exc.extra.get("finding_id"),
                     )
@@ -1323,19 +1357,29 @@ def _cmd_review_final(ctx, args):
                 (r for r in dstate.get("reviews") or [] if r.get("id") == args.finish),
                 {},
             )
-            rno = int(rev_obj.get("correction_round") or dstate.get("correction_round") or 1)
-            sk_review.record_final_review(
-                full_state,
-                ctx.unit_id,
-                ctx.config,
-                rno,
-                verdict.group(1).upper(),
-                structured_findings,
-                expected["head_sha"],
-                finish_now,
-                review_id=args.finish,
-                short_circuit=short_circuit,
+            rno = int(
+                rev_obj.get("cycle_round")
+                or rev_obj.get("correction_round")
+                or dstate.get("correction_round")
+                or 1
             )
+            rkey = _final_review_key(ctx.unit_id, is_inner, dstate)
+            try:
+                sk_review.record_final_review(
+                    full_state,
+                    ctx.unit_id,
+                    ctx.config,
+                    rno,
+                    verdict.group(1).upper(),
+                    structured_findings,
+                    expected["head_sha"],
+                    finish_now,
+                    key=rkey,
+                    review_id=args.finish,
+                    short_circuit=short_circuit,
+                )
+            except sk_review.ReviewError as exc:
+                raise sk_unit_core.Fail(exc.check, exc.detail) from exc
 
     ctx.mutate(do_finish)
     ctx.out(

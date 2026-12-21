@@ -254,9 +254,10 @@ def _condition_values(config: dict, role: str, harness: str | None, vars_map: di
     convergence_mode = new_mode
     full_round3 = (
         new_mode
-        and role in ("reviewer", "reviewer_round")
-        and round_val is not None
-        and round_val >= 3
+        and (
+            (role in ("reviewer", "reviewer_round") and round_val is not None and round_val >= 3)
+            or (role == "final_review" and round_val is not None and round_val >= 2)
+        )
     )
     reviewer_round_cond = role == "reviewer_round" and not full_round3
     reviewer_full = role in ("reviewer", "reviewer_round", "final_review") and not reviewer_round_cond
@@ -1653,7 +1654,12 @@ def state_handoff_data(
             if match:
                 unit_view.setdefault("extra", {})["refs"] = match.group(1).strip()
 
-    rounds = _review_rounds(state, resolved_id)
+    review_key = str(overrides.get("run.review_key") or "").strip() or resolved_id
+    if role == "final_review" and "run.review_key" not in overrides:
+        review_key = f"{resolved_id}#final"
+    rounds = _review_rounds(state, review_key)
+    if not rounds and review_key != resolved_id:
+        rounds = _review_rounds(state, resolved_id)
     current_round = None
     open_round = next(
         (r for r in reversed(rounds) if r.get("status") in ("reserved", "bound")),
@@ -1746,7 +1752,29 @@ def state_handoff_data(
             for key, value in required.items():
                 values[key] = str(value)
             head_short = str(identity.get("head_sha") or "")[:8]
-            values["run.round"] = f"revisão final (SHA {head_short})"
+            if _review_mode_value(config) in ("shadow", "convergence"):
+                final_rounds = _review_rounds(state, review_key)
+                completed_final = [r for r in final_rounds if r.get("status") == "completed"]
+                numeric_round = (
+                    round_no
+                    if round_no is not None
+                    else (len(completed_final) + 1 if completed_final else int(delivery.get("correction_round") or 1))
+                )
+                values["run.round"] = str(numeric_round)
+                if numeric_round >= 2:
+                    prev_final = next(
+                        (
+                            r for r in reversed(final_rounds)
+                            if isinstance(r.get("round"), int) and r["round"] < numeric_round
+                        ),
+                        None,
+                    )
+                    values["run.previous_findings"] = _format_previous_findings(
+                        prev_final, numeric_round - 1
+                    )
+            else:
+                values["run.round"] = f"revisão final (SHA {head_short})"
+            values["run.head_short"] = head_short
             brief = _resolve_brief_excerpt(run_path, item, overrides)
             if not brief:
                 raise HandoffError(
@@ -1779,7 +1807,9 @@ def state_handoff_data(
                     values["run.rejected_previous"] = _format_findings(findings or [], False)
     elif role == "arbiter_structural":
         values["run.head_sha"] = _git_output(worktree, "rev-parse", "HEAD")
-        entry = (state.get("reviews") or {}).get(resolved_id)
+        entry = (state.get("reviews") or {}).get(review_key)
+        if not isinstance(entry, dict) and review_key != resolved_id:
+            entry = (state.get("reviews") or {}).get(resolved_id)
         cycle = {}
         if isinstance(entry, dict) and entry.get("cycles"):
             cycle = entry["cycles"][-1] if isinstance(entry["cycles"][-1], dict) else {}
@@ -1819,6 +1849,16 @@ def render_handoff(
     if run_dir is not None or unit_id is not None:
         if run_dir is None:
             raise HandoffError("--unit exige --run <RUN_DIR>")
+        base_unit_id = unit_id
+        explicit_review_key = None
+        if isinstance(unit_id, str) and "#" in unit_id:
+            left, right = unit_id.split("#", 1)
+            if left.strip() and right.strip():
+                base_unit_id = left.strip()
+                explicit_review_key = unit_id.strip()
+        if explicit_review_key and "run.review_key" not in vars_map:
+            vars_map["run.review_key"] = explicit_review_key
+        unit_id = base_unit_id
         _, state_obj = _state_from_run(run_dir)
         override = state_obj.get("review_mode_override") if isinstance(state_obj, dict) else None
         if override in ("budget", "shadow", "convergence"):
@@ -1979,7 +2019,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     render.add_argument(
         "--unit",
-        help="ID da unidade no estado do run (obrigatório se a fila tiver mais de uma)",
+        help="ID da unidade no estado do run (aceita ID#ETAPA ou ID#final)",
+    )
+    render.add_argument(
+        "--step",
+        help="etapa de bug (ex.: E1); usa chave <ID>#<ETAPA> nas revisões",
+    )
+    render.add_argument(
+        "--key",
+        "--review-key",
+        dest="review_key",
+        help="chave explícita em state.reviews (ex.: US-001#final ou BUG-001#E1)",
     )
     render.add_argument(
         "--round",
@@ -2019,6 +2069,15 @@ def main(argv=None) -> int:
         else:
             raise HandoffError("--config é obrigatório")
         unit = _load_unit_json(args.unit_json, vars_map)
+        unit_id = args.unit
+        if args.step:
+            if not unit_id:
+                raise HandoffError("--step exige --unit <ID>")
+            if "#" in unit_id:
+                raise HandoffError("--step não pode ser combinado com --unit contendo '#'")
+            vars_map.setdefault("run.review_key", f"{unit_id.strip()}#{args.step.strip()}")
+        if args.review_key:
+            vars_map["run.review_key"] = str(args.review_key).strip()
         rendered = render_handoff(
             config,
             args.role,
@@ -2028,7 +2087,7 @@ def main(argv=None) -> int:
             template_path=args.template,
             repo=args.repo,
             run_dir=args.run,
-            unit_id=args.unit,
+            unit_id=unit_id,
             round_no=args.round,
             block_file=args.block_file,
             briefing_file=args.briefing_file,

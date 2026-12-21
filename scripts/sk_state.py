@@ -864,6 +864,47 @@ def cmd_step(args):
                         now_local(),
                         key=stage_key,
                     )
+                elif open_round.get("reviewer_id") != reviewer:
+                    die(
+                        f"reviewer_mismatch: rodada {planned['round']} de {stage_key} já "
+                        f"vinculada a {open_round.get('reviewer_id')!r}, difere de {reviewer!r}"
+                    )
+                current_mode = sk_review.review_mode(config)
+                if current_mode in ("shadow", "convergence"):
+                    entry_now = (state.get("reviews") or {}).get(stage_key)
+                    cycle_now = (
+                        entry_now["cycles"][-1]
+                        if isinstance(entry_now, dict) and entry_now.get("cycles")
+                        else {}
+                    )
+                    rec_now = sk_review._find_round(cycle_now, planned["round"])
+                    if rec_now is not None and not isinstance(rec_now.get("findings_structured"), list):
+                        try:
+                            report_text = Path(report).expanduser().read_text(encoding="utf-8")
+                        except OSError as exc:
+                            die(f"review_report: relatório ilegível: {exc}")
+                        prev_rec = sk_review._previous_round_record(cycle_now, planned["round"])
+                        findings = sk_review.validate_findings_block(
+                            report_text,
+                            planned["round"],
+                            verdict=("APROVAR" if review_result == "approved" else "MUDANÇAS NECESSÁRIAS"),
+                            previous_findings=sk_review._findings_from_record(prev_rec),
+                            accepted_ids=sk_review._accepted_ids_from_triage(prev_rec),
+                        )
+                        rec_now["findings_structured"] = findings
+                        rec_now["audit_mode"] = (
+                            rec_now.get("forced_audit_mode")
+                            or ("narrow" if planned["round"] == 2 else "full")
+                        )
+                        rec_now["short_circuit"] = bool(
+                            planned["round"] == 1
+                            and findings
+                            and all("estrutural" in item.get("tags", []) for item in findings)
+                            and any(item.get("severity") in ("blocker", "major") for item in findings)
+                        )
+                        rec_now["verdict"] = (
+                            "APROVAR" if review_result == "approved" else "MUDANÇAS NECESSÁRIAS"
+                        )
                 sk_review.complete(
                     state,
                     args.unit,
@@ -898,6 +939,31 @@ def cmd_step(args):
                 if exc.check == "review_limit":
                     _record_review_limit(run_dir, state, stage_key, exc)
                     die(exc.detail)
+                if exc.extra.get("signal") == "B4":
+                    entry_fix = (state.get("reviews") or {}).get(stage_key)
+                    cycle_fix = (
+                        entry_fix["cycles"][-1]
+                        if isinstance(entry_fix, dict) and entry_fix.get("cycles")
+                        else None
+                    )
+                    next_round_fix = (
+                        sk_review._used(cycle_fix) + 1
+                        if isinstance(cycle_fix, dict)
+                        else 1
+                    )
+                    sk_review.record_breaker_signal(
+                        state,
+                        args.unit,
+                        config,
+                        "B4",
+                        next_round_fix,
+                        now_local(),
+                        key=stage_key,
+                        head_sha=_unit_head_sha(state, args.unit),
+                        detail=exc.detail,
+                    )
+                    save_state(run_dir, state)
+                    die(f"{exc.check}: {exc.detail}")
                 if exc.extra.get("waiting_structural"):
                     state["waiting"] = exc.extra.get("waiting")
                     state["error"] = None
@@ -2212,7 +2278,7 @@ def cmd_ask_extra_round(args) -> int:
         )
         if unit is None:
             die(f"unidade {base_unit} não pertence à fila do run")
-        if step_id:
+        if step_id and step_id != "final" and not step_id.startswith("final@"):
             plan = unit.get("execution_plan")
             steps = plan.get("steps") if isinstance(plan, dict) else None
             if not isinstance(steps, list) or not any(
@@ -3014,15 +3080,20 @@ def cmd_resume(args) -> int:
                 diagnosis = structural_result["diagnosis"]
                 fingerprint = structural_result["fingerprint"]
                 review_cycle = structural_result["review_cycle"]
-                if review_key.endswith("#final"):
+                if review_key == f"{base_unit}#final" or review_key.startswith(f"{base_unit}#final@"):
                     for candidate in state.get("queue", []):
                         if (
                             isinstance(candidate, dict)
                             and candidate.get("id") == base_unit
                             and isinstance(candidate.get("delivery"), dict)
                         ):
+                            target_delivery = candidate["delivery"]
+                            if review_key.startswith(f"{base_unit}#final@"):
+                                inner = ((target_delivery.get("integration") or {}).get("validation"))
+                                if isinstance(inner, dict):
+                                    target_delivery = inner
                             sk_delivery.grant_extension(
-                                candidate["delivery"], fingerprint, now, force=True
+                                target_delivery, fingerprint, now, force=True
                             )
                             break
         if (
@@ -3078,10 +3149,15 @@ def cmd_resume(args) -> int:
             fingerprint = result["fingerprint"]
             review_cycle = result["cycle"]
             for candidate in state.get("queue") or []:
-                if candidate.get("id") == base_unit and candidate.get("delivery"):
-                    # Revisão final Android: o diagnóstico abre +1 rodada de correção.
+                if candidate.get("id") == base_unit and isinstance(candidate.get("delivery"), dict):
+                    # Revisão final Android: o diagnóstico abre +1 rodada no delivery alvo.
+                    target_delivery = candidate["delivery"]
+                    if review_key and review_key.startswith(f"{base_unit}#final@"):
+                        inner = (target_delivery.get("integration") or {}).get("validation")
+                        if isinstance(inner, dict):
+                            target_delivery = inner
                     sk_delivery.grant_extension(
-                        candidate["delivery"], fingerprint, now_local()
+                        target_delivery, fingerprint, now_local(), force=True
                     )
                     break
         question_id = None
@@ -3213,6 +3289,26 @@ def cmd_review_begin(args) -> int:
         state = load_state(run_dir)
         _review_guard_running(state, "review-begin")
         config = _state_config(state)
+        legacy_rounds = None
+        meta = None
+        if review_key and "#" in review_key:
+            suffix = review_key.split("#", 1)[1]
+            if suffix != "final" and not suffix.startswith("final@"):
+                unit_obj = next(
+                    (u for u in state.get("queue", []) if isinstance(u, dict) and u.get("id") == base_unit),
+                    None,
+                )
+                plan_obj = (unit_obj or {}).get("execution_plan") if isinstance(unit_obj, dict) else None
+                step_obj = next(
+                    (
+                        s for s in ((plan_obj or {}).get("steps") or [])
+                        if isinstance(s, dict) and s.get("id") == suffix
+                    ),
+                    None,
+                )
+                if isinstance(step_obj, dict):
+                    legacy_rounds = int((step_obj.get("rounds") or {}).get("review", 0) or 0)
+                    meta = {"stage": suffix}
         try:
             result = sk_review.begin(
                 state,
@@ -3221,6 +3317,8 @@ def cmd_review_begin(args) -> int:
                 now_local(),
                 author_approval=getattr(args, "author_approved", None),
                 key=review_key,
+                legacy_rounds=legacy_rounds,
+                meta=meta,
                 head_sha=_unit_head_sha(state, base_unit),
             )
         except sk_review.ReviewError as exc:
@@ -3255,7 +3353,7 @@ def cmd_review_begin(args) -> int:
         if mode == "shadow" and result["round"] > result["budget"]:
             entry = (state.get("reviews") or {}).get(result["key"])
             cycle = entry["cycles"][-1] if isinstance(entry, dict) and entry.get("cycles") else {}
-            head = _unit_head_sha(state, unit_id)
+            head = _unit_head_sha(state, base_unit)
             tickets = [
                 item for item in cycle.get("convergence_tickets") or []
                 if isinstance(item, dict)
@@ -3282,11 +3380,12 @@ def cmd_review_begin(args) -> int:
             if not engine:
                 sk_review.record_breaker_signal(
                     state,
-                    unit_id,
+                    base_unit,
                     config,
                     "B4",
                     result["round"],
                     shadow["at"],
+                    key=review_key,
                     head_sha=head,
                     detail="shadow: rodada além do orçamento sem convergência",
                 )
@@ -3412,10 +3511,12 @@ def _structural_verdict_failure(state: dict, unit_id: str, key: str | None, deta
 
 def cmd_review_structural_verdict(args) -> int:
     run_dir = resolve_run_dir(args)
-    unit_id = str(args.unit or "").strip()
-    if not unit_id:
+    base_unit, embedded_key = _split_unit_key(args.unit)
+    if not base_unit:
         die("structural-verdict exige --unit")
-    key = str(getattr(args, "key", "") or "").strip() or None
+    explicit_key = str(getattr(args, "key", "") or "").strip() or None
+    key = explicit_key or embedded_key
+    unit_id = base_unit
     payload = {}
     result_file = getattr(args, "result_file", None)
     if result_file:
@@ -3511,10 +3612,12 @@ def cmd_review_structural_verdict(args) -> int:
 
 def cmd_review_converge(args) -> int:
     run_dir = resolve_run_dir(args)
-    unit_id = str(args.unit or "").strip()
-    if not unit_id:
+    base_unit, embedded_key = _split_unit_key(args.unit)
+    if not base_unit:
         die("converge exige --unit")
-    key = str(getattr(args, "key", "") or "").strip() or None
+    explicit_key = str(getattr(args, "key", "") or "").strip() or None
+    key = explicit_key or embedded_key
+    unit_id = base_unit
     with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         config = _state_config(state)
@@ -3540,9 +3643,12 @@ def cmd_review_converge(args) -> int:
 
 def cmd_review_structural_block(args) -> int:
     run_dir = resolve_run_dir(args)
-    unit_id = str(args.unit or "").strip()
-    if not unit_id:
+    base_unit, embedded_key = _split_unit_key(args.unit)
+    if not base_unit:
         die("structural-block exige --unit")
+    explicit_key = str(getattr(args, "key", "") or "").strip() or None
+    round_key = explicit_key or embedded_key
+    unit_id = base_unit
     round_no = args.round
     if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
         die("structural-block exige --round inteiro positivo")
@@ -3576,7 +3682,7 @@ def cmd_review_structural_block(args) -> int:
                 round_no,
                 now_local(),
                 payload=payload,
-                key=str(getattr(args, "key", "") or "").strip() or None,
+                key=round_key,
             )
         except sk_review.ReviewError as exc:
             die(f"{exc.check}: {exc.detail}")

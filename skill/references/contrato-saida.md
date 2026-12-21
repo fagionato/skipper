@@ -128,13 +128,16 @@ e termina com um código de saída estável. O orquestrador decide o próximo pa
     de `review_hard_cap`/`review_total_cap`; `review-begin` imprime também
     `released_by_convergence`, `convergence_ticket_id`, `released_by_local` e
     `forced_audit_mode`.
-- O fluxo Android mantém o `review_limit` próprio em `sk_delivery.py` (correção 2 + 3ª
-  com pergunta dedicada `review_extra` respondida via `resume` + `--author-approved`
-  igual à resposta gravada, D7; extensões idem). `review-*` vale também para a unidade Android regular (rodada
-  1 em paralelo à revisão final) sem ler nem incrementar `queue.*.rounds.review` — esse
-  campo é semente legada do `import_budget` Android; o orçamento regular Android vive só
-  em `state["reviews"]`. O orçamento de correção/final Android vive em
-  `queue[i].delivery`; `review-*` exige run `running` e não altera o bloco Android.
+- O fluxo Android também segue `review_mode` (padrão `convergence`, D18): a revisão final
+  espelha ciclos, achados estruturados, triagem deduplicada, tickets e disjuntores em
+  `state.reviews["<ID>#final"]` (ou `<ID>#final@<integration_id>` na validação de
+  integração), mantendo `correction_round`/`correction_extensions` em `queue[i].delivery` (ou
+  `delivery.integration.validation`). Em `budget` (ou `convergence` sem árbitro), rodadas
+  extras usam `ask-extra-round --unit <ID>#final --round <N>` (aceitando perguntas legadas
+  em `<ID>`) e `--author-approved` (D7). `review-*` vale para a unidade Android regular
+  (chave `<ID>`), para `#final`/`#final@...` e para etapas de bug (`<BUG>#<ETAPA>`), sem ler
+  nem incrementar `queue.*.rounds.review` (semente legada do `import_budget` Android); exige
+  run `running`.
 
 ## `sk_done.py`: `queue.on_done`
 

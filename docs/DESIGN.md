@@ -617,17 +617,17 @@ resolveram saiu daqui; S9 e S10 não são trabalho de agente.
 3. **S10 — remoção das skills antigas (só com ordem do autor).** Remover `ac-`/`ef-`/`cc-`, o
    fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por repositório, somente depois da
    validação S9 e com ordem explícita do autor.
-4. **Revisão por convergência — calibração em `shadow` (implementada em 2026-12-21, D10–D15).**
-   Fases R0–R5 entregues para unidade regular (relatório versionado, achados estruturados,
-   `review-triage` protegida, templates, `converge`, disjuntores, modo `convergence` e
-   documentação); **padrão em unidade regular é `convergence`** (atualizado em 2026-12-21;
-   Android/etapas de bug sem chave explícita caem para `budget` e recusam `convergence`
-   explícito até a D18)
-   (D18). Falta a calibração do autor: ligar `shadow` por repo, medir ruído de disjuntor,
-   taxa de rejeição de `[estrutural]` na R1, `B4` evitados pela comparação por escopo e
-   concordância com as decisões D7 do autor (sugestão: ≥10 unidades com ≥2 rodadas) antes
-   de ligar `convergence`. Verificação: golden tests por cenário (incluindo o caso histórico
-   reconstruído) e números do modo `shadow` revisados pelo autor.
+4. **Revisão por convergência — calibração em `shadow` (implementada em 2026-12-21, D10–D15/D18).**
+   Fases R0–R5 entregues para unidade regular e estendidas em D18 para Android
+   (`android_candidate` em `<ID>#final` e `<ID>#final@<integration_id>`) e etapas de bug
+   (`<BUG>#<ETAPA>`): relatório versionado, achados estruturados, `review-triage` protegida,
+   templates, `converge`, disjuntores, modo `convergence` e documentação. **Padrão universal é
+   `convergence`** (`[delivery] review_mode = "budget"` ou `"shadow"` explícitos continuam
+   disponíveis). Falta a calibração do autor: ligar `shadow` por repo quando desejar medir ruído
+   de disjuntor, taxa de rejeição de `[estrutural]` na R1, `B4` evitados pela comparação por
+   escopo e concordância com as decisões D7 do autor (sugestão: ≥10 unidades com ≥2 rodadas).
+   Verificação: golden tests por cenário (incluindo o caso histórico reconstruído) e números do
+   modo `shadow` revisados pelo autor.
 5. **Itens de desenho deixados para "fase futura" (baixa prioridade, sem fase definida).** CLI
    `cc_plan.next_unit` (§3.7); comando de "novo doc" (`[docs].learnings`/`new_doc_cmd`, §4.2);
    `[[gate.checks]]` declarativos por `stage` (`each_sha`/candidato, §4.2 e §5).

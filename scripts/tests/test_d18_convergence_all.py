@@ -7,8 +7,10 @@ except ImportError:
     import _failsafe  # noqa: F401
 
 import contextlib
+import copy
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -30,16 +32,30 @@ def structured_report(verdict, findings):
     return (
         f"## Veredito\n{verdict}\n\n"
         "## Achados\n"
-        + ("\n".join(f"{i}. [{f['id']}][{f['severity']}] {f['file']}:{f['line']} — x"
-                     for i, f in enumerate(findings, 1)) if findings else "Nenhum.")
+        + (
+            "\n".join(
+                f"{i}. [{f['id']}][{f['severity']}] {f['file']}:{f['line']} — x"
+                for i, f in enumerate(findings, 1)
+            )
+            if findings
+            else "Nenhum."
+        )
         + "\n\n## Achados (estruturado)\n```json\n"
         + json.dumps(findings, ensure_ascii=False, indent=2)
         + "\n```\n"
     )
 
 
-def f_item(fid, severity="major", file="a.kt", line=10, tags=None, parent=None,
-           out_of_scope=False, **extra):
+def f_item(
+    fid,
+    severity="major",
+    file="a.kt",
+    line=10,
+    tags=None,
+    parent=None,
+    out_of_scope=False,
+    **extra,
+):
     item = {
         "id": fid,
         "severity": severity,
@@ -53,24 +69,40 @@ def f_item(fid, severity="major", file="a.kt", line=10, tags=None, parent=None,
     return item
 
 
+def _call_state(args, expect_ok=True):
+    parsed = sk_state.build_parser().parse_args(list(args))
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        if expect_ok:
+            code = parsed.func(parsed)
+            assert code == 0, err.getvalue()
+            return json.loads(out.getvalue()) if out.getvalue().strip() else None
+        try:
+            code = parsed.func(parsed)
+        except SystemExit as exc:
+            return exc.code, err.getvalue()
+        return code, err.getvalue()
+
+
 class AndroidConvergenceTests(Base):
     def setUp(self):
         super().setUp()
-        # Ativa convergence (sem fallback) e perfil com arbiter.
         cfg = self.can / ".skipper.toml"
         text = cfg.read_text(encoding="utf-8")
         text = text.replace('review_mode = "budget"', 'review_mode = "convergence"')
         cfg.write_text(text, encoding="utf-8")
         self.wt = self.android_with_pr(foundation=False)
-        state = sk_state.load_state(self.run_dir)
-        state["profile"] = {
-            "harness": "opencode",
-            "roles": {
-                "implementer": {"model": "m", "effort": "high"},
-                "reviewer": {"model": "r", "effort": "high"},
-                "arbiter": {"model": "a", "effort": "high"},
-            },
+        self._set_profile(with_arbiter=True)
+
+    def _set_profile(self, with_arbiter=True):
+        roles = {
+            "implementer": {"model": "m", "effort": "high"},
+            "reviewer": {"model": "r", "effort": "high"},
         }
+        if with_arbiter:
+            roles["arbiter"] = {"model": "a", "effort": "high"}
+        state = sk_state.load_state(self.run_dir)
+        state["profile"] = {"harness": "opencode", "roles": roles}
         sk_state.save_state(self.run_dir, state)
 
     def _run_final(self, *args):
@@ -93,69 +125,211 @@ class AndroidConvergenceTests(Base):
         sh(self.wt, "git", "commit", "-qm", f"fix {filename}")
         self.ok("publish")
 
+    def _two_rounds(self):
+        s1 = self.ok("review-final", "US-001", "--start")
+        r1 = [f_item("R1-1", "major", "a.kt", 1), f_item("R1-2", "major", "b.kt", 2)]
+        code, out = self._finish_text(s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1))
+        self.assertEqual(code, 0, out)
+        code, out = self._triage(
+            s1["review_id"],
+            [
+                {"severity": "major", "ref": "a.kt:1", "verdict": "aceito", "motivo": "real"},
+                {"severity": "major", "ref": "b.kt:2", "verdict": "aceito", "motivo": "real"},
+            ],
+        )
+        self.assertEqual(code, 0, out)
+        self._commit_new("a.kt", "fix1\n")
+        s2 = self.ok("review-final", "US-001", "--start", "--correction-round", "2")
+        r2 = [f_item("R2-1", "major", "c.kt", 3, tags=["novo"])]
+        code, out = self._finish_text(s2["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r2))
+        self.assertEqual(code, 0, out)
+        code, out = self._triage(
+            s2["review_id"],
+            [{"severity": "major", "ref": "c.kt:3", "verdict": "aceito", "motivo": "real"}],
+        )
+        self.assertEqual(code, 0, out)
+        self._commit_new("c.kt", "fix2\n")
+        return s1, s2
+
     def test_finish_exige_bloco_estruturado_em_convergence(self):
         started = self.ok("review-final", "US-001", "--start")
         code, out = self._finish_text(started["review_id"], "## Veredito\nAPROVAR\n")
         self.assertNotEqual(code, 0)
         self.assertEqual(out["failed"]["check"], "review_findings")
 
-    def test_convergencia_libera_rodada_3_sem_autor_e_bloqueia_sem_ticket(self):
-        # Rodada 1: 2 majors.
-        s1 = self.ok("review-final", "US-001", "--start")
-        r1_findings = [f_item("R1-1", "major", "a.kt", 1), f_item("R1-2", "major", "b.kt", 2)]
-        code, out = self._finish_text(
-            s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1_findings)
-        )
-        self.assertEqual(code, 0, out)
-        code, out = self._triage(
-            s1["review_id"],
-            [
-                {"id": "R1-1", "severity": "major", "ref": "a.kt:1", "verdict": "aceito", "motivo": "real"},
-                {"id": "R1-2", "severity": "major", "ref": "b.kt:2", "verdict": "aceito", "motivo": "real"},
-                # Duplicado da rodada 1 pareada deve ser deduplicado nas contagens.
-                {"id": "R1-1", "severity": "major", "ref": "rodada 1: a.kt:1", "verdict": "aceito", "motivo": "dup"},
-            ],
-        )
-        self.assertEqual(code, 0, out)
-        # Rodada 2 (dentro do orçamento): 1 major novo.
-        self._commit_new("a.kt", "fix1\n")
-        s2 = self.ok("review-final", "US-001", "--start", "--correction-round", "2")
-        r2_findings = [f_item("R2-1", "major", "c.kt", 3, tags=["novo"])]
-        code, out = self._finish_text(
-            s2["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r2_findings)
-        )
-        self.assertEqual(code, 0, out)
-        code, out = self._triage(
-            s2["review_id"],
-            [{"id": "R2-1", "severity": "major", "ref": "c.kt:3", "verdict": "aceito", "motivo": "real", "tags": ["novo"]}],
-        )
-        self.assertEqual(code, 0, out)
-        # Rodada 3 SEM ticket -> abre B4 e recusa.
-        self._commit_new("c.kt", "fix2\n")
+    def test_rodada3_sem_ticket_abre_b4_e_local_fecha_via_comando(self):
+        self._two_rounds()
         code, out = self._run_final("--start", "--correction-round", "3")
         self.assertNotEqual(code, 0)
         self.assertEqual(out["failed"]["check"], "review_breaker_open")
         st = sk_state.load_state(self.run_dir)
         cycle = st["reviews"]["US-001#final"]["cycles"][-1]
         self.assertIn("B4", cycle["breakers"][-1]["signals"])
-        # Fecha B4 manualmente via resume? Não — vamos testar novo caso com ticket válido!
+        verdict = _call_state([
+            "review-structural-verdict",
+            "--run", str(self.run_dir),
+            "--unit", "US-001#final",
+            "--verdict", "LOCAL",
+            "--evidence", "ajuste local",
+        ])
+        self.assertEqual(verdict["status"], "running")
+        self.assertTrue(verdict["closed"])
+        s3 = self.ok("review-final", "US-001", "--start", "--correction-round", "3")
+        self.assertTrue(s3["review_id"])
+        rev = self.state()["delivery"]["reviews"][-1]
+        self.assertTrue(rev["released_by_local"])
+        self.assertIsNone(rev["author_approval"])
 
-        # Reseta disjuntor para validar liberação automática por ticket válido.
-        cycle["breakers"] = []
-        sk_state.save_state(self.run_dir, st)
-        conv = sk_review.converge(
-            st, "US-001", sk_config.load_config(self.can), sk_state.now_local(),
-            key="US-001#final",
-        )
+    def test_ticket_convergencia_libera_rodada_3_sem_autor(self):
+        self._two_rounds()
+        conv = _call_state([
+            "converge", "--run", str(self.run_dir), "--unit", "US-001#final",
+        ])
         self.assertTrue(conv["converge"], conv)
-        sk_state.save_state(self.run_dir, st)
         s3 = self.ok("review-final", "US-001", "--start", "--correction-round", "3")
         self.assertTrue(s3["review_id"])
         rev = self.state()["delivery"]["reviews"][-1]
         self.assertTrue(rev["released_by_convergence"])
         self.assertIsNone(rev["author_approval"])
 
-    def test_estrutural_na_revisao_final_abre_b1_e_resume_concede_extensao(self):
+    def test_triagem_sem_id_prefixo_rodada1_idempotente_e_parent_r2(self):
+        s1 = self.ok("review-final", "US-001", "--start")
+        r1 = [f_item("R1-1", "major", "a.kt", 1)]
+        code, out = self._finish_text(s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1))
+        self.assertEqual(code, 0, out)
+        # Triagem sem `id`, com duplicata `rodada 1:` e um blocker `test-gate:`.
+        payload = [
+            {"severity": "minor", "ref": "a.kt:1", "verdict": "aceito", "motivo": "real"},
+            {"severity": "major", "ref": "rodada 1: a.kt:1", "verdict": "aceito", "motivo": "dup"},
+            {"severity": "blocker", "ref": "test-gate:run.log", "verdict": "aceito", "motivo": "gate"},
+        ]
+        code, out = self._triage(s1["review_id"], payload)
+        self.assertEqual(code, 0, out)
+        st = sk_state.load_state(self.run_dir)
+        round1 = st["reviews"]["US-001#final"]["cycles"][-1]["rounds"][0]
+        tri_r1 = round1["triage"]["findings"]
+        # `a.kt:1` casou com R1-1 (preservando reported_severity=major) e deduplicou a cópia `rodada 1:`.
+        self.assertEqual(len(tri_r1), 2)
+        item_r1 = next(x for x in tri_r1 if x["id"] == "R1-1")
+        self.assertEqual(item_r1["reported_severity"], "major")
+        self.assertEqual(item_r1["severity"], "minor")
+        # Chamada dupla direta de record_final_triage é idempotente (não duplica test-gate:).
+        res2 = sk_review.record_final_triage(
+            st, "US-001", sk_config.load_config(self.can), 1, payload,
+            round1["head_sha"], sk_state.now_local(), key="US-001#final",
+        )
+        self.assertTrue(res2.get("idempotent"))
+        self.assertEqual(
+            len([x for x in round1["findings_structured"] if x["file"] == "test-gate:run.log"]),
+            1,
+        )
+        # Rodada 2 referenciando `parent: "R1-1"` é aceita!
+        self._commit_new("a.kt", "fix1\n")
+        s2 = self.ok("review-final", "US-001", "--start", "--correction-round", "2")
+        r2 = [f_item("R2-1", "major", "a.kt", 1, tags=["nao_fechado"], parent="R1-1")]
+        code, out = self._finish_text(s2["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r2))
+        self.assertEqual(code, 0, out)
+
+    def test_reavaliacao_mesmo_sha_nao_bypassa_disjuntor_nem_perde_triagem(self):
+        # Caso 1: major [estrutural] rejeitado -> sem pending -> retry ainda bloqueia B1.
+        s1 = self.ok("review-final", "US-001", "--start")
+        r1 = [f_item(
+            "R1-1", "major", "a.kt", 1, tags=["estrutural"],
+            structural_signal="estado_duplicado",
+            why_patch_fails="duplica estado",
+            alternative="store único",
+        )]
+        code, out = self._finish_text(s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1))
+        self.assertEqual(code, 0, out)
+        code, out = self._triage(
+            s1["review_id"],
+            [{"severity": "major", "ref": "a.kt:1", "verdict": "rejeitado", "motivo": "falso positivo"}],
+        )
+        self.assertEqual(code, 0, out)
+        code, out = self._run_final("--start")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "review_breaker_open")
+
+        # Caso 2: fecha B1 com LOCAL, reavalia no mesmo SHA -> ganha cycle_round=2 e preserva triagem da R1.
+        _call_state([
+            "review-structural-verdict", "--run", str(self.run_dir),
+            "--unit", "US-001#final", "--verdict", "LOCAL", "--evidence", "ok",
+        ])
+        s2 = self.ok("review-final", "US-001", "--start")
+        code, out = self._finish_text(s2["review_id"], structured_report("APROVAR", []))
+        self.assertEqual(code, 0, out)
+        st = sk_state.load_state(self.run_dir)
+        rounds = st["reviews"]["US-001#final"]["cycles"][-1]["rounds"]
+        self.assertEqual([r["round"] for r in rounds], [1, 2])
+        self.assertTrue(rounds[0].get("triage"))
+
+    def test_d7_sem_arbitro_em_convergence_e_pergunta_legada(self):
+        self._set_profile(with_arbiter=False)
+        self._two_rounds()
+        code, out = self._run_final("--start", "--correction-round", "3")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "review_approval_required")
+        # ask-extra-round aceita US-001#final diretamente.
+        _call_state([
+            "ask-extra-round", "--run", str(self.run_dir),
+            "--unit", "US-001#final", "--round", "3",
+        ])
+        ans = self.root / "ans-d7.txt"
+        ans.write_text("autorizo rodada 3", encoding="utf-8")
+        _call_state(["resume", "--run", str(self.run_dir), "--answer-file", str(ans)])
+        s3 = self.ok(
+            "review-final", "US-001", "--start",
+            "--correction-round", "3", "--author-approved", "autorizo rodada 3",
+        )
+        self.assertTrue(s3["review_id"])
+        # Pergunta legada gravada sob `US-001` também valida para `US-001#final`.
+        st = sk_state.load_state(self.run_dir)
+        st.setdefault("questions", []).append({
+            "question_id": "q-legada",
+            "reason": "review_extra",
+            "status": "answered",
+            "unit": "US-001",
+            "round": 4,
+            "answer": "autorizo legada",
+        })
+        q = sk_review.validate_extra_approval(
+            st, "US-001", 4, "autorizo legada", key="US-001#final",
+        )
+        self.assertEqual(q["question_id"], "q-legada")
+
+    def test_drift_com_e_sem_arbitro_vai_para_waiting_user(self):
+        for with_arbiter in (True, False):
+            with self.subTest(with_arbiter=with_arbiter):
+                self._set_profile(with_arbiter=with_arbiter)
+                st = sk_state.load_state(self.run_dir)
+                st["status"] = "running"
+                st["waiting"] = None
+                st["reviews"] = {}
+                st["queue"][0]["delivery"]["reviews"] = []
+                st["queue"][0]["delivery"]["active_review_id"] = None
+                st["queue"][0]["delivery"]["needs_correction"] = False
+                st["queue"][0]["delivery"]["correction_round"] = 1
+                sk_state.save_state(self.run_dir, st)
+                s1 = self.ok("review-final", "US-001", "--start")
+                r1 = [f_item(
+                    "R1-1", "major", "a.kt", 1, tags=["estrutural"],
+                    structural_signal="estado_duplicado",
+                    why_patch_fails="x",
+                    alternative="y",
+                )]
+                code, out = self._finish_text(s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1))
+                self.assertEqual(code, 0, out)
+                # Avança HEAD com disjuntor B1 aberto -> drift!
+                self._commit_new(f"drift-{with_arbiter}.kt", "drift\n")
+                code, out = self._run_final("--start")
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out["failed"]["check"], "review_breaker_open")
+                st_after = sk_state.load_state(self.run_dir)
+                self.assertEqual(st_after["status"], "waiting_user")
+                self.assertEqual(st_after["waiting"]["reason"], "structural")
+                self.assertTrue(st_after["waiting"]["head_drifted"])
+
+    def test_estrutural_novo_ciclo_comeca_r1_sem_ticket_e_grant_extension(self):
         s1 = self.ok("review-final", "US-001", "--start")
         r1 = [f_item(
             "R1-1", "major", "a.kt", 1, tags=["estrutural"],
@@ -163,52 +337,163 @@ class AndroidConvergenceTests(Base):
             why_patch_fails="duas cópias divergem",
             alternative="um único store",
         )]
-        code, out = self._finish_text(
-            s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1)
+        code, out = self._finish_text(s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1))
+        self.assertEqual(code, 0, out)
+        code, out = self._triage(
+            s1["review_id"],
+            [{"severity": "major", "ref": "a.kt:1", "verdict": "aceito", "motivo": "real"}],
         )
         self.assertEqual(code, 0, out)
-        st = sk_state.load_state(self.run_dir)
-        cycle = st["reviews"]["US-001#final"]["cycles"][-1]
-        self.assertEqual(cycle["breakers"][0]["signals"], ["B1"])
-        # Árbitro dá ESTRUTURAL -> waiting_user -> resume abre ciclo 2 e extensão Android.
-        res = sk_review.apply_structural_verdict(
-            st, "US-001", sk_config.load_config(self.can),
-            {
-                "verdict": "ESTRUTURAL",
-                "evidence": "desenho quebrado",
-                "diagnosis": {
-                    "cause": "estado duplicado",
-                    "corrective_action": "unificar",
-                    "evidence": "a.kt:1",
-                    "approach": "store único",
-                    "return_point": None,
-                },
-            },
-            sk_state.now_local(),
-            key="US-001#final",
-        )
-        self.assertEqual(res["status"], "waiting_user")
-        st["waiting"] = res["waiting"]
-        st["status"] = "waiting_user"
-        sk_state.save_state(self.run_dir, st)
-        answer = self.root / "ans.txt"
-        answer.write_text("ESTRUTURAL", encoding="utf-8")
         diag = self.root / "diag.json"
         diag.write_text(json.dumps({
             "unit": "US-001#final",
             "cause": "estado duplicado",
             "corrective_action": "unificar",
             "evidence": "a.kt:1",
+            "approach": "store único",
+            "return_point": None,
         }), encoding="utf-8")
-        parsed = sk_state.build_parser().parse_args([
+        verdict = _call_state([
+            "review-structural-verdict", "--run", str(self.run_dir),
+            "--unit", "US-001#final", "--verdict", "ESTRUTURAL",
+            "--evidence", "desenho quebrado", "--diagnosis-file", str(diag),
+        ])
+        self.assertEqual(verdict["status"], "waiting_user")
+        answer = self.root / "ans.txt"
+        answer.write_text("ESTRUTURAL", encoding="utf-8")
+        _call_state([
             "resume", "--run", str(self.run_dir),
             "--answer-file", str(answer), "--diagnosis-file", str(diag),
         ])
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(parsed.func(parsed), 0)
         st_after = sk_state.load_state(self.run_dir)
         self.assertEqual(len(st_after["reviews"]["US-001#final"]["cycles"]), 2)
         self.assertEqual(len(self.state()["delivery"].get("correction_extensions") or []), 1)
+        # Primeiro round do ciclo 2 não exige ticket e grava cycle_round=1.
+        self._commit_new("refactor.kt", "unified store\n")
+        s_new = self.ok("review-final", "US-001", "--start", "--correction-round", "2")
+        rec = self.state()["delivery"]["reviews"][-1]
+        self.assertEqual(rec["cycle_round"], 1)
+        self.assertFalse(rec.get("released_by_convergence"))
+        self.assertTrue(s_new["review_id"])
+
+    def test_resume_review_limit_android_abre_ciclo_na_chave_final(self):
+        st = sk_state.load_state(self.run_dir)
+        st["status"] = "error"
+        st["error"] = {"step": "review_limit", "unit": "US-001#final", "reason": "teto"}
+        sk_state.save_state(self.run_dir, st)
+        ans = self.root / "ans-lim.txt"
+        ans.write_text("ESTRUTURAL", encoding="utf-8")
+        diag = self.root / "diag-lim.json"
+        diag.write_text(json.dumps({
+            "unit": "US-001#final",
+            "cause": "teto atingido",
+            "corrective_action": "simplificar",
+            "evidence": "a.kt:1",
+        }), encoding="utf-8")
+        _call_state([
+            "resume", "--run", str(self.run_dir),
+            "--answer-file", str(ans), "--diagnosis-file", str(diag),
+        ])
+        st_after = sk_state.load_state(self.run_dir)
+        self.assertIn("US-001#final", st_after["reviews"])
+        self.assertNotIn("US-001", st_after["reviews"])
+        self.assertEqual(len(self.state()["delivery"].get("correction_extensions") or []), 1)
+
+    def test_merged_pending_validation_isolada_em_final_at_integration(self):
+        st = sk_state.load_state(self.run_dir)
+        outer = st["queue"][0]["delivery"]
+        inner = copy.deepcopy(outer)
+        inner["candidate"]["identity"]["integration_id"] = "int-42"
+        inner["reviews"] = []
+        inner["active_review_id"] = None
+        inner["needs_correction"] = False
+        inner["verification"] = {"candidate_id": inner["candidate"]["id"], "passed": True, "commands": []}
+        merge_head = inner["candidate"]["identity"]["head_sha"]
+        receipt = {"merged": True, "merge_commit": merge_head}
+        outer["merge"] = {"receipt": receipt}
+        outer["phase"] = "merged_pending_validation"
+        outer["integration"] = {
+            "validation": inner,
+            "worktree": str(self.wt),
+            "branch": "main",
+            "merge_commit": merge_head,
+        }
+        st["reviews"] = {"US-001#final": {"unit": "US-001", "cycles": [{"cycle": 1, "rounds": [], "breakers": []}]}}
+        sk_state.save_state(self.run_dir, st)
+
+        from unittest import mock
+        from delivery_profiles import android_candidate as ac
+        with mock.patch.object(ac, "observe_integration", return_value=inner["candidate"]["identity"]):
+            s1 = self.ok("review-final", "US-001", "--start")
+            r1 = [f_item(
+                "R1-1", "major", "a.kt", 1, tags=["estrutural"],
+                structural_signal="estado_duplicado",
+                why_patch_fails="x",
+                alternative="y",
+            )]
+            code, out = self._finish_text(s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1))
+            self.assertEqual(code, 0, out)
+        st_mid = sk_state.load_state(self.run_dir)
+        self.assertIn("US-001#final@int-42", st_mid["reviews"])
+        self.assertEqual(st_mid["reviews"]["US-001#final"]["cycles"][0]["rounds"], [])
+        self.assertEqual(st_mid["reviews"]["US-001#final@int-42"]["worktree"], str(self.wt))
+        diag = self.root / "diag-int.json"
+        diag.write_text(json.dumps({
+            "unit": "US-001#final@int-42",
+            "cause": "integração",
+            "corrective_action": "corrigir",
+            "evidence": "a.kt:1",
+            "approach": "isolar integração",
+            "return_point": None,
+        }), encoding="utf-8")
+        _call_state([
+            "review-structural-verdict", "--run", str(self.run_dir),
+            "--unit", "US-001#final@int-42", "--verdict", "ESTRUTURAL",
+            "--evidence", "falha integração", "--diagnosis-file", str(diag),
+        ])
+        ans = self.root / "ans-int.txt"
+        ans.write_text("ESTRUTURAL", encoding="utf-8")
+        _call_state([
+            "resume", "--run", str(self.run_dir),
+            "--answer-file", str(ans), "--diagnosis-file", str(diag),
+        ])
+        outer_after = self.state()["delivery"]
+        self.assertEqual(len(outer_after.get("correction_extensions") or []), 0)
+        self.assertEqual(
+            len(outer_after["integration"]["validation"].get("correction_extensions") or []),
+            1,
+        )
+
+    def test_final_review_renderizado_do_estado_round1_e_round2(self):
+        brief = self.root / "brief.md"
+        brief.write_text("Brief sintético Android.\n", encoding="utf-8")
+        self.ok("artifacts", "US-001", "--brief", str(brief))
+        fixture = Path(__file__).resolve().parent / "fixtures" / "handoff-exemplo-android.skipper.toml"
+        cfg = sk_config.load_config(config=fixture)
+        cfg["delivery"]["review_mode"] = "convergence"
+        rendered_r1 = sk_handoff.render_handoff(
+            cfg, "final_review", run_dir=self.run_dir, unit_id="US-001",
+            vars={"run.brief_excerpt": "Brief sintético"},
+        )
+        self.assertIn("R1-<k>", rendered_r1)
+        self.assertNotIn("Rrevisão final", rendered_r1)
+        # Completa R1 e renderiza R2: precisa pedir nao_fechado/novo e listar achados anteriores.
+        s1 = self.ok("review-final", "US-001", "--start")
+        r1 = [f_item("R1-1", "major", "a.kt", 1)]
+        code, out = self._finish_text(s1["review_id"], structured_report("MUDANÇAS NECESSÁRIAS", r1))
+        self.assertEqual(code, 0, out)
+        code, out = self._triage(
+            s1["review_id"],
+            [{"severity": "major", "ref": "a.kt:1", "verdict": "aceito", "motivo": "real"}],
+        )
+        self.assertEqual(code, 0, out)
+        rendered_r2 = sk_handoff.render_handoff(
+            cfg, "final_review", run_dir=self.run_dir, unit_id="US-001",
+            vars={"run.brief_excerpt": "Brief sintético"},
+        )
+        self.assertIn("R2-<k>", rendered_r2)
+        self.assertIn("nao_fechado", rendered_r2)
+        self.assertIn("R1-1", rendered_r2)
 
     def test_test_gate_blocker_entra_em_findings_structured(self):
         s1 = self.ok("review-final", "US-001", "--start")
@@ -244,7 +529,6 @@ class BugStepsConvergenceTests(unittest.TestCase):
             '[project]\nid = "demo"\nname = "Demo"\n',
             encoding="utf-8",
         )
-        import subprocess
         subprocess.run(["git", "init", "-b", "main", str(self.repo)], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(self.repo), "config", "user.email", "t@t.local"], check=True)
         subprocess.run(["git", "-C", str(self.repo), "config", "user.name", "Test"], check=True)
@@ -258,6 +542,7 @@ class BugStepsConvergenceTests(unittest.TestCase):
         self.run_dir.mkdir()
         unit = sk_state.queue_from_resolved([{"id": "BUG-001"}])[0]
         unit["worktree"] = str(self.repo)
+        unit["branch"] = "main"
         self.state = {
             "status": "running",
             "scope": {"kind": "bugs"},
@@ -279,27 +564,17 @@ class BugStepsConvergenceTests(unittest.TestCase):
         self._state_ok("steps-plan", "--run", str(self.run_dir), "--unit", "BUG-001", "--file", str(plan))
 
     def _state_ok(self, *args):
-        parsed = sk_state.build_parser().parse_args(list(args))
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
-            code = parsed.func(parsed)
-        self.assertEqual(code, 0)
-        return json.loads(buf.getvalue()) if buf.getvalue().strip() else None
+        return _call_state(args, expect_ok=True)
 
     def _state_fail(self, *args):
-        parsed = sk_state.build_parser().parse_args(list(args))
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            with self.assertRaises(SystemExit):
-                parsed.func(parsed)
-        return err.getvalue()
+        _, err = _call_state(args, expect_ok=False)
+        return err
 
     def test_etapa_reserva_antes_triage_protegida_e_disjuntor_bloqueia_fix(self):
         self._state_ok(
             "step", "--run", str(self.run_dir), "--unit", "BUG-001",
             "--step", "E1", "--action", "start", "--commit", self.head,
         )
-        # Reserva com chave BUG-001#E1 ANTES de lançar o revisor.
         self._state_ok("review-begin", "--run", str(self.run_dir), "--unit", "BUG-001#E1")
         self._state_ok(
             "review-bind", "--run", str(self.run_dir), "--unit", "BUG-001#E1",
@@ -326,7 +601,6 @@ class BugStepsConvergenceTests(unittest.TestCase):
         self.assertEqual(code, 0)
         rep_out = json.loads(buf.getvalue())
         self.assertIn("BUG-001_u23_E1-c1-r1.md", rep_out["report_path"])
-        # step --action review reaproveita a rodada reservada sem consumir outra!
         self._state_ok(
             "step", "--run", str(self.run_dir), "--unit", "BUG-001", "--step", "E1",
             "--action", "review", "--reviewer-id", "rev-e1-1",
@@ -334,17 +608,13 @@ class BugStepsConvergenceTests(unittest.TestCase):
         )
         st = sk_state.load_state(self.run_dir)
         self.assertEqual(len(st["reviews"]["BUG-001#E1"]["cycles"][0]["rounds"]), 1)
-        # Disjuntor B1 está aberto -> bloqueia step --action fix!
         err = self._state_fail(
             "step", "--run", str(self.run_dir), "--unit", "BUG-001",
             "--step", "E1", "--action", "fix",
         )
         self.assertIn("review_breaker_open", err)
-        # review-triage projeta em step["findings"].
         tri = self.root / "tri.json"
-        tri.write_text(json.dumps([
-            {"id": "R1-1", "verdict": "aceito", "motivo": "real"}
-        ]))
+        tri.write_text(json.dumps([{"id": "R1-1", "verdict": "aceito", "motivo": "real"}]))
         self._state_ok(
             "review-triage", "--run", str(self.run_dir), "--unit", "BUG-001#E1",
             "--round", "1", "--findings-file", str(tri),
@@ -352,12 +622,150 @@ class BugStepsConvergenceTests(unittest.TestCase):
         st = sk_state.load_state(self.run_dir)
         step_findings = st["queue"][0]["execution_plan"]["steps"][0]["findings"]
         self.assertEqual(step_findings[0]["id"], "R1-1")
-        # Edição manual de execution_plan.steps.0.findings é recusada (protected_evidence).
         err = self._state_fail(
             "set", "--run", str(self.run_dir),
             "queue.0.execution_plan.steps.0.findings", "[]",
         )
         self.assertIn("campo protegido", err)
+
+    def test_step_fix_persiste_b4_com_arbitro(self):
+        self._state_ok(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001",
+            "--step", "E1", "--action", "start", "--commit", self.head,
+        )
+        for rno in (1, 2):
+            rep = self.root / f"fix-r{rno}.md"
+            findings = [f_item(f"R{rno}-1", "major", "src.txt", 1, tags=(["novo"] if rno == 2 else []))]
+            rep.write_text(structured_report("MUDANÇAS NECESSÁRIAS", findings), encoding="utf-8")
+            self._state_ok(
+                "step", "--run", str(self.run_dir), "--unit", "BUG-001", "--step", "E1",
+                "--action", "review", "--reviewer-id", f"rev-{rno}",
+                "--report", str(rep), "--review-result", "changes",
+            )
+            if rno == 1:
+                self._state_ok(
+                    "step", "--run", str(self.run_dir), "--unit", "BUG-001",
+                    "--step", "E1", "--action", "fix",
+                )
+        err = self._state_fail(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001",
+            "--step", "E1", "--action", "fix",
+        )
+        self.assertIn("review_breaker_open", err)
+        st = sk_state.load_state(self.run_dir)
+        breakers = st["reviews"]["BUG-001#E1"]["cycles"][-1]["breakers"]
+        self.assertTrue(any("B4" in b["signals"] for b in breakers))
+
+    def test_step_review_recusa_revisor_divergente_e_relatorio_nao_estruturado(self):
+        self._state_ok(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001",
+            "--step", "E1", "--action", "start", "--commit", self.head,
+        )
+        self._state_ok("review-begin", "--run", str(self.run_dir), "--unit", "BUG-001#E1")
+        self._state_ok(
+            "review-bind", "--run", str(self.run_dir), "--unit", "BUG-001#E1",
+            "--round", "1", "--reviewer-id", "rev-bound",
+        )
+        bad_rep = self.root / "bad.md"
+        bad_rep.write_text("## Veredito\nAPROVAR\n", encoding="utf-8")
+        err = self._state_fail(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001", "--step", "E1",
+            "--action", "review", "--reviewer-id", "rev-outro",
+            "--report", str(bad_rep), "--review-result", "approved",
+        )
+        self.assertIn("reviewer_mismatch", err)
+        err2 = self._state_fail(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001", "--step", "E1",
+            "--action", "review", "--reviewer-id", "rev-bound",
+            "--report", str(bad_rep), "--review-result", "approved",
+        )
+        self.assertIn("review_findings", err2)
+
+    def test_shadow_com_etapa_de_bug_grava_na_chave_certa(self):
+        (self.repo / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n\n[delivery]\nreview_mode = "shadow"\n',
+            encoding="utf-8",
+        )
+        st = sk_state.load_state(self.run_dir)
+        st["review_mode_override"] = "shadow"
+        sk_state.save_state(self.run_dir, st)
+        for rno in (1, 2):
+            self._state_ok("review-begin", "--run", str(self.run_dir), "--unit", "BUG-001#E1")
+            self._state_ok(
+                "review-bind", "--run", str(self.run_dir), "--unit", "BUG-001#E1",
+                "--round", str(rno), "--reviewer-id", f"sh-rev-{rno}",
+            )
+            rep = self.root / f"sh-{rno}.md"
+            rep.write_text(structured_report("APROVAR", []), encoding="utf-8")
+            self._state_ok(
+                "review-complete", "--run", str(self.run_dir), "--unit", "BUG-001#E1",
+                "--round", str(rno), "--report", str(rep), "--result", "approved",
+            )
+        _call_state([
+            "ask-extra-round", "--run", str(self.run_dir),
+            "--unit", "BUG-001", "--step", "E1", "--round", "3",
+        ])
+        ans = self.root / "ans-sh.txt"
+        ans.write_text("autorizo shadow", encoding="utf-8")
+        _call_state(["resume", "--run", str(self.run_dir), "--answer-file", str(ans)])
+        self._state_ok(
+            "review-begin", "--run", str(self.run_dir), "--unit", "BUG-001#E1",
+            "--author-approved", "autorizo shadow",
+        )
+        st_after = sk_state.load_state(self.run_dir)
+        self.assertNotIn("BUG-001", st_after["reviews"])
+        cycle = st_after["reviews"]["BUG-001#E1"]["cycles"][-1]
+        self.assertTrue(any("B4" in b["signals"] for b in cycle.get("shadow_breakers") or []))
+
+    def test_handoff_etapa_reviewer_round_e_arbiter_structural(self):
+        self._state_ok(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001",
+            "--step", "E1", "--action", "start", "--commit", self.head,
+        )
+        rep = self.root / "h-r1.md"
+        rep.write_text(
+            structured_report("MUDANÇAS NECESSÁRIAS", [
+                f_item(
+                    "R1-1", "major", "src.txt", 1, tags=["estrutural"],
+                    structural_signal="estado_duplicado",
+                    why_patch_fails="x",
+                    alternative="y",
+                )
+            ]),
+            encoding="utf-8",
+        )
+        self._state_ok(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001", "--step", "E1",
+            "--action", "review", "--reviewer-id", "h-rev-1",
+            "--report", str(rep), "--review-result", "changes",
+        )
+        tri = self.root / "h-tri.json"
+        tri.write_text(json.dumps([{"id": "R1-1", "verdict": "aceito", "motivo": "real"}]))
+        self._state_ok(
+            "review-triage", "--run", str(self.run_dir), "--unit", "BUG-001#E1",
+            "--round", "1", "--findings-file", str(tri),
+        )
+        out_rr = io.StringIO()
+        err_rr = io.StringIO()
+        fixture = Path(__file__).resolve().parent / "fixtures" / "handoff-exemplo.skipper.toml"
+        with contextlib.redirect_stdout(out_rr), contextlib.redirect_stderr(err_rr):
+            code = sk_handoff.main([
+                "render", "--config", str(fixture), "--run", str(self.run_dir),
+                "--role", "reviewer_round", "--unit", "BUG-001", "--step", "E1", "--round", "2",
+                "--var", "unit.block=BUG-001 E1",
+            ])
+        self.assertEqual(code, 0, err_rr.getvalue())
+        self.assertIn("rodada 2", out_rr.getvalue().casefold())
+        out_arb = io.StringIO()
+        err_arb = io.StringIO()
+        with contextlib.redirect_stdout(out_arb), contextlib.redirect_stderr(err_arb):
+            code = sk_handoff.main([
+                "render", "--config", str(fixture), "--run", str(self.run_dir),
+                "--role", "arbiter_structural", "--unit", "BUG-001#E1",
+                "--var", "unit.block=BUG-001 E1",
+            ])
+        self.assertEqual(code, 0, err_arb.getvalue())
+        self.assertIn("B1", out_arb.getvalue())
 
 
 if __name__ == "__main__":

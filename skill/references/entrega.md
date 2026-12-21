@@ -353,27 +353,32 @@ começa em 1). Rodadas concluídas sem revisor em `queue[i].agents` ganham entra
   falha `test_gate_failed` (mas a tentativa fica registrada). O log/digest é conferido de
   novo no merge: log ausente/adulterado → `test_gate_pending`. PR criado pelo fluxo atual
   (`test_gate_required`) só mescla com prova verde no candidato e no mesmo `head_sha`.
-- **Orçamento de correção Android:** rodadas 1/2/3 de correção seguem `queue.on_done`/
-  perfis: a revisão final não consome correção quando é só fechamento/sincronização; um
-  achado aceito na triagem inicia a correção cabível (a próxima revisão exige
-  `--correction-round 2`, depois `3` só com a pergunta dedicada `review_extra` daquela
-  unidade/rodada respondida via `resume` — `sk_state.py ask-extra-round --run "$RUN_DIR"
-  --unit <ID> --round 3` — e `--author-approved` igual à resposta gravada, D7;
-  limite/recusa vira `review_limit` ou `review_approval_required`). Além da 3ª, só por
-  ordem do autor: `sk_state.py fail --step review_limit` → `resume --answer-file
-  <resposta> --diagnosis-file <json>` (o diagnóstico responde à falha e abre o ciclo, não
-  aprova a rodada); o diagnóstico novo abre **+1** rodada
-  (`delivery.correction_extensions`), usada com `--correction-round 4` (`5`…) **e** a
-  pergunta dedicada `review_extra` daquela rodada respondida via `resume` mais
-  `--author-approved "<resposta literal>"` (D7). O `question_id` aprovado fica na revisão
-  gravada (`author_approval_question_id`/`question_id`). O contador que vale é
-  `delivery.correction_round`; `rounds.review`
-  é apresentação/legado importado uma vez. A rodada 1 regular em unidade Android usa
-  `sk_state.py review-begin/bind/complete` com chave `<ID>` (orçamento em `state.reviews`,
-  sem ler nem incrementar `queue.*.rounds.review`). A revisão final e a rodada 1 no mesmo
-  SHA vão a uma **triagem única** por SHA (achado repetido conta uma vez; test-gate
-  vermelho entra como blocker aceito `ref: test-gate:<log>`; use `--paired-round1` quando
-  a final aprovou e a rodada 1/gate tem achados).
+- **Orçamento e convergência Android (D18):** no modo padrão `convergence`, a revisão final
+  usa `state.reviews["<ID>#final"]` (e `<ID>#final@<integration_id>` quando em
+  `merged_pending_validation`, com worktree e histórico isolados). Cada tentativa no ciclo tem
+  `cycle_round` próprio (separado do `correction_round` global da entrega); disjuntores
+  abertos e tetos (`review_hard_cap`/`review_total_cap`) valem em **qualquer** início,
+  inclusive reavaliação no mesmo SHA. O relatório final exige `## Achados (estruturado)` e a
+  triagem mapeia para os ids estruturados por `id` ou `ref` normalizado (prefixos
+  `rodada 1:`/`final:` aceitos, `test-gate:` e `paired_r1` ganham ids determinísticos,
+  idempotente). Com árbitro no perfil, `sk_state.py converge --run "$RUN_DIR" --unit
+  "<ID>#final"` libera rodadas `budget+1..hard_cap` sem pergunta por ticket válido no `HEAD`;
+  sem ticket/abertura de B1–B4, chame `arbiter_structural` (`--unit "<ID>#final"`) e registre
+  com `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit "<ID>#final"`
+  (`LOCAL|ESTRUTURAL|AUTOR`). Drift de `HEAD` com disjuntor aberto vai sempre para
+  `waiting_user` (`reason: structural`), com ou sem árbitro. `ESTRUTURAL` no `resume
+  --diagnosis-file` abre novo ciclo na chave `#final`/`#final@...` (rodada volta a 1) e chama
+  `grant_extension(..., force=True)` no delivery alvo (externo ou `integration.validation`).
+  Sem árbitro em `convergence` (ou em `review_mode = "budget"`), rodadas extras seguem D7:
+  `sk_state.py ask-extra-round --run "$RUN_DIR" --unit "<ID>#final" --round <N>` (perguntas
+  legadas sob `<ID>` continuam aceitas para `#final`/`#final@...`) e `--author-approved` igual
+  à resposta gravada. O contador de correção da entrega continua sendo
+  `delivery.correction_round`; `rounds.review` é apresentação/legado importado uma vez. A
+  rodada 1 regular em unidade Android usa `sk_state.py review-begin/bind/complete` com chave
+  `<ID>`. A revisão final e a rodada 1 no mesmo SHA vão a uma **triagem única** por SHA
+  (achado repetido conta uma vez; test-gate vermelho entra como blocker aceito
+  `ref: test-gate:<log>`; use `--paired-round1` quando a final aprovou e a rodada 1/gate tem
+  achados).
 
 ### Gate de desenho Android (perfil com fundação)
 
