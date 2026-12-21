@@ -1106,6 +1106,12 @@ def current_cycle(state: dict, unit_id: str, key: str | None = None) -> int:
     return 1
 
 
+# Veredito canônico aceito em relatórios de revisão (fonte única p/ sk_unit e sk_state).
+REVIEW_VERDICT_RE = re.compile(
+    r"(?im)^##\s*Veredito\s*$\s*(APROVAR|MUDANÇAS NECESSÁRIAS)\b"
+)
+
+
 def _question_matches(
     question: dict,
     unit_id: str,
@@ -1125,20 +1131,21 @@ def _question_matches(
             or question_cycle != cycle
         ):
             return False
-    qkeys = {
-        value
-        for value in (question.get("review_key"), question.get("unit"))
-        if isinstance(value, str) and value
-    }
+    q_rkey = str(question.get("review_key") or "").strip()
+    if q_rkey:
+        # Pergunta com chave explícita só autoriza aquela chave exata.
+        return q_rkey == target_key
+    q_unit = str(question.get("unit") or "").strip()
+    if not q_unit:
+        return False
+    if q_unit == target_key:
+        return True
     is_final_target = (
         target_key == f"{unit_id}#final"
         or target_key.startswith(f"{unit_id}#final@")
     )
-    return (
-        target_key in qkeys
-        or (target_key == unit_id and unit_id in qkeys)
-        or (is_final_target and unit_id in qkeys)
-    )
+    # Fallback legado: pergunta antiga gravada só com `unit=<ID>` vale para `<ID>` ou `#final`.
+    return q_unit == unit_id and (target_key == unit_id or is_final_target)
 
 
 def validate_extra_approval(
@@ -2978,7 +2985,8 @@ def apply_structural_verdict(
                 f"{review_key}: nenhum disjuntor aberto no ciclo {cycle.get('cycle')}",
             )
         breaker = open_list[-1]
-    actual_head = _actual_head_for_unit(state, unit_id, worktree)
+    effective_wt = worktree or (entry.get("worktree") if isinstance(entry, dict) else None)
+    actual_head = _actual_head_for_unit(state, unit_id, effective_wt)
     drifted = _mark_head_drift(breaker, actual_head, now)
     verdict = normalized["verdict"]
     breaker["arbiter_evidence"] = normalized.get("evidence")
@@ -3357,8 +3365,9 @@ def resume_structural(
         if return_point is None:
             return_point = decision["payload"].get("return_point")
         if return_point is not None:
+            effective_wt = worktree or (entry.get("worktree") if isinstance(entry, dict) else None)
             validate_return_point(
-                state, unit_id, return_point, worktree=worktree
+                state, unit_id, return_point, worktree=effective_wt
             )
         result = apply_diagnosis(
             state, unit_id, diagnosis, now, key=review_key
@@ -3561,12 +3570,16 @@ def record_final_triage(
         str(item.get("id")): item for item in structured if isinstance(item, dict) and item.get("id")
     }
     structured_by_ref = {}
+    by_file_only = {}
     for item in structured:
         if not isinstance(item, dict) or not item.get("id"):
             continue
         fref = f"{item.get('file')}:{item.get('line')}"
         structured_by_ref.setdefault(fref, []).append(str(item["id"]))
-        structured_by_ref.setdefault(str(item.get("file")), []).append(str(item["id"]))
+        by_file_only.setdefault(str(item.get("file")), []).append(str(item["id"]))
+    for fname, cids in by_file_only.items():
+        if fname not in structured_by_ref and len(cids) == 1:
+            structured_by_ref[fname] = cids
     projected = []
     projected_by_id = {}
     matched_structured = set()
@@ -3662,6 +3675,8 @@ def record_final_triage(
             else:
                 fid = explicit_id or _stable_extra_id("EX", norm_ref, severity)
             tags = list(dict.fromkeys(input_tags))
+            if not tags and round_no >= 2:
+                tags = ["novo"]
             reported = severity
             out_of_scope = bool(item.get("out_of_scope", False))
             parent = item.get("parent")
@@ -3679,7 +3694,7 @@ def record_final_triage(
                     "severity": severity,
                     "file": f_file,
                     "line": f_line,
-                    "tags": tags if tags else (["novo"] if round_no >= 2 else []),
+                    "tags": list(tags),
                     "parent": parent,
                     "out_of_scope": out_of_scope,
                 }

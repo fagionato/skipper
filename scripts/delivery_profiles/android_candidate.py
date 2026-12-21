@@ -1182,6 +1182,16 @@ def _cmd_review_final(ctx, args):
                     full_state["waiting"] = extra.get("waiting")
                     full_state["error"] = None
                     err_holder["old_status"] = sk_state.change_status(full_state, "waiting_user")
+                elif effective_mode == "convergence" and exc.check == "review_limit":
+                    full_state["error"] = {
+                        "step": "review_limit",
+                        "message": exc.detail,
+                        "unit": rkey,
+                        "evidence": extra.get("evidence"),
+                        "at": started_at,
+                    }
+                    full_state["waiting"] = None
+                    err_holder["old_status"] = sk_state.change_status(full_state, "error")
                 err_holder["exc"] = exc
                 return
             if is_inner and effective_mode in ("shadow", "convergence"):

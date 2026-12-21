@@ -500,10 +500,14 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   `review_mode` (padrão `"convergence"`), `review_hard_cap` (padrão 5 por ciclo) e
   `review_total_cap` (padrão 8 por chave somando ciclos); `review_hard_cap >= review_budget` e
   `review_total_cap >= review_hard_cap` são validados quando o modo não é `budget` ou a chave é
-  declarada. Em Android, `review-final --finish`/`--triage` usam a chave `<ID>#final` (triagem
-  deduplicada incluindo `test-gate:` e `ESTRUTURAL` abrindo extensão via
-  `sk_delivery.grant_extension`); em etapas de bug, use `review-begin/bind/complete/cancel` com
-  `--unit <BUG>#<ETAPA>` e `sk_unit.py review-report --unit <BUG> --step <ETAPA>`.
+  declarada. Em Android, `review-final --finish`/`--triage` usam a chave `<ID>#final` (ou
+  `<ID>#final@<integration_id>` em `merged_pending_validation`), com `cycle_round` próprio por
+  ciclo, triagem deduplicada por `id`/`ref` (aceitando prefixo `rodada 1:` e `test-gate:`), e
+  `ESTRUTURAL`/`review_limit` abrindo novo ciclo na chave alvo e registrando extensão no
+  delivery correspondente. Em etapas de bug, reserve com `review-begin --unit <BUG>#<ETAPA>`
+  antes de lançar o revisor, grave o relatório versionado com `sk_unit.py review-report --unit
+  <BUG> --step <ETAPA>` e conclua com `sk_state.py step --action review` (que atualiza
+  `steps[j].rounds.review`, valida `## Veredito`/bloco estruturado e registra B1/B3).
 - **Achados estruturados e triagem protegida (D13, modos `shadow`/`convergence`):** o
   relatório do revisor traz a seção obrigatória `## Achados (estruturado)` com um bloco JSON
   (fenced `json` ou JSON puro): lista de `{id, severity, file, line, tags, parent,
@@ -532,8 +536,9 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   na rodada anterior; em `shadow` viram aviso/evento em `cycles[].shadow_breakers` e
   `convergence_warnings`, em `convergence` abrem `cycles[].breakers`.
 - **Convergência (D10/D11, `convergence`):** depois da rodada e antes de reservar a
-  seguinte, rode `sk_state.py converge --run "$RUN_DIR" --unit <ID>` (mesma avaliação via
-  `sk_review.py converge --run "$RUN_DIR" --unit <ID>`, com a trava do run). Contagens
+  seguinte, rode `sk_state.py converge --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final>` (mesma
+  avaliação via `sk_review.py converge --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final>` ou
+  `--key <chave>`, com a trava do run). Contagens
   brutas por `reported_severity` (exclui só `out_of_scope: true`; não desconta rejeição nem
   árbitro): `B_n/M_n/N_n` (`N_n` = `novo` de qualquer severidade). Regra: mesmo escopo ou
   estreitando compara com `n-1` (`C1`: `B_n ≤ B_ref` e `B_n+M_n < B_ref+M_ref`; `C2`:
@@ -557,9 +562,9 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   closed_at, r1_local_exempt?, head_drifted?}`). Com disjuntor aberto `review-begin` é
   recusado (`review_breaker_open`): com árbitro no perfil, rode o template §4.4
   (`sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role arbiter_structural
-  --run "$RUN_DIR" --unit <ID> --repo "$CANONICAL"`, sessão nova/contexto frio, somente
+  --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final> --repo "$CANONICAL"`, sessão nova/contexto frio, somente
   leitura, família ≠ implementador) e registre o veredito estruturado com
-  `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID> --result-file <json>`
+  `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final> --result-file <json>`
   (`LOCAL|ESTRUTURAL|AUTOR` + `evidence`/`diagnosis`); sem árbitro (ou com `HEAD` andando
   desde o disjuntor) vai a `waiting_user` (`reason: structural`). `LOCAL` fecha o disjuntor
   e libera +1 rodada completa; em geral um segundo disjuntor no ciclo vai ao autor (exceção
@@ -579,7 +584,7 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   escalonamento automático de modelo.
 - **Prompt do revisor:** `handoff-templates.md` §2, renderizado a partir do estado/git:
   `sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role reviewer|reviewer_round
-  --run "$RUN_DIR" --unit <ID> [--round <N>] --repo "$CANONICAL"` (rodada N≥2 estreita:
+  --run "$RUN_DIR" --unit <ID> [--step <ETAPA> | --key <chave>] [--round <N>] --repo "$CANONICAL"` (rodada N≥2 estreita:
   achados aceitos/rejeitados da rodada anterior, commits de correção e delta
   `git -C "$WT" diff <sha-da-rodada-anterior>..HEAD`; a rodada anterior precisa ter
   `head_sha` — o `review-begin` atual grava; runs antigos podem passar
@@ -678,15 +683,22 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     (`test_gate_required`), prova `test-gate` verde no mesmo SHA do candidato com log
     intacto (`test_gate_pending` caso contrário); em fundação Android exige também o
     `design-review` aprovado (abaixo).
-- **Regras do orçamento Android (delivery):** a revisão final não usa `--review-round`;
-  rodadas 1/2/3 de correção continuam com o limite do runbook (2 correções normais + 3ª
-  só com pergunta dedicada `review_extra` respondida via `resume` e `--author-approved`
-  igual à resposta gravada; D7). A rodada de extensão (4, 5…) aberta por diagnóstico
-  também exige pergunta dedicada `review_extra` daquela rodada respondida via `resume`.
-  O contador legado `queue[i].rounds.review` é importado uma
-  única vez para `delivery.correction_round` antes da primeira revisão final; depois só o
-  início de uma correção final consome esse orçamento. Tentativas finais de fechamento/
-  sincronização da main não consomem correção; achados exigem triagem antes de corrigir.
+- **Regras do orçamento Android (delivery):** em `review_mode = "convergence"` (padrão, D18),
+  a revisão final espelha ciclos/rodadas em `state.reviews["<ID>#final"]` (ou
+  `<ID>#final@<integration_id>` em `merged_pending_validation`), com `cycle_round` próprio por
+  ciclo (separado do `correction_round` global): com árbitro no perfil, `converge` libera
+  `budget+1..review_hard_cap` por ticket válido no `HEAD` e disjuntores seguem
+  `arbiter_structural` (`LOCAL|ESTRUTURAL|AUTOR`); atingir `review_hard_cap`/`review_total_cap`
+  em `review-final --start` grava `status = error` (`error.step = "review_limit"`, `error.unit =
+  "<ID>#final"` ou `#final@...`) para `resume --diagnosis-file` abrir novo ciclo. Sem árbitro
+  em `convergence` (ou em `review_mode = "budget"`), rodadas extras seguem D7:
+  `ask-extra-round --unit <ID>#final --round <N>` (perguntas legadas em `<ID>` aceitas só no
+  sentido legado → `#final`) e `--author-approved` igual à resposta gravada. O contador legado
+  `queue[i].rounds.review` é importado uma única vez para `delivery.correction_round` antes da
+  primeira revisão final; depois só o início de uma correção final consome esse contador.
+  Tentativas finais de fechamento/sincronização da main não consomem correção, mas em
+  `convergence` respeitam disjuntores abertos e tetos do ciclo; achados exigem triagem antes de
+  corrigir.
   `sk_unit.py review-final --cancel <review_id> --reason "<evidência de que o processo
   terminou/perdeu>"` cancela tentativa incompleta; `--finish` confere `status:
   completed`, `verification.match: true`, `git_before`/`git` com mesmo head/branch e

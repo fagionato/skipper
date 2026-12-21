@@ -1654,11 +1654,38 @@ def state_handoff_data(
             if match:
                 unit_view.setdefault("extra", {})["refs"] = match.group(1).strip()
 
+    outer_delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else {}
+    is_inner_delivery = outer_delivery.get("phase") == "merged_pending_validation"
+    integration_info = outer_delivery.get("integration") if isinstance(outer_delivery.get("integration"), dict) else {}
+    inner_delivery = integration_info.get("validation") if isinstance(integration_info.get("validation"), dict) else None
+    active_delivery = inner_delivery if (is_inner_delivery and inner_delivery is not None) else outer_delivery
     review_key = str(overrides.get("run.review_key") or "").strip() or resolved_id
     if role == "final_review" and "run.review_key" not in overrides:
-        review_key = f"{resolved_id}#final"
+        if is_inner_delivery and inner_delivery is not None:
+            ident = (inner_delivery.get("candidate") or {}).get("identity") or {}
+            iid = ident.get("integration_id") or (inner_delivery.get("candidate") or {}).get("id") or "int"
+            review_key = f"{resolved_id}#final@{iid}"
+        else:
+            review_key = f"{resolved_id}#final"
+    review_entry = (state.get("reviews") or {}).get(review_key)
+    entry_wt = str((review_entry or {}).get("worktree") or "").strip() if isinstance(review_entry, dict) else ""
+    if entry_wt and Path(entry_wt).is_dir() and role in ("final_review", "arbiter_structural"):
+        worktree = entry_wt
+        values["run.worktree"] = entry_wt
+        values["run.wt"] = entry_wt
+    elif is_inner_delivery and role == "final_review":
+        int_wt = str(integration_info.get("worktree") or "").strip()
+        if int_wt and Path(int_wt).is_dir():
+            worktree = int_wt
+            values["run.worktree"] = int_wt
+            values["run.wt"] = int_wt
     rounds = _review_rounds(state, review_key)
-    if not rounds and review_key != resolved_id:
+    if (
+        not rounds
+        and review_key != resolved_id
+        and role != "final_review"
+        and not review_key.startswith(f"{resolved_id}#final")
+    ):
         rounds = _review_rounds(state, resolved_id)
     current_round = None
     open_round = next(
@@ -1729,7 +1756,7 @@ def state_handoff_data(
                     previous, current_round - 1
                 )
         if role == "final_review":
-            delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else {}
+            delivery = active_delivery
             candidate = delivery.get("candidate") if isinstance(delivery.get("candidate"), dict) else None
             if not candidate:
                 raise HandoffError(
@@ -1754,11 +1781,28 @@ def state_handoff_data(
             head_short = str(identity.get("head_sha") or "")[:8]
             if _review_mode_value(config) in ("shadow", "convergence"):
                 final_rounds = _review_rounds(state, review_key)
+                active_rid = delivery.get("active_review_id")
+                active_rec = next(
+                    (
+                        r for r in (delivery.get("reviews") or [])
+                        if isinstance(r, dict) and active_rid and r.get("id") == active_rid
+                    ),
+                    None,
+                )
+                active_cycle_round = (
+                    active_rec.get("cycle_round")
+                    if isinstance(active_rec, dict)
+                    and active_rec.get("status") != "completed"
+                    and isinstance(active_rec.get("cycle_round"), int)
+                    and not isinstance(active_rec.get("cycle_round"), bool)
+                    and active_rec.get("cycle_round") >= 1
+                    else None
+                )
                 completed_final = [r for r in final_rounds if r.get("status") == "completed"]
                 numeric_round = (
                     round_no
                     if round_no is not None
-                    else (len(completed_final) + 1 if completed_final else int(delivery.get("correction_round") or 1))
+                    else (active_cycle_round if active_cycle_round is not None else (len(completed_final) + 1))
                 )
                 values["run.round"] = str(numeric_round)
                 if numeric_round >= 2:

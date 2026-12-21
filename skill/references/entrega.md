@@ -366,9 +366,13 @@ começa em 1). Rodadas concluídas sem revisor em `queue[i].agents` ganham entra
   sem ticket/abertura de B1–B4, chame `arbiter_structural` (`--unit "<ID>#final"`) e registre
   com `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit "<ID>#final"`
   (`LOCAL|ESTRUTURAL|AUTOR`). Drift de `HEAD` com disjuntor aberto vai sempre para
-  `waiting_user` (`reason: structural`), com ou sem árbitro. `ESTRUTURAL` no `resume
-  --diagnosis-file` abre novo ciclo na chave `#final`/`#final@...` (rodada volta a 1) e chama
-  `grant_extension(..., force=True)` no delivery alvo (externo ou `integration.validation`).
+  `waiting_user` (`reason: structural`), com ou sem árbitro. Ao atingir `review_hard_cap` ou
+  `review_total_cap`, `review-final --start` grava `status = error` (`error.step =
+  "review_limit"`, `error.unit = "<ID>#final"` ou `"<ID>#final@<integration_id>"`). Tanto
+  `ESTRUTURAL` quanto `review_limit` no `resume --diagnosis-file` abrem novo ciclo na chave
+  `#final`/`#final@...` (rodada volta a 1, reiniciando o orçamento do ciclo em `convergence`)
+  e registram `correction_extensions` via `grant_extension(..., force=True)` no delivery alvo
+  (externo ou `integration.validation`) para auditoria e compatibilidade.
   Sem árbitro em `convergence` (ou em `review_mode = "budget"`), rodadas extras seguem D7:
   `sk_state.py ask-extra-round --run "$RUN_DIR" --unit "<ID>#final" --round <N>` (perguntas
   legadas sob `<ID>` continuam aceitas para `#final`/`#final@...`) e `--author-approved` igual

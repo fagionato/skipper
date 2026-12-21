@@ -883,14 +883,40 @@ def cmd_step(args):
                             report_text = Path(report).expanduser().read_text(encoding="utf-8")
                         except OSError as exc:
                             die(f"review_report: relatório ilegível: {exc}")
-                        prev_rec = sk_review._previous_round_record(cycle_now, planned["round"])
-                        findings = sk_review.validate_findings_block(
-                            report_text,
-                            planned["round"],
-                            verdict=("APROVAR" if review_result == "approved" else "MUDANÇAS NECESSÁRIAS"),
-                            previous_findings=sk_review._findings_from_record(prev_rec),
-                            accepted_ids=sk_review._accepted_ids_from_triage(prev_rec),
+                        expected_verdict = (
+                            "APROVAR" if review_result == "approved" else "MUDANÇAS NECESSÁRIAS"
                         )
+                        verdict_match = sk_review.REVIEW_VERDICT_RE.search(report_text)
+                        if not verdict_match:
+                            die("review_report: relatório sem seção '## Veredito' válida (APROVAR | MUDANÇAS NECESSÁRIAS)")
+                        parsed_verdict = verdict_match.group(1).upper()
+                        if parsed_verdict != expected_verdict:
+                            die(
+                                f"review_report: '## Veredito' ({parsed_verdict}) diverge de "
+                                f"--review-result {review_result!r} ({expected_verdict})"
+                            )
+                        prev_rec = sk_review._previous_round_record(cycle_now, planned["round"])
+                        try:
+                            findings = sk_review.validate_findings_block(
+                                report_text,
+                                planned["round"],
+                                verdict=parsed_verdict,
+                                previous_findings=sk_review._findings_from_record(prev_rec),
+                                accepted_ids=sk_review._accepted_ids_from_triage(prev_rec),
+                            )
+                        except sk_review.ReviewError as exc:
+                            if planned["round"] == 1 and exc.extra.get("structural_rejection"):
+                                sk_review.record_structural_rejection(
+                                    state,
+                                    args.unit,
+                                    planned["round"],
+                                    now_local(),
+                                    key=stage_key,
+                                    detail=exc.detail,
+                                    finding_id=exc.extra.get("finding_id"),
+                                )
+                                save_state(run_dir, state)
+                            raise
                         rec_now["findings_structured"] = findings
                         rec_now["audit_mode"] = (
                             rec_now.get("forced_audit_mode")
@@ -902,9 +928,48 @@ def cmd_step(args):
                             and all("estrutural" in item.get("tags", []) for item in findings)
                             and any(item.get("severity") in ("blocker", "major") for item in findings)
                         )
-                        rec_now["verdict"] = (
-                            "APROVAR" if review_result == "approved" else "MUDANÇAS NECESSÁRIAS"
+                        rec_now["verdict"] = parsed_verdict
+                        step_now = now_local()
+                        step_head = rec_now.get("head_sha") or _unit_head_sha(state, args.unit)
+                        step_signals = []
+                        step_structural = [
+                            item["id"]
+                            for item in findings
+                            if "estrutural" in item.get("tags", [])
+                            and item.get("severity") in ("blocker", "major")
+                        ]
+                        if step_structural:
+                            step_signals.append("B1")
+                            sk_review.record_breaker_signal(
+                                state,
+                                args.unit,
+                                config,
+                                "B1",
+                                planned["round"],
+                                step_now,
+                                key=stage_key,
+                                head_sha=step_head,
+                                finding_ids=step_structural,
+                                detail="achado blocker/major [estrutural] do revisor",
+                            )
+                        step_recurrences = sk_review.recurrence_finding_ids(
+                            cycle_now, planned["round"], findings
                         )
+                        if step_recurrences:
+                            step_signals.append("B3")
+                            sk_review.record_breaker_signal(
+                                state,
+                                args.unit,
+                                config,
+                                "B3",
+                                planned["round"],
+                                step_now,
+                                key=stage_key,
+                                head_sha=step_head,
+                                finding_ids=step_recurrences,
+                                detail="recorrência de nao_fechado com parent nao_fechado",
+                            )
+                        rec_now["breaker_signals"] = sorted(step_signals)
                 sk_review.complete(
                     state,
                     args.unit,

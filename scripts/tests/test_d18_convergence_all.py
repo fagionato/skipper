@@ -368,13 +368,103 @@ class AndroidConvergenceTests(Base):
         st_after = sk_state.load_state(self.run_dir)
         self.assertEqual(len(st_after["reviews"]["US-001#final"]["cycles"]), 2)
         self.assertEqual(len(self.state()["delivery"].get("correction_extensions") or []), 1)
-        # Primeiro round do ciclo 2 não exige ticket e grava cycle_round=1.
+        # Primeiro round do ciclo 2 não exige ticket, grava cycle_round=1,
+        # e o prompt `final_review` renderiza `R1-<k>` (não `R2-<k>` do correction_round global).
         self._commit_new("refactor.kt", "unified store\n")
         s_new = self.ok("review-final", "US-001", "--start", "--correction-round", "2")
         rec = self.state()["delivery"]["reviews"][-1]
         self.assertEqual(rec["cycle_round"], 1)
         self.assertFalse(rec.get("released_by_convergence"))
         self.assertTrue(s_new["review_id"])
+        fixture = Path(__file__).resolve().parent / "fixtures" / "handoff-exemplo-android.skipper.toml"
+        cfg = sk_config.load_config(config=fixture)
+        cfg["delivery"]["review_mode"] = "convergence"
+        brief = self.root / "brief-c2.md"
+        brief.write_text("Brief ciclo 2.\n", encoding="utf-8")
+        self.ok("artifacts", "US-001", "--brief", str(brief))
+        rendered_c2 = sk_handoff.render_handoff(
+            cfg, "final_review", run_dir=self.run_dir, unit_id="US-001",
+            vars={"run.brief_excerpt": "Brief ciclo 2"},
+        )
+        self.assertIn("R1-<k>", rendered_c2)
+        self.assertNotIn("R2-<k>", rendered_c2)
+        code, out = self._finish_text(
+            s_new["review_id"],
+            structured_report("MUDANÇAS NECESSÁRIAS", [f_item("R1-1", "minor", "refactor.kt", 1)]),
+        )
+        self.assertEqual(code, 0, out)
+
+    def test_pergunta_explicita_final_nao_autoriza_regular_nem_integracao(self):
+        st = sk_state.load_state(self.run_dir)
+        st.setdefault("questions", []).append({
+            "question_id": "q-final-only",
+            "reason": "review_extra",
+            "status": "answered",
+            "unit": "US-001",
+            "review_key": "US-001#final",
+            "round": 3,
+            "answer": "autorizo so final",
+        })
+        with self.assertRaises(sk_review.ReviewError):
+            sk_review.validate_extra_approval(st, "US-001", 3, "autorizo so final")
+        with self.assertRaises(sk_review.ReviewError):
+            sk_review.validate_extra_approval(
+                st, "US-001", 3, "autorizo so final", key="US-001#final@int-42"
+            )
+        q_ok = sk_review.validate_extra_approval(
+            st, "US-001", 3, "autorizo so final", key="US-001#final"
+        )
+        self.assertEqual(q_ok["question_id"], "q-final-only")
+
+    def test_triagem_rodada2_test_gate_idempotente(self):
+        self._two_rounds()
+        st = sk_state.load_state(self.run_dir)
+        round2 = st["reviews"]["US-001#final"]["cycles"][-1]["rounds"][1]
+        payload = [
+            {"severity": "major", "ref": "c.kt:3", "verdict": "aceito", "motivo": "real"},
+            {"severity": "blocker", "ref": "test-gate:r2.log", "verdict": "aceito", "motivo": "falhou"},
+        ]
+        res1 = sk_review.record_final_triage(
+            st, "US-001", sk_config.load_config(self.can), 2, payload,
+            round2["head_sha"], sk_state.now_local(), key="US-001#final",
+        )
+        res2 = sk_review.record_final_triage(
+            st, "US-001", sk_config.load_config(self.can), 2, payload,
+            round2["head_sha"], sk_state.now_local(), key="US-001#final",
+        )
+        self.assertTrue(res2.get("idempotent"), (res1, res2))
+        tg = [x for x in res1["findings"] if x["ref"] == "test-gate:r2.log"]
+        self.assertEqual(tg[0]["tags"], ["novo"])
+
+    def test_review_limit_real_em_start_grava_error_e_resume_abre_ciclo(self):
+        cfg_path = self.can / ".skipper.toml"
+        txt = cfg_path.read_text(encoding="utf-8")
+        txt = txt.replace("[delivery]\n", "[delivery]\nreview_hard_cap = 2\nreview_total_cap = 4\n", 1)
+        cfg_path.write_text(txt, encoding="utf-8")
+        self._two_rounds()
+        code, out = self._run_final("--start", "--correction-round", "3")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "review_limit")
+        st_err = sk_state.load_state(self.run_dir)
+        self.assertEqual(st_err["status"], "error")
+        self.assertEqual(st_err["error"]["step"], "review_limit")
+        self.assertEqual(st_err["error"]["unit"], "US-001#final")
+        ans = self.root / "ans-rl-real.txt"
+        ans.write_text("ESTRUTURAL", encoding="utf-8")
+        diag = self.root / "diag-rl-real.json"
+        diag.write_text(json.dumps({
+            "unit": "US-001#final",
+            "cause": "teto real",
+            "corrective_action": "redesenhar",
+            "evidence": "c.kt:3",
+        }), encoding="utf-8")
+        _call_state([
+            "resume", "--run", str(self.run_dir),
+            "--answer-file", str(ans), "--diagnosis-file", str(diag),
+        ])
+        st_after = sk_state.load_state(self.run_dir)
+        self.assertEqual(st_after["status"], "running")
+        self.assertEqual(len(st_after["reviews"]["US-001#final"]["cycles"]), 2)
 
     def test_resume_review_limit_android_abre_ciclo_na_chave_final(self):
         st = sk_state.load_state(self.run_dir)
@@ -400,21 +490,31 @@ class AndroidConvergenceTests(Base):
         self.assertEqual(len(self.state()["delivery"].get("correction_extensions") or []), 1)
 
     def test_merged_pending_validation_isolada_em_final_at_integration(self):
+        int_wt = self.root / "int-wt"
+        sh(self.wt, "git", "worktree", "add", "-b", "int-42", str(int_wt), "HEAD")
+        Path(int_wt, "int.kt").write_text("integration commit\n", encoding="utf-8")
+        sh(int_wt, "git", "add", "int.kt")
+        sh(int_wt, "git", "commit", "-qm", "integration head")
+        int_head = sh(int_wt, "git", "rev-parse", "HEAD")
+
         st = sk_state.load_state(self.run_dir)
         outer = st["queue"][0]["delivery"]
         inner = copy.deepcopy(outer)
+        inner["candidate"]["id"] = "cand-int-42"
         inner["candidate"]["identity"]["integration_id"] = "int-42"
+        inner["candidate"]["identity"]["branch"] = "int-42"
+        inner["candidate"]["identity"]["head_sha"] = int_head
         inner["reviews"] = []
         inner["active_review_id"] = None
         inner["needs_correction"] = False
         inner["verification"] = {"candidate_id": inner["candidate"]["id"], "passed": True, "commands": []}
-        merge_head = inner["candidate"]["identity"]["head_sha"]
+        merge_head = int_head
         receipt = {"merged": True, "merge_commit": merge_head}
         outer["merge"] = {"receipt": receipt}
         outer["phase"] = "merged_pending_validation"
         outer["integration"] = {
             "validation": inner,
-            "worktree": str(self.wt),
+            "worktree": str(int_wt),
             "branch": "main",
             "merge_commit": merge_head,
         }
@@ -423,7 +523,8 @@ class AndroidConvergenceTests(Base):
 
         from unittest import mock
         from delivery_profiles import android_candidate as ac
-        with mock.patch.object(ac, "observe_integration", return_value=inner["candidate"]["identity"]):
+        with mock.patch.object(ac, "observe_integration", return_value=inner["candidate"]["identity"]), \
+             mock.patch.object(ac.AndroidCandidateProfile, "review_worktree", return_value=int_wt):
             s1 = self.ok("review-final", "US-001", "--start")
             r1 = [f_item(
                 "R1-1", "major", "a.kt", 1, tags=["estrutural"],
@@ -436,7 +537,20 @@ class AndroidConvergenceTests(Base):
         st_mid = sk_state.load_state(self.run_dir)
         self.assertIn("US-001#final@int-42", st_mid["reviews"])
         self.assertEqual(st_mid["reviews"]["US-001#final"]["cycles"][0]["rounds"], [])
-        self.assertEqual(st_mid["reviews"]["US-001#final@int-42"]["worktree"], str(self.wt))
+        self.assertEqual(st_mid["reviews"]["US-001#final@int-42"]["worktree"], str(int_wt))
+        fixture = Path(__file__).resolve().parent / "fixtures" / "handoff-exemplo-android.skipper.toml"
+        cfg = sk_config.load_config(config=fixture)
+        cfg["delivery"]["review_mode"] = "convergence"
+        rendered_fr = sk_handoff.render_handoff(
+            cfg, "final_review", run_dir=self.run_dir, unit_id="US-001",
+            vars={"run.brief_excerpt": "Brief int"},
+        )
+        self.assertIn("cand-int-42", rendered_fr)
+        self.assertIn(int_head, rendered_fr)
+        rendered_arb = sk_handoff.render_handoff(
+            cfg, "arbiter_structural", run_dir=self.run_dir, unit_id="US-001#final@int-42",
+        )
+        self.assertIn(str(int_wt), rendered_arb)
         diag = self.root / "diag-int.json"
         diag.write_text(json.dumps({
             "unit": "US-001#final@int-42",
@@ -444,13 +558,14 @@ class AndroidConvergenceTests(Base):
             "corrective_action": "corrigir",
             "evidence": "a.kt:1",
             "approach": "isolar integração",
-            "return_point": None,
+            "return_point": int_head,
         }), encoding="utf-8")
-        _call_state([
+        verdict = _call_state([
             "review-structural-verdict", "--run", str(self.run_dir),
             "--unit", "US-001#final@int-42", "--verdict", "ESTRUTURAL",
             "--evidence", "falha integração", "--diagnosis-file", str(diag),
         ])
+        self.assertFalse(verdict.get("head_drifted"))
         ans = self.root / "ans-int.txt"
         ans.write_text("ESTRUTURAL", encoding="utf-8")
         _call_state([
@@ -680,6 +795,43 @@ class BugStepsConvergenceTests(unittest.TestCase):
             "--report", str(bad_rep), "--review-result", "approved",
         )
         self.assertIn("review_findings", err2)
+
+    def test_step_review_direto_abre_b1_e_recusa_veredito_divergente(self):
+        self._state_ok(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001",
+            "--step", "E1", "--action", "start", "--commit", self.head,
+        )
+        rep = self.root / "step-b1.md"
+        rep.write_text(
+            structured_report("MUDANÇAS NECESSÁRIAS", [
+                f_item(
+                    "R1-1", "major", "src.txt", 1, tags=["estrutural"],
+                    structural_signal="estado_duplicado",
+                    why_patch_fails="duplica estado",
+                    alternative="fonte única",
+                ),
+            ]),
+            encoding="utf-8",
+        )
+        err_div = self._state_fail(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001", "--step", "E1",
+            "--action", "review", "--reviewer-id", "rev-div",
+            "--report", str(rep), "--review-result", "approved",
+        )
+        self.assertIn("diverge", err_div)
+        self._state_ok(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001", "--step", "E1",
+            "--action", "review", "--reviewer-id", "rev-b1",
+            "--report", str(rep), "--review-result", "changes",
+        )
+        st = sk_state.load_state(self.run_dir)
+        cycle = st["reviews"]["BUG-001#E1"]["cycles"][-1]
+        self.assertTrue(any("B1" in b["signals"] for b in cycle["breakers"]))
+        err_fix = self._state_fail(
+            "step", "--run", str(self.run_dir), "--unit", "BUG-001",
+            "--step", "E1", "--action", "fix",
+        )
+        self.assertIn("review_breaker_open", err_fix)
 
     def test_shadow_com_etapa_de_bug_grava_na_chave_certa(self):
         (self.repo / ".skipper.toml").write_text(
