@@ -1014,6 +1014,7 @@ class EnvTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             by_id = items_by_id(json.loads(result.stdout))
             self.assertEqual(by_id["skill_opencode"]["status"], "ok")
+            self.assertEqual(by_id["skill_antigravity"]["status"], "ok")
             self.assertEqual(by_id["agents_global_opencode"]["status"], "ok")
             self.assertFalse((rel / "relcfg").exists())
 

@@ -11,15 +11,17 @@ table_version = 1
 # árbitro fora da ordem é tratado como teto (o efetivo é mais fraco).
 [rank]
 "claude-opus-5-5" = 100
-"gpt-6.2-sol" = 95
-"claude-sonnet-5-5" = 90
-"gpt-6.1-sol" = 85
-"gpt-6-luna" = 80
+"claude-sonnet-5-5" = 95
+"gemini-4-neon" = 94
+"gpt-6.2-sol" = 92
+"gemini-pro-orchestrator-neon" = 91
+"gemini-helium" = 89
+"opencode-go/deepseek-v4.1-flash" = 80
+"muse-ember-1.1" = 76
 "opencode-go/glm-5.3" = 75
 "opencode-go/glm-5.3-flash" = 65
 "opencode/glm-5.3-flash" = 65
-"opencode-go/deepseek-v4.1-flash" = 60
-"muse-ember-1.1" = 55
+"gpt-6-luna" = 45
 
 # Rótulos humanos usados na tabela do DESIGN (não são IDs de modelo):
 #   claude-opus-5-5                  = "Opus 5.5"
@@ -228,6 +230,45 @@ effort = "max"
 runner = "opencode"
 
 [agents.muse.complexo.arbiter]
+model = "opencode-go/glm-5.3"
+effort = "high"
+runner = "opencode"
+
+# ---------------------------------------------------------------- Antigravity
+[agents.antigravity.normal.orchestrator]
+model = "gemini-helium"
+effort = "high"
+
+[agents.antigravity.normal.implementer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.antigravity.normal.reviewer]
+model = "opencode-go/glm-5.3-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.antigravity.normal.arbiter]
+model = "gpt-6.2-sol"
+effort = "medium"
+runner = "codex"
+
+[agents.antigravity.complexo.orchestrator]
+model = "gemini-helium"
+effort = "xhigh"
+
+[agents.antigravity.complexo.implementer]
+model = "gpt-6.2-sol"
+effort = "medium"
+runner = "codex"
+
+[agents.antigravity.complexo.reviewer]
+model = "opencode-go/deepseek-v4.1-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.antigravity.complexo.arbiter]
 model = "opencode-go/glm-5.3"
 effort = "high"
 runner = "opencode"

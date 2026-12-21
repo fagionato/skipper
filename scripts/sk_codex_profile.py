@@ -85,8 +85,8 @@ def role_spec(role, state):
     profile_harness = profile.get("harness")
     orchestrator = state.get("orchestrator") if isinstance(state.get("orchestrator"), dict) else {}
     orchestrator_harness = orchestrator.get("harness")
-    if profile_harness not in ("codex", "dsh", "muse") or orchestrator_harness != profile_harness:
-        raise LookupError("estado e perfil do run devem ser do Codex/DSH/Muse")
+    if profile_harness not in ("codex", "dsh", "muse", "antigravity") or orchestrator_harness != profile_harness:
+        raise LookupError("estado e perfil do run devem ser do Codex/DSH/Muse/Antigravity")
     if role in ("orchestrator", "orchestrator_risk"):
         # D6: o orquestrador efetivo é a sessão detectada/gravada em state.orchestrator;
         # o papel do perfil é apenas o recomendado da tabela.

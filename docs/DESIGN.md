@@ -352,6 +352,10 @@ implementador da unidade.
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
 | | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |
 | | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
+| **Antigravity** (novo) | Orquestrador (recomendado) | Gemini Helium `high` | Gemini Helium `xhigh` |
+| | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
+| | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |
+| | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
 
 A fonte da tabela é `profiles/agents.toml`; esta tabela em `docs/DESIGN.md` é espelho e um teste
 garante que as duas não divirjam. A ordem de força de "mais fraco que o árbitro" (D2) fica em
@@ -532,19 +536,31 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   pergunta específica sobre aquela rodada. Retomar ("continue", "pode seguir") não é aprovação.
 - **D8 (decidida, 2026-12-19)** — O setup de cada repositório é feito pelo autor com
   `/skipper doctor` (§14.4). Os agentes não migram nem configuram outros repositórios.
+- **D9 (2026-12-21, Fase A do Antigravity)** — O probe empírico (`docs/probes/antigravity.md`,
+  `agy` 1.6.1) confirmou retomada nativa (`schedule`, hook `Stop` e, sob Paseo, heartbeat), além
+  de skill global (`/skipper`), shell/runners externos e leitura de modelo+esforço em
+  `transcript.jsonl`/hook `Stop`. Portanto o harness `antigravity` **não** cai no cenário "sem
+  retomada" e segue para a Fase B. Como o disparo de cron de 30 min e a sobrevivência a reinício
+  completo do CLI não foram observados, a sentinela externa (`sk_sentinel.py`) permanece como rede
+  de segurança. A guarda preventiva de cota do Gemini continua fora de escopo (decisão de
+  2026-12-19). Em 2026-12-21 o autor também aprovou a atualização de `[rank]` em
+  `profiles/agents.toml` (incluindo `gemini-4-neon`, `gemini-pro-orchestrator-neon` e
+  `gemini-helium`, reavaliando `deepseek-v4.1-flash` 1214, `muse-ember-1.1`, `claude-sonnet-5-5`,
+  `gpt-6.2-sol` e `gpt-6-luna`, e removendo `gpt-6.1-sol` da escala).
 
 ## 14. Estado atual e backlog
 
 Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absolutas.
 
-### 14.1 Estado das fases (2026-12-20)
+### 14.1 Estado das fases (2026-12-21)
 
 | Fase | Estado |
 |---|---|
 | S0–S8 | entregues (motor, fila, handoffs, perfis, entrega, harnesses, Muse, doctor/install) |
 | S9 | parcial: runs reais no ConciliaCartão (unidade de spike) e no Achei Android (USs e bugs da Fase 19, com paralelismo). A validação restante em TemplateApp, DiarioApp e Achei iOS passou a ser do autor via `/skipper doctor` (D8) |
 | S10 | não iniciada — só com ordem do autor |
-| F1–F8 | entregues: F1 (#31), F2 (#34), F3 (#35), F4 (#36), F5 (#37), F6 (#33), F7 (#38) e F8 (PR que traz esta atualização: README, `install.sh`, `AGENTS.md` e §14) |
+| F1–F8 | entregues: F1 (#31), F2 (#34), F3 (#35), F4 (#36), F5 (#37), F6 (#33), F7 (#38) e F8 (PR #39) |
+| Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por

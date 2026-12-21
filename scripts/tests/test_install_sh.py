@@ -107,6 +107,7 @@ class InstallTests(unittest.TestCase):
                 home / ".claude" / "skills" / "skipper",
                 home / ".codex" / "skills" / "skipper",
                 xdg / "opencode" / "skills" / "skipper",
+                home / ".gemini" / "config" / "skills" / "skipper",
             ):
                 with self.subTest(link=link):
                     self.assertTrue(link.is_symlink())
@@ -134,7 +135,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
             second = run_install(home)
             self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
-            self.assertIn("existentes=10", second.stdout)
+            self.assertIn("existentes=11", second.stdout)
             self.assertIn("criados=0", second.stdout)
 
             outside = root / "fora.md"
@@ -146,11 +147,12 @@ class InstallTests(unittest.TestCase):
 
             removed = run_install(home, "--uninstall")
             self.assertEqual(removed.returncode, 0, removed.stderr + removed.stdout)
-            self.assertIn("removidos=10", removed.stdout)
+            self.assertIn("removidos=11", removed.stdout)
             self.assertFalse((home / ".agents" / "skills" / "skipper").exists())
             self.assertFalse((home / ".claude" / "skills" / "skipper").exists())
             self.assertFalse((home / ".codex" / "skills" / "skipper").exists())
             self.assertFalse((home / ".config" / "opencode" / "skills" / "skipper").exists())
+            self.assertFalse((home / ".gemini" / "config" / "skills" / "skipper").exists())
             for agent in (REPO / "agents" / "claude").glob("skipper-*.md"):
                 self.assertFalse((home / ".claude" / "agents" / agent.name).exists())
             for agent in (REPO / "agents" / "opencode").glob("skipper-*.md"):

@@ -307,6 +307,53 @@ def parse_codex_events(lines):
 # --------------------------------------------------------------------------------------------------
 
 
+def parse_antigravity_transcript(lines):
+    """Linhas de `transcript.jsonl` do Antigravity (`agy`) -> amostras de uso por passo."""
+    samples = []
+    seen = set()
+    for line in lines:
+        if not line or not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if not any(
+            entry.get(key) is not None
+            for key in ("input_tokens", "output_tokens", "cache_read_tokens")
+        ):
+            continue
+        step = entry.get("step_index")
+        if step is not None:
+            if step in seen:
+                continue
+            seen.add(step)
+        samples.append({
+            "ts": parse_ts(entry.get("created_at")),
+            "input": _int(entry.get("input_tokens")),
+            "output": _int(entry.get("output_tokens")),
+            "cache_read": _int(entry.get("cache_read_tokens")),
+            "cache_write": 0,
+            "reasoning": _int(entry.get("thinking_tokens")) or None,
+            "model": entry.get("model"),
+            "key": step,
+        })
+    return samples
+
+
+def find_antigravity_transcript(session):
+    if not session or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(session)):
+        return None
+    base = Path(
+        os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+        or (Path.home() / ".gemini" / "antigravity-cli")
+    )
+    path = base / "brain" / str(session) / ".system_generated" / "logs" / "transcript.jsonl"
+    return path if path.is_file() else None
+
+
 def slice_samples(samples, since=None, until=None):
     """Amostras com since <= ts < until. Sem janela, tudo conta; com janela, amostra sem ts é omitida
     e contada em `undated` (o chamador avisa)."""
@@ -1012,6 +1059,18 @@ class Sources:
     def codex_orchestrator(self, session):
         return self.codex_session(session)
 
+    def antigravity_orchestrator(self, session, transcript=None):
+        def load():
+            path = self._file_path(transcript) if transcript else find_antigravity_transcript(session)
+            if not path or not Path(path).is_file():
+                raise MetricsError("transcrição da sessão Antigravity (transcript.jsonl) não encontrada")
+            samples = parse_antigravity_transcript(read_lines(path))
+            if not samples:
+                raise MetricsError("transcrição Antigravity sem contadores de tokens")
+            return samples, "antigravity transcript"
+
+        return self._cached(("agy", str(session), str(transcript)), load)
+
     def opencode_orchestrator(self, session):
         return self.opencode(session)
 
@@ -1023,8 +1082,10 @@ def runner_kind(runner):
         return None
     first = text.split()[0]
     name = Path(first).name
-    if name in ("muse", "dsh", "codex", "claude", "opencode"):
+    if name in ("muse", "dsh", "codex", "claude", "opencode", "antigravity"):
         return name
+    if name == "agy":
+        return "antigravity"
     if name.startswith("claude-"):
         return "claude"
     return None
@@ -1408,7 +1469,7 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
     kind = runner_kind(runner) or session_kind(session, transcript)
     if kind is None and isinstance(agent, dict):
         explicit = agent.get("harness") or agent.get("runner_harness")
-        if explicit in ("muse", "codex", "claude", "opencode", "dsh"):
+        if explicit in ("muse", "codex", "claude", "opencode", "dsh", "antigravity"):
             kind = explicit
     claude_ambiguous = 0
     if kind is None and session and UUID_RE.match(str(session)):
@@ -1506,6 +1567,8 @@ def collect_agent(agent, sources, window, blocked, warnings, label, worktree=Non
                 samples, source = sources.muse_file(transcript)
             else:
                 samples, source = sources.muse_session(str(session))
+        elif kind == "antigravity":
+            samples, source = sources.antigravity_orchestrator(str(session or ""), transcript)
         else:
             raise MetricsError(f"formato de sessão desconhecido ({str(session)[:12]}…)")
     except (MetricsError, OSError) as exc:
@@ -1570,6 +1633,18 @@ def collect_orchestrator(state, item, start, end, sources, args_since, args_unti
             if not session and not transcript:
                 raise MetricsError("run sem session_id do orquestrador")
             samples, source = sources.muse_orchestrator(
+                str(session) if session else None, transcript
+            )
+        elif harness == "antigravity":
+            session = orch.get("session_id") or orch.get("session")
+            transcript = (
+                transcript_override
+                or orch.get("transcript")
+                or orch.get("session_path")
+            )
+            if not session and not transcript:
+                raise MetricsError("run sem session_id do orquestrador")
+            samples, source = sources.antigravity_orchestrator(
                 str(session) if session else None, transcript
             )
         else:

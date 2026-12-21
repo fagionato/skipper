@@ -18,6 +18,7 @@
 #   $HOME/.claude/skills/skipper
 #   $HOME/.codex/skills/skipper
 #   ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/skipper
+#   $HOME/.gemini/config/skills/skipper
 # Agentes globais:
 #   $HOME/.claude/agents/skipper-*.md
 #   ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/agents/skipper-*.md
@@ -474,6 +475,7 @@ if [ "$UNINSTALL" = 1 ]; then
   uninstall_link "$HOME_DIR/.claude/skills/skipper" "$SKILL_SRC"
   uninstall_link "$HOME_DIR/.codex/skills/skipper" "$SKILL_SRC"
   uninstall_link "$XDG_DIR/opencode/skills/skipper" "$SKILL_SRC"
+  uninstall_link "$HOME_DIR/.gemini/config/skills/skipper" "$SKILL_SRC"
   uninstall_agents_dir "claude" "$HOME_DIR/.claude/agents"
   uninstall_agents_dir "opencode" "$XDG_DIR/opencode/agents"
   uninstall_optional_skill "Muse" "SKIPPER_MUSE_SKILLS_DIR" "$muse_raw"
@@ -494,6 +496,7 @@ install_link "$HOME_DIR/.agents/skills/skipper" "$SKILL_SRC"
 install_link "$HOME_DIR/.claude/skills/skipper" "$SKILL_SRC"
 install_link "$HOME_DIR/.codex/skills/skipper" "$SKILL_SRC"
 install_link "$XDG_DIR/opencode/skills/skipper" "$SKILL_SRC"
+install_link "$HOME_DIR/.gemini/config/skills/skipper" "$SKILL_SRC"
 install_agents "claude" "$REPO_ROOT/agents/claude" "$HOME_DIR/.claude/agents"
 install_agents "opencode" "$REPO_ROOT/agents/opencode" "$XDG_DIR/opencode/agents"
 install_optional_skill "Muse" "SKIPPER_MUSE_SKILLS_DIR" "$muse_raw"

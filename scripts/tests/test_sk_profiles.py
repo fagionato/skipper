@@ -30,6 +30,7 @@ HARNESS_LABELS = {
     "OpenCode": "opencode",
     "DSH": "dsh",
     "Muse": "muse",
+    "Antigravity": "antigravity",
 }
 MODEL_LABELS = {
     "Opus 5.5": "claude-opus-5-5",
@@ -634,7 +635,8 @@ class MuseOrchestratorTests(unittest.TestCase):
         self.assertEqual(
             complexo["recommended"], {"model": "muse-ember-1.1", "effort": "max"}
         )
-        self.assertTrue(complexo["arbiter_writes_briefings"])
+        # muse-ember-1.1 (76) > opencode-go/glm-5.3 (75) no complexo.
+        self.assertFalse(complexo["arbiter_writes_briefings"])
 
         code, out, err = self.call([
             "check-orchestrator", "--harness", "muse",
@@ -665,6 +667,126 @@ class MuseOrchestratorTests(unittest.TestCase):
             profile["roles"]["orchestrator_risk"],
             {"model": "muse-ember-1.1", "effort": "max"},
         )
+        sk_state.validate_profile(profile)
+
+
+class AntigravityOrchestratorTests(unittest.TestCase):
+    def call(self, args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = sk_profiles.main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_check_orchestrator_accepts_base_and_suffixed_model_and_rejects_mismatch(self):
+        base = sk_profiles.check_orchestrator("antigravity", "gemini-helium", "high")
+        self.assertEqual(base["status"], "ok")
+        self.assertEqual(
+            base["recommended"], {"model": "gemini-helium", "effort": "high"}
+        )
+        self.assertEqual(base["effective"], {"model": "gemini-helium", "effort": "high"})
+        # gemini-helium (89) < gpt-6.2-sol (92) no normal.
+        self.assertTrue(base["arbiter_writes_briefings"])
+        self.assertNotIn("reported_model", base)
+
+        suffixed = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-helium-high", "high"
+        )
+        self.assertEqual(suffixed["status"], "ok")
+        self.assertEqual(
+            suffixed["effective"], {"model": "gemini-helium", "effort": "high"}
+        )
+        self.assertEqual(suffixed["reported_model"], "gemini-helium-high")
+
+        complexo = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-helium-high", "high", queue_has_complexo=True
+        )
+        self.assertEqual(complexo["status"], "warn")
+        self.assertEqual(
+            complexo["recommended"], {"model": "gemini-helium", "effort": "xhigh"}
+        )
+        # gemini-helium (89) > opencode-go/glm-5.3 (75) no complexo.
+        self.assertFalse(complexo["arbiter_writes_briefings"])
+
+        neon = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-4-neon-xhigh", "xhigh"
+        )
+        self.assertEqual(neon["status"], "warn")
+        self.assertFalse(neon["arbiter_writes_briefings"])
+
+        orch_neon_normal = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-pro-orchestrator-neon", "high"
+        )
+        self.assertTrue(orch_neon_normal["arbiter_writes_briefings"])
+        orch_neon_complexo = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-pro-orchestrator-neon", "high",
+            queue_has_complexo=True,
+        )
+        self.assertFalse(orch_neon_complexo["arbiter_writes_briefings"])
+
+        code, out, err = self.call([
+            "check-orchestrator", "--harness", "antigravity",
+            "--model", "gemini-helium-xhigh", "--effort", "xhigh",
+            "--queue-has-complexo",
+        ])
+        self.assertEqual(code, 0, err)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["status"], "ok")
+        self.assertEqual(parsed["reported_model"], "gemini-helium-xhigh")
+
+        code, _, err = self.call([
+            "check-orchestrator", "--harness", "antigravity",
+            "--model", "gemini-helium-low", "--effort", "high",
+        ])
+        self.assertEqual(code, 2)
+        self.assertIn("diverge", err)
+
+        # Caixa (uppercase) em modelo, sufixo ou --effort não fura o fail-closed.
+        code, _, err = self.call([
+            "check-orchestrator", "--harness", "antigravity",
+            "--model", "GEMINI-HELIUM-HIGH", "--effort", "low",
+        ])
+        self.assertEqual(code, 2)
+        self.assertIn("diverge", err)
+
+        upper_ok = sk_profiles.check_orchestrator(
+            "antigravity", "gemini-helium-high", "HIGH"
+        )
+        self.assertEqual(upper_ok["status"], "ok")
+        self.assertEqual(
+            upper_ok["effective"], {"model": "gemini-helium", "effort": "high"}
+        )
+        self.assertEqual(upper_ok["reported_model"], "gemini-helium-high")
+
+        # Claude via Antigravity e sufixos max/none.
+        claude_res = sk_profiles.check_orchestrator(
+            "antigravity", "claude-opus-5-5-medium", "medium"
+        )
+        self.assertEqual(claude_res["status"], "warn")
+        self.assertEqual(
+            claude_res["effective"], {"model": "claude-opus-5-5", "effort": "medium"}
+        )
+        self.assertEqual(claude_res["reported_model"], "claude-opus-5-5-medium")
+
+        for suff in ("max", "none"):
+            res = sk_profiles.check_orchestrator(
+                "antigravity", f"gemini-4-hydrogen-{suff}", suff
+            )
+            self.assertEqual(
+                res["effective"], {"model": "gemini-4-hydrogen", "effort": suff}
+            )
+
+    def test_perfil_resolvido_antigravity_valida_regras(self):
+        profile = sk_profiles.resolve("antigravity", {})
+        self.assertEqual(profile["harness"], "antigravity")
+        self.assertEqual(
+            profile["roles"]["orchestrator"],
+            {"model": "gemini-helium", "effort": "high"},
+        )
+        self.assertEqual(
+            profile["roles"]["orchestrator_risk"],
+            {"model": "gemini-helium", "effort": "xhigh"},
+        )
+        self.assertNotIn("runner", profile["roles"]["orchestrator"])
         sk_state.validate_profile(profile)
 
 

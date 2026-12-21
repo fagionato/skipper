@@ -175,6 +175,7 @@ DEFAULT_HARNESSES = {
     "opencode": {"reviewer_may_run_tests": False, "agent_prefix": "skipper"},
     "muse": {"reviewer_may_run_tests": False},
     "dsh": {"reviewer_may_run_tests": False},
+    "antigravity": {"reviewer_may_run_tests": False},
 }
 HARNESS_KEYS = {"reviewer_may_run_tests", "agent_prefix"}
 AGENT_PREFIXES = ("skipper", "ac")

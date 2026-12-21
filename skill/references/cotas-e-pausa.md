@@ -129,7 +129,9 @@ Leitores por provedor:
 ## Fontes e retomada por harness (ponteiro S6d)
 
 O mecanismo de retomada/pausa de cada harness está na referência correspondente
-(Claude Code, Codex, OpenCode, DSH, Muse — ver `harness-muse.md` para o Muse). O que o
+(Claude Code, Codex, OpenCode, DSH, Muse — ver `harness-muse.md` para o Muse; e
+`harness-antigravity.md` para o Antigravity, cuja guarda preventiva de cota do Gemini está fora de
+escopo). O que o
 estado guarda e o que os helpers oferecem:
 
 ### Codex
