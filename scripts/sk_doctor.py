@@ -116,6 +116,7 @@ QUESTION_ORDER = (
     "verify",
     "docs",
     "delivery",
+    "review_mode",
     "profile",
     "risk",
     "commit_trailer",
@@ -3018,6 +3019,71 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
             current=_get_dotted(current_source, "delivery.auto_merge"),
         )
 
+    if ident == "review_mode":
+        by_platform = _get_dotted(current_source, "delivery.by_platform")
+        if not isinstance(by_platform, dict):
+            by_platform = _get_dotted(proposal, "delivery.by_platform")
+        android_cfg = _get_dotted(current_source, "delivery.android")
+        if not isinstance(android_cfg, dict):
+            android_cfg = _get_dotted(proposal, "delivery.android")
+        android_table = isinstance(android_cfg, dict) and any(
+            bool(android_cfg.get(key))
+            for key in ("each_sha", "candidate", "integration", "device")
+        )
+        android_candidate = (
+            (
+                isinstance(by_platform, dict)
+                and any(str(val) == "android_candidate" for val in by_platform.values())
+            )
+            or android_table
+            or bool(detected["platforms"].get("android"))
+        )
+        options = [
+            {
+                "value": "convergence",
+                "label": (
+                    "Review inteligente (padrão): libera rodadas extras automaticamente quando o ciclo "
+                    "converge (até review_hard_cap=5 / review_total_cap=8), com achados estruturados, "
+                    "triagem protegida, rodada ≥3 completa e disjuntor estrutural com árbitro em "
+                    "contexto frio (só LOCAL segue sozinho; ESTRUTURAL vai para você)"
+                ),
+            },
+            {
+                "value": "budget",
+                "label": (
+                    "Review fixo (anterior): review_budget (padrão 2) rodadas livres, rodada 2 estreita "
+                    "e cada rodada adicional exige sua aprovação explícita (D7)"
+                ),
+            },
+        ]
+        rec = "budget" if android_candidate else "convergence"
+        reason = (
+            "o padrão do Skipper é o review inteligente (convergence), mas este repositório usa "
+            "Android/android_candidate — na v1 Android e bugs em etapas usam budget até a D18 "
+            "(também existe o modo opcional shadow para observação sem bloquear)"
+            if android_candidate
+            else "o padrão do Skipper é o review inteligente (convergence); escolha budget se "
+            "preferir o fluxo fixo de 2 rodadas com aprovação manual das rodadas extras "
+            "(também existe o modo opcional shadow para observação sem bloquear)"
+        )
+        return _question(
+            "review_mode",
+            "Qual modo de code review usar? O padrão é o review inteligente (convergence): "
+            "libera rodadas extras quando o ciclo converge e aciona disjuntor estrutural + árbitro "
+            "se houver sinal de remendo. A alternativa é o review fixo (budget): 2 rodadas e "
+            "aprovação manual sua para cada rodada extra. (Android e bugs em etapas usam budget "
+            "na v1; o modo opcional shadow só observa sem bloquear.)",
+            options, rec, "delivery.review_mode",
+            [
+                "delivery.review_mode", "delivery.review_budget",
+                "delivery.review_extra_with_author", "delivery.review_hard_cap",
+                "delivery.review_total_cap",
+            ],
+            reason,
+            current=_get_dotted(current_source, "delivery.review_mode"),
+            allow_custom=True,
+        )
+
     if ident == "profile":
         options = [
             {"value": "global", "label": "Usar a tabela global de perfis (sem override por repo)"},
@@ -3241,6 +3307,8 @@ def _needed_from_error(message):
         needed.add("docs")
     if "commit." in cleaned or "[commit" in cleaned:
         needed.add("commit_trailer")
+    if "delivery.review_mode" in cleaned or "review_mode" in cleaned:
+        needed.add("review_mode")
     if "delivery." in cleaned or "[delivery" in cleaned:
         needed.add("delivery")
     if "agents." in cleaned or "[agents" in cleaned or "tabela de agentes" in cleaned or "override" in cleaned:
@@ -3352,6 +3420,10 @@ def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_it
                 needed.add("paths")
             if "delivery" in raw_dict and not isinstance(raw_dict.get("delivery"), dict):
                 needed.add("delivery")
+            elif isinstance(raw_dict.get("delivery"), dict) and "review_mode" in raw_dict["delivery"]:
+                raw_mode = raw_dict["delivery"].get("review_mode")
+                if raw_mode not in ("convergence", "budget", "shadow"):
+                    needed.add("review_mode")
             if "agents" in raw_dict and not isinstance(raw_dict.get("agents"), dict):
                 needed.add("profile")
     order = {ident: index for index, ident in enumerate(QUESTION_ORDER)}
@@ -3369,7 +3441,7 @@ def _questions_for_new(repo, bundle):
     platforms = detected["platforms"]
     proposal_text = bundle["proposal_text"]
     proposal_dict = bundle["proposal_dict"]
-    include = ["queue", "docs", "delivery", "profile", "risk", "commit_trailer",
+    include = ["queue", "docs", "delivery", "review_mode", "profile", "risk", "commit_trailer",
                "notifications", "paths"]
     if (
         platforms["android"]
@@ -3852,6 +3924,44 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
         if g_checks is not None:
             text = _toml_set(text, "guardrails.reviewer_checks", g_checks)
         return text
+
+    if ident == "review_mode":
+        allowed_modes = ("convergence", "budget", "shadow")
+        if isinstance(answer, str):
+            if answer not in allowed_modes:
+                raise InputError(
+                    "review_mode: opção inválida; use convergence, budget ou shadow"
+                )
+            text = _toml_set(text, "delivery.review_mode", answer)
+            return text
+        if isinstance(answer, dict):
+            allowed = {
+                "review_mode", "review_budget", "review_extra_with_author",
+                "review_hard_cap", "review_total_cap",
+            }
+            _check_object_keys("review_mode", answer, allowed)
+            updates = {}
+            if "review_mode" in answer:
+                if answer["review_mode"] not in allowed_modes:
+                    raise InputError(
+                        "delivery.review_mode deve ser convergence, budget ou shadow"
+                    )
+                updates["review_mode"] = answer["review_mode"]
+            for key in ("review_budget", "review_hard_cap", "review_total_cap"):
+                if key in answer:
+                    if type(answer[key]) is not int or answer[key] <= 0:
+                        raise InputError(f"delivery.{key} deve ser inteiro positivo")
+                    updates[key] = answer[key]
+            if "review_extra_with_author" in answer:
+                if type(answer["review_extra_with_author"]) is not bool:
+                    raise InputError("delivery.review_extra_with_author deve ser booleano")
+                updates["review_extra_with_author"] = answer["review_extra_with_author"]
+            if not updates:
+                raise InputError("resposta de review_mode não informou nenhuma alteração")
+            for key, value in updates.items():
+                text = _toml_set(text, f"delivery.{key}", value)
+            return text
+        raise InputError("resposta de review_mode deve ser texto ou objeto")
 
     if ident == "delivery":
         if isinstance(answer, str):

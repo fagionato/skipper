@@ -281,8 +281,8 @@ class PlanNewRepoTests(unittest.TestCase):
                 set(questions),
                 {
                     "queue", "platforms", "verify", "docs", "delivery",
-                    "profile", "risk", "commit_trailer", "notifications",
-                    "paths",
+                    "review_mode", "profile", "risk", "commit_trailer",
+                    "notifications", "paths",
                 },
             )
             for ident, question in questions.items():
@@ -309,6 +309,13 @@ class PlanNewRepoTests(unittest.TestCase):
             self.assertIn("queue.options", questions["queue"]["fields"])
             self.assertIn("delivery.by_platform", questions["platforms"]["fields"])
             self.assertIn("guardrails.reviewer_checks", questions["docs"]["fields"])
+            self.assertEqual(questions["review_mode"]["field"], "delivery.review_mode")
+            self.assertEqual(questions["review_mode"]["recommendation"], "budget")
+            self.assertIn("review inteligente", questions["review_mode"]["text"].lower())
+            self.assertEqual(
+                [opt["value"] for opt in questions["review_mode"]["options"]],
+                ["convergence", "budget"],
+            )
             self.assertFalse((repo / ".skipper.toml").exists())
             self.assertFalse((home / "Library").exists())
 
@@ -999,6 +1006,40 @@ class ApplyTests(unittest.TestCase):
                 "humano@example.test"
                 in (repo / ".skipper.toml").read_text(encoding="utf-8")
             )
+
+    def test_review_mode_question_recommends_convergence_for_regular_repo_and_applies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            home = root / "home"
+            repo.mkdir()
+            home.mkdir()
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+            (repo / "AGENTS.md").write_text("# Regras\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+            plan = run_doctor(["plan", "--repo", str(repo), "--json"], home)
+            self.assertEqual(plan.returncode, 0, plan.stderr)
+            questions = question_map(json.loads(plan.stdout))
+            self.assertIn("review_mode", questions)
+            q = questions["review_mode"]
+            self.assertEqual(q["recommendation"], "convergence")
+            self.assertEqual([o["value"] for o in q["options"]], ["convergence", "budget"])
+            self.assertIn("review inteligente", q["text"].lower())
+            self.assertIn("padrão", q["text"].lower())
+            self.assertIn("budget", q["text"].lower())
+            self.assertIn("shadow", q["text"].lower())
+            for chosen in ("convergence", "budget", "shadow"):
+                valid_base = root / f"valid-{chosen}"
+                valid_base.mkdir()
+                valid_repo, valid_home = make_valid_repo(valid_base)
+                answers = write_answers(root / f"ans-{chosen}.json", {"review_mode": chosen})
+                res = run_doctor(
+                    ["apply", "--repo", str(valid_repo), "--answers", str(answers), "--write", "--replace"],
+                    valid_home,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                parsed = tomllib.loads((valid_repo / ".skipper.toml").read_text(encoding="utf-8"))
+                self.assertEqual(parsed["delivery"]["review_mode"], chosen)
 
 
 if __name__ == "__main__":

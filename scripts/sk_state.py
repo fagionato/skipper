@@ -720,9 +720,17 @@ def cmd_steps_plan(args):
         except sk_review.ReviewError as exc:
             die(f"{exc.check}: {exc.detail}")
         if current_mode == "convergence":
-            die(
-                "review_mode = 'convergence' recusado para etapas de bug (execution_plan) "
-                "nesta v1 (D15/D18); use budget ou shadow"
+            canonical = (state.get("repo") or {}).get("canonical_dir")
+            if sk_config.has_explicit_review_mode(canonical):
+                die(
+                    "review_mode = 'convergence' recusado para etapas de bug (execution_plan) "
+                    "nesta v1 (D15/D18); use budget ou shadow"
+                )
+            state["review_mode_override"] = "budget"
+            print(
+                "sk_state: aviso: review_mode padrão 'convergence' ainda não suporta "
+                "etapas de bug (D18); usando 'budget' neste run.",
+                file=sys.stderr,
             )
         unit = step_unit(state, args.unit)
         previous = unit.get("execution_plan")
@@ -1423,6 +1431,7 @@ def cmd_init(args) -> int:
     except sk_review.ReviewError as exc:
         die(str(exc))
     if mode_settings["mode"] == "convergence":
+        explicit_mode = sk_config.has_explicit_review_mode(args.canonical)
         offenders = []
         by_platform = (
             (config_for_mode.get("delivery") or {}).get("by_platform") or {}
@@ -1457,11 +1466,24 @@ def cmd_init(args) -> int:
             if profile_name == "android_candidate":
                 offenders.append(f"{uid}: perfil de entrega android_candidate")
         if offenders:
-            die(
-                "review_mode = 'convergence' recusado nesta v1 (D15/D18): "
+            if explicit_mode:
+                die(
+                    "review_mode = 'convergence' recusado nesta v1 (D15/D18): "
+                    + "; ".join(offenders)
+                    + ". Use review_mode = 'budget' (ou 'shadow') para Android/etapas de bug."
+                )
+            review_mode_override = "budget"
+            print(
+                "sk_state: aviso: review_mode padrão 'convergence' ainda não suporta "
+                "Android/etapas de bug (D18) — "
                 + "; ".join(offenders)
-                + ". Use review_mode = 'budget' (ou 'shadow') para Android/etapas de bug."
+                + "; usando 'budget' neste run.",
+                file=sys.stderr,
             )
+        else:
+            review_mode_override = None
+    else:
+        review_mode_override = None
 
     configured_root = ""
     if loaded_config is not None:
@@ -1526,6 +1548,8 @@ def cmd_init(args) -> int:
         "recovery": None,
         "quota": sk_quota.initial_state(),
     }
+    if review_mode_override:
+        state["review_mode_override"] = review_mode_override
     save_state(run_dir, state)
     init_token = _RUN_DIR_CTX.set(run_dir)
     try:
@@ -1651,9 +1675,10 @@ def _guard_manual_state_update(before: dict, after: dict):
                 else {}
             ).get("canonical_dir")
             loaded = sk_config.try_load(canonical) if canonical else None
-            mode = sk_review.review_mode(
-                loaded if loaded is not None else sk_config.default_sections()
+            effective = sk_review.apply_state_mode(
+                loaded if loaded is not None else sk_config.default_sections(), before
             )
+            mode = sk_review.review_mode(effective)
         except (sk_config.ConfigError, sk_review.ReviewError) as exc:
             mode = None
             mode_error = exc
@@ -2742,7 +2767,9 @@ def _state_config(state: dict) -> dict:
         loaded = sk_config.try_load(canonical) if canonical else None
     except sk_config.ConfigError as exc:
         die(str(exc))
-    return loaded if loaded is not None else sk_config.default_sections()
+    return sk_review.apply_state_mode(
+        loaded if loaded is not None else sk_config.default_sections(), state
+    )
 
 
 def _parse_evidence(raw):

@@ -4,7 +4,11 @@
 em 2026-12-21** no `docs/DESIGN.md` §13; D16–D18 continuam adiadas. Fases R0–R5 entregues:
 relatório versionado, achados estruturados e triagem protegida, templates de convergência e
 `arbiter_structural`, `converge`/disjuntores/métricas `shadow`, modo `convergence` e documentação.
-O padrão continua `review_mode = "budget"`; a calibração em `shadow` antecede ligar `convergence`
+Atualizado em 2026-12-21: por decisão do autor, o padrão em unidade regular passa a ser
+`review_mode = "convergence"` ("review inteligente"); o `/skipper doctor` explica os dois modos
+(`convergence` e `budget`) e informa que o padrão é o review inteligente. Android e etapas de
+bug sem `review_mode` explícito caem automaticamente para `"budget"` até a D18 (`convergence`
+explícito continua recusado fail closed); `shadow` segue disponível como modo opcional.
 (D15).
 **Histórico:** v1 escrita em 2026-12-21; revisada por Gemini Helium (`high`, runner Antigravity,
 somente leitura) com veredito "aprovar com ajustes"; v2 incorporou os ajustes aceitos (§8); v3
@@ -257,7 +261,7 @@ andou com disjuntor aberto; (g) rejeição de blocker (regra atual).
 [delivery]
 review_budget = 2                 # inalterado: rodadas livres
 review_extra_with_author = true   # modos budget/shadow e fallback sem árbitro
-review_mode = "budget"            # "budget" (atual) | "shadow" | "convergence"
+review_mode = "convergence"       # "convergence" (padrão) | "budget" | "shadow"
 review_hard_cap = 5               # rodadas por ciclo
 review_total_cap = 8              # rodadas por chave, somando ciclos
 ```
@@ -291,12 +295,11 @@ review_total_cap = 8              # rodadas por chave, somando ciclos
 - **D14 — Abordagem primeiro e auditoria completa a partir da 3ª rodada.** Curto-circuito de
   abordagem na rodada 1; rodada 2 estreita com tags; rodada ≥3 completa; `BLOQUEIO ESTRUTURAL` do
   corretor só com árvore limpa.
-- **D15 — Implantação.** Padrão continua `budget`. v1 só para unidade regular. O autor liga
-  `shadow` por repo; a calibração mede (1) ruído do disjuntor e taxa de rejeição de `[estrutural]`/
-  `BLOQUEIO` nas rodadas 1–2, (2) `B4` evitados pela comparação por escopo na transição estreita →
-  completa e (3) concordância do `converge` com as decisões reais do autor nas rodadas 3 que ele
-  já aprova hoje por D7. Liga `convergence` depois de revisar esses números (sugestão: ≥10 unidades
-  com ≥2 rodadas); as primeiras rodadas autônomas são auditadas pela seção Convergência do PR.
+- **D15 — Implantação.** *(Atualizada em 2026-12-21.)* Padrão em unidade regular passa a ser
+  `convergence` ("review inteligente"), com `/skipper doctor` explicando os dois modos
+  (`convergence` vs `budget`) e informando o padrão; `shadow` permanece opcional por repo.
+  Android e etapas de bug seguem fora da v1 (D18): sem `review_mode` explícito caem para `budget`
+  com aviso, e `convergence` explícito é recusado fail closed.
 
 **Decisões adiadas (fora da v1, registradas para não se perderem):**
 

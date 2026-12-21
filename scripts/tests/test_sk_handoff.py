@@ -629,6 +629,7 @@ class HandoffRenderTests(unittest.TestCase):
 
     def test_reviewer_round_uses_narrow_round_block(self):
         config = load_fixture(STANDARD_CONFIG)
+        config["delivery"]["review_mode"] = "budget"
         reviewer = sk_handoff.render_handoff(config, "reviewer")
         narrow = sk_handoff.render_handoff(config, "reviewer_round")
         self.assertIn("Audite:\n1. Cada critério aberto", reviewer)

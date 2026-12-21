@@ -39,7 +39,7 @@ def config_for(mode):
 
 class ConvergenceHandoffGoldenTests(unittest.TestCase):
     def test_budget_continua_sem_blocos_novos(self):
-        cfg = sk_config.load_config(config=FIXTURE)
+        cfg = config_for("budget")
         reviewer = sk_handoff.render_handoff(cfg, "reviewer")
         self.assertNotIn("chave-segura", reviewer)
         self.assertIn("`report-reviewer-<n>.md`.", reviewer)

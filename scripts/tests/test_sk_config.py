@@ -810,6 +810,54 @@ class ConfigTests(unittest.TestCase):
                         sk_config.load_config(repo)
                     self.assertIn(key, str(caught.exception))
 
+    def test_review_mode_default_convergence_and_android_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            regular = write_repo(tmp, '[project]\nid = "demo"\nname = "Demo"\n', name="reg")
+            cfg = sk_config.load_config(regular)
+            self.assertEqual(cfg["delivery"]["review_mode"], "convergence")
+            self.assertFalse(sk_config.has_explicit_review_mode(regular))
+
+            # Repo Android sem review_mode cai automaticamente para budget (D18).
+            android_by_plat = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo"\n\n'
+                '[delivery.by_platform]\nandroid = "android_candidate"\n',
+                name="and-plat",
+            )
+            cfg_and = sk_config.load_config(android_by_plat)
+            self.assertEqual(cfg_and["delivery"]["review_mode"], "budget")
+
+            android_table = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo"\n\n'
+                '[delivery.android]\ncandidate = ["make cand"]\n',
+                name="and-tbl",
+            )
+            cfg_tbl = sk_config.load_config(android_table)
+            self.assertEqual(cfg_tbl["delivery"]["review_mode"], "budget")
+
+            # review_mode = "convergence" explícito permanece "convergence" para o init recusar.
+            android_explicit = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo"\n\n'
+                '[delivery]\nreview_mode = "convergence"\n'
+                '[delivery.by_platform]\nandroid = "android_candidate"\n',
+                name="and-exp",
+            )
+            cfg_exp = sk_config.load_config(android_explicit)
+            self.assertEqual(cfg_exp["delivery"]["review_mode"], "convergence")
+            self.assertTrue(sk_config.has_explicit_review_mode(android_explicit))
+
+            # Legado sem review_mode com review_budget > 5 não quebra pelos caps padrão.
+            high_budget = write_repo(
+                tmp,
+                '[project]\nid = "demo"\nname = "Demo"\n\n[delivery]\nreview_budget = 6\n',
+                name="high-bud",
+            )
+            cfg_high = sk_config.load_config(high_budget)
+            self.assertEqual(cfg_high["delivery"]["review_hard_cap"], 6)
+            self.assertEqual(cfg_high["delivery"]["review_total_cap"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

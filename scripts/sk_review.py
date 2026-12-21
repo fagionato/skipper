@@ -54,7 +54,7 @@ DIAGNOSIS_KEYS = ("unit", "cause", "corrective_action", "evidence")
 RESULTS = ("approved", "changes")
 DEFAULT_BUDGET = 2
 DEFAULT_EXTRA_WITH_AUTHOR = True
-DEFAULT_REVIEW_MODE = "budget"
+DEFAULT_REVIEW_MODE = "convergence"
 REVIEW_MODES = ("budget", "shadow", "convergence")
 DEFAULT_HARD_CAP = 5
 DEFAULT_TOTAL_CAP = 8
@@ -216,6 +216,21 @@ def review_settings(config) -> dict:
 
 def review_mode(config) -> str:
     return review_settings(config)["mode"]
+
+
+def apply_state_mode(config: dict | None, state: dict | None) -> dict:
+    """Aplica `state.review_mode_override` (fallback implícito de D18) à config."""
+    base = config if isinstance(config, dict) else {}
+    override = (
+        state.get("review_mode_override") if isinstance(state, dict) else None
+    )
+    if override in REVIEW_MODES:
+        merged = dict(base)
+        delivery = dict(base.get("delivery") or {})
+        delivery["review_mode"] = override
+        merged["delivery"] = delivery
+        return merged
+    return base
 
 
 def allowed_rounds(config) -> tuple[int, ...]:
