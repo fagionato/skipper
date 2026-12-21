@@ -63,6 +63,7 @@ if __name__ == "__main__":
 
 import sk_config
 import sk_done
+import sk_review
 import sk_state
 import sk_delivery
 import sk_merge_lock
@@ -1102,9 +1103,11 @@ def cmd_review_report(ctx: Ctx, args):
     verdict = review_verdict(value)
     digest = hashlib.sha256(raw).hexdigest()
     entry = (ctx.state.get("reviews") or {}).get(ctx.unit_id)
+    cycle_no = 1
     if isinstance(entry, dict):
         cycles = entry.get("cycles") or []
         cycle = cycles[-1] if cycles and isinstance(cycles[-1], dict) else {}
+        cycle_no = cycle.get("cycle") if isinstance(cycle.get("cycle"), int) else 1
         record = next(
             (
                 item for item in cycle.get("rounds") or []
@@ -1119,7 +1122,24 @@ def cmd_review_report(ctx: Ctx, args):
                     "review_immutable",
                     f"rodada {round_no} já registrada com outro relatório; não sobrescreva",
                 )
-    dest = ctx.run_dir / f"report-reviewer-{round_no}.md"
+    dest = sk_review.report_path(ctx.run_dir, ctx.unit_id, cycle_no, round_no)
+    legacy = sk_review.legacy_report_path(ctx.run_dir, round_no)
+    if (
+        cycle_no == 1
+        and not dest.exists()
+        and legacy.is_file()
+    ):
+        # Run antigo com o nome legado: lê o existente; conteúdo diferente nunca sobrescreve.
+        try:
+            existing = legacy.read_bytes()
+        except OSError as exc:
+            raise Usage(f"não foi possível ler {legacy}: {exc}") from exc
+        if existing != raw:
+            raise Fail(
+                "review_immutable",
+                f"{legacy.name} já existe com outro conteúdo; não sobrescreva",
+            )
+        dest = legacy
     if dest.exists():
         try:
             existing = dest.read_bytes()
@@ -1130,13 +1150,14 @@ def cmd_review_report(ctx: Ctx, args):
                 "review_immutable",
                 f"{dest.name} já existe com outro conteúdo; não sobrescreva",
             )
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".tmp")
-        tmp.write_bytes(raw)
-        os.replace(tmp, dest)
-    except OSError as exc:
-        raise Usage(f"não foi possível gravar {dest}: {exc}") from exc
+    else:
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(dest.name + ".tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, dest)
+        except OSError as exc:
+            raise Usage(f"não foi possível gravar {dest}: {exc}") from exc
     result = "approved" if verdict == "APROVAR" else "changes"
     ctx.log(f"relatório da rodada {round_no} salvo em {dest} (veredito {verdict})")
     ctx.out(

@@ -48,6 +48,50 @@ DIAGNOSIS_KEYS = ("unit", "cause", "corrective_action", "evidence")
 RESULTS = ("approved", "changes")
 DEFAULT_BUDGET = 2
 DEFAULT_EXTRA_WITH_AUTHOR = True
+
+
+def safe_review_key(value) -> str:
+    """Converte a chave de revisão em slug seguro e injetivo para nome de arquivo.
+
+    Somente `[A-Za-z0-9.-]` fica literal; qualquer outro caractere (inclusive `_`, `#` e
+    separadores) vira `_u<hex>_`. Como `_` literal é sempre escapado, duas chaves distintas
+    nunca produzem o mesmo arquivo (ex.: `BUG-001#E1` -> `BUG-001_u23_E1`).
+    """
+    text = str(value or "").strip()
+    if not text:
+        raise ReviewError("review_key", "chave de revisão vazia")
+    parts = []
+    for char in text:
+        if char.isascii() and (char.isalnum() or char in ".-"):
+            parts.append(char)
+        else:
+            parts.append(f"_u{ord(char):x}_")
+    return "".join(parts)
+
+
+def report_filename(key, cycle: int, round_no: int) -> str:
+    """Nome versionado do relatório: `report-reviewer-<chave>-c<ciclo>-r<rodada>.md`."""
+    return f"report-reviewer-{safe_review_key(key)}-c{int(cycle)}-r{int(round_no)}.md"
+
+
+def report_path(run_dir, key, cycle: int, round_no: int) -> Path:
+    return Path(run_dir) / report_filename(key, cycle, round_no)
+
+
+def legacy_report_path(run_dir, round_no: int) -> Path:
+    """Nome legado (sem chave/ciclo) lido apenas em runs antigos quando o novo não existe."""
+    return Path(run_dir) / f"report-reviewer-{int(round_no)}.md"
+
+
+def resolve_report_path(run_dir, key, cycle: int, round_no: int):
+    """Resolve o relatório existente: nome versionado primeiro, legado como fallback."""
+    new = report_path(run_dir, key, cycle, round_no)
+    if new.is_file():
+        return new
+    legacy = legacy_report_path(run_dir, round_no)
+    if legacy.is_file():
+        return legacy
+    return None
 # D7: retomar ("continue", "pode seguir") nunca é aprovação de rodada extra.
 CONTINUATION_ANSWERS = {
     "continue",
