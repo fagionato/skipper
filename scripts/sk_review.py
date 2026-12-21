@@ -1267,30 +1267,381 @@ def _plan_round(cycle: dict, budget: int, extra: bool, approval: str, evidence: 
     )
 
 
-def precheck(
+STRUCTURAL_OPTIONS = (
+    "1. Reimplementar em branch nova a partir da base, com o diagnóstico no briefing "
+    "(recomendado; tentativa anterior preservada intacta na branch antiga)",
+    "2. Reimplementar a partir de um SHA da própria unidade (ancestral do HEAD e posterior à base)",
+    "3. Seguir corrigindo (converte em LOCAL; vale como uma rodada de auditoria completa)",
+    "4. Ajustar a unidade/critério e voltar ao pré-voo",
+)
+
+
+def profile_has_arbiter(state: dict) -> bool:
+    profile = state.get("profile") if isinstance(state, dict) else None
+    roles = profile.get("roles") if isinstance(profile, dict) else None
+    if not isinstance(roles, dict):
+        return False
+    return any(isinstance(roles.get(name), dict) for name in ("arbiter", "arbiter_risk"))
+
+
+def structural_waiting(
+    unit_key: str,
+    cycle: dict | None,
+    *,
+    breaker: dict | None = None,
+    question: str | None = None,
+    diagnosis=None,
+    now: str | None = None,
+    extra=None,
+) -> dict:
+    diagnosis_text = (
+        json.dumps(diagnosis, ensure_ascii=False) if diagnosis is not None else "sem diagnóstico"
+    )
+    text = question or (
+        f"Disjuntor estrutural aberto em {unit_key} (ciclo "
+        f"{(cycle or {}).get('cycle')}). Decida explicitamente: LOCAL (fechar e liberar +1 rodada "
+        f"de auditoria completa), ESTRUTURAL (reimplementar em novo ciclo; exige "
+        f"--diagnosis-file no resume) ou ABORT. Diagnóstico: {diagnosis_text}. Opções: "
+        + "; ".join(STRUCTURAL_OPTIONS)
+        + ". Nada de reset --hard, force-push ou troca automática de modelo."
+    )
+    waiting = {
+        "reason": "structural",
+        "questions": [text],
+        "checklist": [],
+        "options": list(STRUCTURAL_OPTIONS),
+        "unit": unit_key,
+        "cycle": (cycle or {}).get("cycle"),
+        "breaker_id": breaker.get("id") if isinstance(breaker, dict) else None,
+        "since": now,
+    }
+    if diagnosis is not None:
+        waiting["diagnosis"] = diagnosis
+    if extra:
+        waiting.update(extra)
+    return waiting
+
+
+def _actual_head_for_unit(state: dict, unit_id: str, worktree: str | None = None):
+    unit = None
+    for item in state.get("queue", []):
+        if isinstance(item, dict) and item.get("id") == unit_id:
+            unit = item
+            break
+    wt = worktree or ((unit or {}).get("worktree"))
+    if not isinstance(wt, str) or not wt.strip() or not Path(wt).is_dir():
+        return None
+    proc = _git_proc(wt, "rev-parse", "HEAD")
+    if proc is None or proc.returncode != 0:
+        return None
+    value = (proc.stdout or "").strip()
+    return value or None
+
+
+def _mark_head_drift(breaker: dict, actual_head: str | None, now: str) -> bool:
+    if not isinstance(breaker, dict):
+        return False
+    recorded = breaker.get("head_sha")
+    if not actual_head or not recorded:
+        return bool(breaker.get("head_drifted"))
+    if actual_head != recorded:
+        if not breaker.get("head_drifted"):
+            breaker["head_drifted"] = True
+            breaker["head_drifted_at"] = now
+            breaker["head_at_drift"] = actual_head
+        return True
+    return bool(breaker.get("head_drifted"))
+
+
+def _local_grant_for(cycle: dict, round_no: int):
+    grants = cycle.get("local_grants") if isinstance(cycle, dict) else None
+    if not isinstance(grants, list):
+        return None
+    for grant in grants:
+        if (
+            isinstance(grant, dict)
+            and grant.get("round") == round_no
+            and not grant.get("used")
+        ):
+            return grant
+    return None
+
+
+def _valid_convergence_ticket(cycle: dict, next_round: int, head: str | None):
+    if not head:
+        return None
+    tickets = cycle.get("convergence_tickets") if isinstance(cycle, dict) else None
+    if not isinstance(tickets, list):
+        return None
+    used = _used(cycle)
+    for ticket in reversed(tickets):
+        if not isinstance(ticket, dict):
+            continue
+        if ticket.get("converge") is not True or ticket.get("head_sha") != head:
+            continue
+        if ticket.get("next_round") == next_round:
+            return ticket
+        if ticket.get("next_round") is None and ticket.get("round") == used:
+            return ticket
+    return None
+
+
+def _plan_round_convergence(
     state: dict,
     unit_id: str,
+    entry: dict,
+    cycle: dict,
     config,
+    settings: dict,
     now: str,
     *,
-    key: str | None = None,
-    legacy_rounds: int | None = None,
-    author_approval=None,
-    meta: dict | None = None,
+    key: str,
+    author_approval,
+    head_sha,
+    mutate: bool,
 ) -> dict:
-    """Confere se a próxima rodada seria permitida sem reservá-la."""
-    _, entry = _entry(
-        state, unit_id, now, key=key, legacy_rounds=legacy_rounds, meta=meta
-    )
-    budget, extra = budget_settings(config)
-    cycle = _cycle(entry)
-    open_round = _open_round(cycle)
-    if open_round:
+    review_key = key or unit_id
+    budget = settings["budget"]
+    extra = settings["extra_with_author"]
+    hard_cap = settings["hard_cap"]
+    total_cap = settings["total_cap"]
+    used = _used(cycle)
+    next_round = used + 1
+    total_used = sum(_used(item) for item in entry.get("cycles", []) if isinstance(item, dict))
+    evidence = {
+        "budget": budget,
+        "extra_with_author": extra,
+        "used": used,
+        "cycle": cycle["cycle"],
+        "review_mode": "convergence",
+        "review_hard_cap": hard_cap,
+        "review_total_cap": total_cap,
+        "total_used_key": total_used,
+    }
+    if next_round > hard_cap or total_used >= total_cap:
         raise ReviewError(
-            "review_open",
-            f"rodada {open_round['round']} ainda aberta (status {open_round['status']}); "
-            "conclua ou cancele antes de reservar outra",
+            "review_limit",
+            f"teto de revisão esgotado em convergence (rodada {next_round} > hard_cap "
+            f"{hard_cap} ou chave {total_used + 1} > total_cap {total_cap}); novo ciclo "
+            "exige resume com diagnóstico estruturado",
+            evidence=evidence,
         )
+    approval = (author_approval or "").strip()
+    actual_head = head_sha or _actual_head_for_unit(state, unit_id)
+    arbiter = profile_has_arbiter(state)
+    open_breakers_list = open_breakers(cycle)
+    if open_breakers_list:
+        breaker = open_breakers_list[-1]
+        drifted = _mark_head_drift(breaker, actual_head, now)
+        if drifted and not mutate:
+            breaker = dict(breaker)
+            breaker["head_drifted"] = True
+        signals = ",".join(breaker.get("signals") or [])
+        if drifted:
+            waiting = structural_waiting(
+                review_key,
+                cycle,
+                breaker=breaker,
+                now=now,
+                question=(
+                    f"Disjuntor {breaker.get('id')} aberto em {review_key} e o HEAD andou "
+                    f"desde {breaker.get('head_sha')}: fechamento exige decisão do autor "
+                    "(LOCAL | ESTRUTURAL | ABORT); árbitro LOCAL não fecha. Opções: "
+                    + "; ".join(STRUCTURAL_OPTIONS)
+                ),
+            )
+            raise ReviewError(
+                "review_breaker_open",
+                f"{review_key}: disjuntor aberto ({signals}) e HEAD andou; aguardando decisão "
+                "do autor",
+                waiting_structural=True,
+                waiting=waiting,
+                breaker_id=breaker.get("id"),
+                head_drifted=True,
+                persist_state=True,
+            )
+        if not arbiter:
+            waiting = structural_waiting(
+                review_key, cycle, breaker=breaker, now=now
+            )
+            raise ReviewError(
+                "review_breaker_open",
+                f"{review_key}: disjuntor aberto ({signals}) sem árbitro no perfil; "
+                "aguardando decisão do autor",
+                waiting_structural=True,
+                waiting=waiting,
+                breaker_id=breaker.get("id"),
+                persist_state=True,
+            )
+        raise ReviewError(
+            "review_breaker_open",
+            f"{review_key}: disjuntor aberto ({signals}); rode a revisão estrutural "
+            "(arbiter_structural) e registre o veredito LOCAL|ESTRUTURAL|AUTOR antes de "
+            "reservar a rodada",
+            structural_review=True,
+            breaker_id=breaker.get("id"),
+            persist_state=True,
+        )
+
+    grant = _local_grant_for(cycle, next_round)
+    if grant is not None:
+        return {
+            "round": next_round,
+            "extra_author": False,
+            "author_approval": None,
+            "question_id": None,
+            "released_by_local": True,
+            "forced_audit_mode": "full",
+            "grant": grant,
+            "released_by_convergence": False,
+            "convergence_ticket_id": None,
+            "review_mode": "convergence",
+        }
+
+    if next_round <= budget:
+        if approval:
+            raise ReviewError(
+                "review_scope",
+                "aprovação do autor só vale para rodada além do orçamento",
+            )
+        return {
+            "round": next_round,
+            "extra_author": False,
+            "author_approval": None,
+            "question_id": None,
+            "released_by_local": False,
+            "forced_audit_mode": None,
+            "grant": None,
+            "released_by_convergence": False,
+            "convergence_ticket_id": None,
+            "review_mode": "convergence",
+        }
+
+    if not arbiter:
+        if extra:
+            if not approval:
+                raise ReviewError(
+                    "review_approval_required",
+                    f"a rodada {next_round} de {review_key} está além do orçamento ({budget}) "
+                    "e exige pergunta dedicada review_extra respondida via resume "
+                    "(--author-approved com o texto literal da resposta)",
+                    evidence={**evidence, "requires_author_approval": True},
+                )
+            validated = validate_extra_approval(
+                state,
+                unit_id,
+                next_round,
+                approval,
+                key=review_key,
+                cycle=cycle["cycle"],
+            )
+            return {
+                "round": next_round,
+                "extra_author": True,
+                "author_approval": approval,
+                "question_id": validated["question_id"],
+                "released_by_local": False,
+                "forced_audit_mode": None,
+                "grant": None,
+                "released_by_convergence": False,
+                "convergence_ticket_id": None,
+                "review_mode": "convergence",
+            }
+        raise ReviewError(
+            "review_limit",
+            f"orçamento de revisão esgotado ({budget} sem extra); rodada {next_round} "
+            "não é permitida",
+            evidence=evidence,
+        )
+
+    ticket = _valid_convergence_ticket(cycle, next_round, actual_head)
+    if (
+        ticket is None
+        and mutate
+        and not any(
+            item.get("round") == next_round
+            and any(sig == "B4" for sig in item.get("signals") or [])
+            for item in cycle.get("breakers") or []
+            if isinstance(item, dict)
+        )
+    ):
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B4",
+            next_round,
+            now,
+            key=key,
+            head_sha=actual_head,
+            detail=(
+                f"rodada {next_round} além do orçamento sem convergência válida para o "
+                f"HEAD {str(actual_head or '?')[:12]}"
+            ),
+        )
+    if ticket is not None:
+        if approval:
+            raise ReviewError(
+                "review_scope",
+                "rodada liberada por convergência não usa --author-approved",
+            )
+        return {
+            "round": next_round,
+            "extra_author": False,
+            "author_approval": None,
+            "question_id": None,
+            "released_by_local": False,
+            "forced_audit_mode": None,
+            "grant": None,
+            "released_by_convergence": True,
+            "convergence_ticket_id": ticket.get("ticket_id"),
+            "review_mode": "convergence",
+        }
+    open_now = open_breakers(cycle)
+    breaker = open_now[-1] if open_now else None
+    raise ReviewError(
+        "review_breaker_open",
+        f"{review_key}: rodada {next_round} além do orçamento sem ticket de convergência "
+        f"válido para o HEAD {str(actual_head or '?')[:12]}; B4 aberto — revisão estrutural "
+        "necessária",
+        structural_review=True,
+        signal="B4",
+        breaker_id=breaker.get("id") if isinstance(breaker, dict) else None,
+        persist_state=mutate,
+        convergence_ticket=None,
+    )
+
+
+def _plan_round_dispatch(
+    state,
+    unit_id,
+    entry,
+    cycle,
+    config,
+    now,
+    *,
+    key,
+    author_approval,
+    head_sha,
+    mutate,
+):
+    settings = review_settings(config)
+    if settings["mode"] == "convergence":
+        return _plan_round_convergence(
+            state,
+            unit_id,
+            entry,
+            cycle,
+            config,
+            settings,
+            now,
+            key=key,
+            author_approval=author_approval,
+            head_sha=head_sha,
+            mutate=mutate,
+        )
+    budget = settings["budget"]
+    extra = settings["extra_with_author"]
     approval = (author_approval or "").strip()
     used = _used(cycle)
     evidence = {
@@ -1314,16 +1665,73 @@ def precheck(
         )
         question_id = validated["question_id"]
     return {
-        "unit": unit_id,
-        "key": key or unit_id,
-        "cycle": cycle["cycle"],
         "round": round_no,
-        "budget": budget,
-        "extra_with_author": extra,
-        "used": used,
-        "extra_author_round": extra_author,
+        "extra_author": extra_author,
         "author_approval": approval if extra_author else None,
-        "author_approval_question_id": question_id,
+        "question_id": question_id,
+        "released_by_local": False,
+        "forced_audit_mode": None,
+        "grant": None,
+        "released_by_convergence": False,
+        "convergence_ticket_id": None,
+        "review_mode": settings["mode"],
+    }
+
+
+def precheck(
+    state: dict,
+    unit_id: str,
+    config,
+    now: str,
+    *,
+    key: str | None = None,
+    legacy_rounds: int | None = None,
+    author_approval=None,
+    meta: dict | None = None,
+) -> dict:
+    """Confere se a próxima rodada seria permitida sem reservá-la."""
+    _, entry = _entry(
+        state, unit_id, now, key=key, legacy_rounds=legacy_rounds, meta=meta
+    )
+    settings = review_settings(config)
+    cycle = _cycle(entry)
+    open_round = _open_round(cycle)
+    if open_round:
+        raise ReviewError(
+            "review_open",
+            f"rodada {open_round['round']} ainda aberta (status {open_round['status']}); "
+            "conclua ou cancele antes de reservar outra",
+        )
+    used = _used(cycle)
+    review_key = key or unit_id
+    plan = _plan_round_dispatch(
+        state,
+        unit_id,
+        entry,
+        cycle,
+        config,
+        now,
+        key=review_key,
+        author_approval=author_approval,
+        head_sha=None,
+        mutate=False,
+    )
+    return {
+        "unit": unit_id,
+        "key": review_key,
+        "cycle": cycle["cycle"],
+        "round": plan["round"],
+        "budget": settings["budget"],
+        "extra_with_author": settings["extra_with_author"],
+        "used": used,
+        "extra_author_round": plan["extra_author"],
+        "author_approval": plan["author_approval"],
+        "author_approval_question_id": plan["question_id"],
+        "released_by_local": plan["released_by_local"],
+        "forced_audit_mode": plan["forced_audit_mode"],
+        "released_by_convergence": plan["released_by_convergence"],
+        "convergence_ticket_id": plan["convergence_ticket_id"],
+        "review_mode": plan["review_mode"],
     }
 
 
@@ -1344,7 +1752,7 @@ def begin(
         state, unit_id, now, key=key, legacy_rounds=legacy_rounds, meta=meta
     )
     review_key = key or unit_id
-    budget, extra = budget_settings(config)
+    settings = review_settings(config)
     cycle = _cycle(entry)
     open_round = _open_round(cycle)
     if open_round:
@@ -1353,28 +1761,28 @@ def begin(
             f"rodada {open_round['round']} ainda aberta (status {open_round['status']}); "
             "conclua ou cancele antes de reservar outra",
         )
-    approval = (author_approval or "").strip()
     used = _used(cycle)
-    evidence = {
-        "budget": budget,
-        "extra_with_author": extra,
-        "used": used,
-        "cycle": cycle["cycle"],
-    }
-    round_no, extra_author, approval = _plan_round(
-        cycle, budget, extra, approval, evidence
+    plan = _plan_round_dispatch(
+        state,
+        unit_id,
+        entry,
+        cycle,
+        config,
+        now,
+        key=review_key,
+        author_approval=author_approval,
+        head_sha=head_sha,
+        mutate=True,
     )
-    question_id = None
-    if extra_author:
-        validated = validate_extra_approval(
-            state,
-            unit_id,
-            round_no,
-            approval,
-            key=review_key,
-            cycle=cycle["cycle"],
-        )
-        question_id = validated["question_id"]
+    round_no = plan["round"]
+    extra_author = plan["extra_author"]
+    approval = plan["author_approval"]
+    question_id = plan["question_id"]
+    grant = plan.get("grant")
+    if isinstance(grant, dict):
+        grant["used"] = True
+        grant["used_at"] = now
+        grant["round_used"] = round_no
     record = {
         "round": round_no,
         "cycle": cycle["cycle"],
@@ -1391,6 +1799,11 @@ def begin(
         "author_approval": approval if extra_author else None,
         "author_approval_question_id": question_id,
         "question_id": question_id,
+        "released_by_local": bool(plan.get("released_by_local")),
+        "forced_audit_mode": plan.get("forced_audit_mode"),
+        "released_by_convergence": bool(plan.get("released_by_convergence")),
+        "convergence_ticket_id": plan.get("convergence_ticket_id"),
+        "review_mode": settings["mode"],
     }
     cycle.setdefault("rounds", []).append(record)
     # O contador legado da unidade só vale para a revisão regular não Android; etapas
@@ -1409,11 +1822,16 @@ def begin(
         "key": review_key,
         "cycle": cycle["cycle"],
         "round": round_no,
-        "budget": budget,
-        "extra_with_author": extra,
+        "budget": settings["budget"],
+        "extra_with_author": settings["extra_with_author"],
         "used": used + 1,
         "extra_author_round": extra_author,
         "author_approval_question_id": question_id,
+        "released_by_local": bool(plan.get("released_by_local")),
+        "forced_audit_mode": plan.get("forced_audit_mode"),
+        "released_by_convergence": bool(plan.get("released_by_convergence")),
+        "convergence_ticket_id": plan.get("convergence_ticket_id"),
+        "review_mode": settings["mode"],
     }
 
 
@@ -2275,6 +2693,582 @@ def structural_block(
         "mode": mode,
         "breaker": breakers[-1] if breakers else None,
         "payload": payload,
+    }
+
+
+def parse_arbiter_verdict_text(text: str):
+    raw = (text or "").strip()
+    if not raw:
+        raise ReviewError("arbiter_verdict_malformed", "saída do árbitro vazia")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        fenced = re.search(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", raw, re.S)
+        candidate = fenced.group(1) if fenced else raw
+        if not fenced:
+            start = candidate.find("{")
+            end = candidate.rfind("}")
+            if start >= 0 and end > start:
+                candidate = candidate[start : end + 1]
+        try:
+            data = json.loads(candidate)
+        except ValueError as exc:
+            raise ReviewError(
+                "arbiter_verdict_malformed",
+                f"JSON do árbitro inválido: {exc}",
+            ) from exc
+    if not isinstance(data, dict):
+        raise ReviewError(
+            "arbiter_verdict_malformed",
+            "resposta do árbitro deve ser um objeto JSON",
+        )
+    return data
+
+
+def _arbiter_evidence(value) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return False
+
+
+def validate_arbiter_verdict(payload, requested: str | None = None) -> dict:
+    if not isinstance(payload, dict):
+        raise ReviewError(
+            "arbiter_verdict_malformed",
+            "veredito do árbitro deve ser um objeto JSON",
+        )
+    raw = payload.get("verdict", payload.get("veredito"))
+    if not isinstance(raw, str):
+        raise ReviewError(
+            "arbiter_verdict_malformed",
+            "veredito do árbitro sem campo 'verdict' (LOCAL|ESTRUTURAL|AUTOR)",
+        )
+    verdict = raw.strip().upper()
+    if verdict not in ("LOCAL", "ESTRUTURAL", "AUTOR"):
+        raise ReviewError(
+            "arbiter_verdict_malformed",
+            f"veredito do árbitro inválido: {raw!r} (esperado LOCAL|ESTRUTURAL|AUTOR)",
+        )
+    if requested:
+        requested_norm = str(requested).strip().upper()
+        if requested_norm != verdict:
+            raise ReviewError(
+                "arbiter_verdict_malformed",
+                f"--verdict {requested_norm} difere do JSON do árbitro ({verdict})",
+            )
+    evidence = payload.get("evidence")
+    if verdict == "ESTRUTURAL":
+        diagnosis = payload.get("diagnosis")
+        if not isinstance(diagnosis, dict):
+            diagnosis = payload
+        normalized_diag = {}
+        for field in ("cause", "corrective_action", "approach"):
+            value = diagnosis.get(field, payload.get(field))
+            if not isinstance(value, str) or not value.strip():
+                raise ReviewError(
+                    "arbiter_verdict_malformed",
+                    f"veredito ESTRUTURAL exige diagnóstico.{field} como texto não vazio",
+                )
+            normalized_diag[field] = value.strip()
+        diag_evidence = diagnosis.get("evidence", evidence)
+        if not _arbiter_evidence(diag_evidence):
+            raise ReviewError(
+                "arbiter_verdict_malformed",
+                "veredito ESTRUTURAL exige diagnóstico.evidence não vazio",
+            )
+        if isinstance(diag_evidence, str):
+            diag_evidence = diag_evidence.strip()
+        normalized_diag["evidence"] = diag_evidence
+        return_point = diagnosis.get("return_point", payload.get("return_point"))
+        if return_point is not None:
+            if not isinstance(return_point, str) or not return_point.strip():
+                raise ReviewError(
+                    "arbiter_verdict_malformed",
+                    "diagnóstico.return_point deve ser texto não vazio ou null",
+                )
+            normalized_diag["return_point"] = return_point.strip()
+        return {
+            "verdict": verdict,
+            "evidence": (
+                evidence.strip() if isinstance(evidence, str) else diag_evidence
+            ),
+            "diagnosis": normalized_diag,
+        }
+    if not _arbiter_evidence(evidence):
+        raise ReviewError(
+            "arbiter_verdict_malformed",
+            f"veredito {verdict} exige 'evidence' não vazio",
+        )
+    return {
+        "verdict": verdict,
+        "evidence": evidence.strip() if isinstance(evidence, str) else evidence,
+    }
+
+
+def apply_structural_verdict(
+    state: dict,
+    unit_id: str,
+    config,
+    payload,
+    now: str,
+    *,
+    key: str | None = None,
+    worktree: str | None = None,
+    breaker_id: str | None = None,
+    requested: str | None = None,
+) -> dict:
+    mode = review_mode(config)
+    if mode not in ("shadow", "convergence"):
+        raise ReviewError(
+            "review_mode",
+            "veredito estrutural do árbitro só existe nos modos shadow/convergence",
+        )
+    normalized = validate_arbiter_verdict(payload, requested)
+    unit = _unit(state, unit_id)
+    review_key = key or unit_id
+    entry = (state.get("reviews") or {}).get(review_key)
+    if not isinstance(entry, dict) or not entry.get("cycles"):
+        raise ReviewError(
+            "review_breaker", f"{review_key}: nenhum ciclo de revisão registrado"
+        )
+    cycle = entry["cycles"][-1]
+    shadow = mode == "shadow"
+    breakers = (
+        cycle.get("shadow_breakers") if shadow else cycle.get("breakers")
+    )
+    open_list = [
+        item
+        for item in breakers or []
+        if isinstance(item, dict)
+        and not item.get("closed_at")
+        and not item.get("closed_by")
+    ]
+    if breaker_id:
+        matching = [item for item in open_list if item.get("id") == breaker_id]
+        if not matching:
+            all_matching = [
+                item for item in breakers or []
+                if isinstance(item, dict) and item.get("id") == breaker_id
+            ]
+            if all_matching:
+                raise ReviewError(
+                    "review_breaker",
+                    f"disjuntor {breaker_id} não está aberto",
+                )
+            raise ReviewError(
+                "review_breaker", f"disjuntor {breaker_id!r} não existe no ciclo"
+            )
+        breaker = matching[-1]
+    else:
+        if not open_list:
+            raise ReviewError(
+                "review_breaker",
+                f"{review_key}: nenhum disjuntor aberto no ciclo {cycle.get('cycle')}",
+            )
+        breaker = open_list[-1]
+    actual_head = _actual_head_for_unit(state, unit_id, worktree)
+    drifted = _mark_head_drift(breaker, actual_head, now)
+    verdict = normalized["verdict"]
+    breaker["arbiter_evidence"] = normalized.get("evidence")
+    breaker["arbiter_verdict_at"] = now
+    if shadow:
+        breaker["verdict"] = verdict
+        if verdict == "LOCAL":
+            breaker["closed_by"] = "arbiter"
+            breaker["closed_at"] = now
+        elif verdict == "ESTRUTURAL":
+            breaker["diagnosis"] = normalized["diagnosis"]
+        return {
+            "unit": unit_id,
+            "key": review_key,
+            "cycle": cycle.get("cycle"),
+            "breaker_id": breaker.get("id"),
+            "verdict": verdict,
+            "closed": verdict == "LOCAL",
+            "mode": "shadow",
+            "status": "running",
+            "shadow": True,
+        }
+    if verdict == "LOCAL":
+        if drifted:
+            breaker["verdict"] = "LOCAL"
+            breaker["requires_author"] = True
+            waiting = structural_waiting(
+                review_key,
+                cycle,
+                breaker=breaker,
+                now=now,
+                question=(
+                    f"HEAD andou desde o disjuntor {breaker.get('id')} em {review_key}: "
+                    "árbitro LOCAL não fecha; decisão do autor necessária (LOCAL | ESTRUTURAL | "
+                    "ABORT). Opções: " + "; ".join(STRUCTURAL_OPTIONS)
+                ),
+                extra={"head_drifted": True},
+            )
+            return {
+                "unit": unit_id,
+                "key": review_key,
+                "cycle": cycle.get("cycle"),
+                "breaker_id": breaker.get("id"),
+                "verdict": "LOCAL",
+                "closed": False,
+                "head_drifted": True,
+                "status": "waiting_user",
+                "waiting": waiting,
+            }
+        prior = [
+            item
+            for item in cycle.get("breakers") or []
+            if isinstance(item, dict)
+            and item is not breaker
+            and (item.get("closed_at") or item.get("closed_by"))
+        ]
+        round_record = _find_round(cycle, breaker.get("round"))
+        already_exempt = any(
+            item.get("r1_local_exempt")
+            for item in cycle.get("breakers") or []
+            if isinstance(item, dict)
+        )
+        exempt = bool(
+            not prior
+            and "B1" in (breaker.get("signals") or [])
+            and breaker.get("round") == 1
+            and isinstance(round_record, dict)
+            and round_record.get("short_circuit") is True
+            and not already_exempt
+        )
+        if prior:
+            breaker["verdict"] = "LOCAL"
+            breaker["requires_author"] = True
+            waiting = structural_waiting(
+                review_key,
+                cycle,
+                breaker=breaker,
+                now=now,
+                question=(
+                    f"Segundo disjuntor no ciclo {cycle.get('cycle')} de {review_key} "
+                    f"({','.join(breaker.get('signals') or [])}): LOCAL não fecha sozinho; "
+                    "decisão do autor necessária (LOCAL | ESTRUTURAL | ABORT). Opções: "
+                    + "; ".join(STRUCTURAL_OPTIONS)
+                ),
+            )
+            return {
+                "unit": unit_id,
+                "key": review_key,
+                "cycle": cycle.get("cycle"),
+                "breaker_id": breaker.get("id"),
+                "verdict": "LOCAL",
+                "closed": False,
+                "requires_author": True,
+                "status": "waiting_user",
+                "waiting": waiting,
+            }
+        breaker.update(
+            verdict="LOCAL", closed_by="arbiter", closed_at=now
+        )
+        if exempt:
+            breaker["r1_local_exempt"] = True
+        grant_round = _used(cycle) + 1
+        grants = cycle.setdefault("local_grants", [])
+        if not isinstance(grants, list):
+            grants = []
+            cycle["local_grants"] = grants
+        grants.append(
+            {
+                "round": grant_round,
+                "breaker_id": breaker.get("id"),
+                "granted_by": "arbiter",
+                "granted_at": now,
+                "used": False,
+            }
+        )
+        breaker["grant_round"] = grant_round
+        return {
+            "unit": unit_id,
+            "key": review_key,
+            "cycle": cycle.get("cycle"),
+            "breaker_id": breaker.get("id"),
+            "verdict": "LOCAL",
+            "closed": True,
+            "closed_by": "arbiter",
+            "r1_local_exempt": exempt,
+            "grant_round": grant_round,
+            "release_full_round": True,
+            "status": "running",
+        }
+    if verdict == "ESTRUTURAL":
+        diagnosis = normalized["diagnosis"]
+        breaker["verdict"] = "ESTRUTURAL"
+        breaker["diagnosis"] = diagnosis
+        diagnoses = cycle.setdefault("structural_diagnoses", [])
+        if not isinstance(diagnoses, list):
+            diagnoses = []
+            cycle["structural_diagnoses"] = diagnoses
+        diagnoses.append(
+            {
+                "breaker_id": breaker.get("id"),
+                "round": breaker.get("round"),
+                "diagnosis": diagnosis,
+                "at": now,
+            }
+        )
+        waiting = structural_waiting(
+            review_key,
+            cycle,
+            breaker=breaker,
+            diagnosis=diagnosis,
+            now=now,
+            extra={"arbiter_verdict": "ESTRUTURAL"},
+        )
+        return {
+            "unit": unit_id,
+            "key": review_key,
+            "cycle": cycle.get("cycle"),
+            "breaker_id": breaker.get("id"),
+            "verdict": "ESTRUTURAL",
+            "closed": False,
+            "diagnosis": diagnosis,
+            "status": "waiting_user",
+            "waiting": waiting,
+        }
+    breaker["verdict"] = "AUTOR"
+    waiting = structural_waiting(
+        review_key,
+        cycle,
+        breaker=breaker,
+        now=now,
+        question=(
+            f"Árbitro estrutural devolveu AUTOR em {review_key} (disjuntor "
+            f"{breaker.get('id')}): decisão do autor necessária (LOCAL | ESTRUTURAL | ABORT). "
+            f"Análise do árbitro: {normalized.get('evidence')}. Opções: "
+            + "; ".join(STRUCTURAL_OPTIONS)
+        ),
+        extra={
+            "arbiter_verdict": "AUTOR",
+            "arbiter_evidence": normalized.get("evidence"),
+        },
+    )
+    return {
+        "unit": unit_id,
+        "key": review_key,
+        "cycle": cycle.get("cycle"),
+        "breaker_id": breaker.get("id"),
+        "verdict": "AUTOR",
+        "closed": False,
+        "status": "waiting_user",
+        "waiting": waiting,
+        "arbiter_evidence": normalized.get("evidence"),
+    }
+
+
+def parse_author_structural_decision(text: str) -> dict:
+    raw = (text or "").strip()
+    if not raw:
+        raise ReviewError("review_structural", "resposta do autor vazia")
+    payload = None
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            payload = parsed
+    except ValueError:
+        payload = None
+    candidate = None
+    if payload is not None:
+        for key in ("decision", "verdict", "answer", "option", "action"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                candidate = value.strip().upper()
+                break
+    if candidate is None:
+        matches = set(
+            re.findall(r"\b(LOCAL|ESTRUTURAL|ABORT)\b", raw.upper())
+        )
+        if not matches:
+            raise ReviewError(
+                "review_structural",
+                "resposta do autor deve conter decisão explícita LOCAL, ESTRUTURAL ou ABORT",
+            )
+        if len(matches) > 1:
+            raise ReviewError(
+                "review_structural",
+                "resposta do autor ambígua: cite exatamente uma de LOCAL, ESTRUTURAL ou ABORT",
+            )
+        candidate = next(iter(matches))
+    if candidate not in ("LOCAL", "ESTRUTURAL", "ABORT"):
+        raise ReviewError(
+            "review_structural",
+            f"decisão inválida do autor: {candidate!r} (esperado LOCAL|ESTRUTURAL|ABORT)",
+        )
+    return {
+        "decision": candidate,
+        "payload": payload or {},
+        "raw": raw,
+    }
+
+
+def validate_return_point(
+    state: dict,
+    unit_id: str,
+    return_point: str,
+    *,
+    worktree: str | None = None,
+) -> str:
+    value = str(return_point or "").strip()
+    if not value:
+        raise ReviewError(
+            "review_structural", "return_point vazio na decisão do autor"
+        )
+    unit = None
+    for item in state.get("queue", []):
+        if isinstance(item, dict) and item.get("id") == unit_id:
+            unit = item
+            break
+    wt = worktree or ((unit or {}).get("worktree"))
+    if not isinstance(wt, str) or not wt.strip() or not Path(wt).is_dir():
+        raise ReviewError(
+            "review_structural", f"{unit_id}: worktree ausente para validar return_point"
+        )
+    resolve = _git_proc(wt, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
+    if resolve is None or resolve.returncode != 0:
+        raise ReviewError(
+            "review_structural", f"return_point {value!r} não é um commit válido"
+        )
+    sha = (resolve.stdout or "").strip()
+    head_proc = _git_proc(wt, "rev-parse", "HEAD")
+    if head_proc is None or head_proc.returncode != 0:
+        raise ReviewError("review_structural", "git rev-parse HEAD falhou")
+    head = (head_proc.stdout or "").strip()
+    anc = _git_proc(wt, "merge-base", "--is-ancestor", sha, head)
+    if anc is None or anc.returncode != 0:
+        raise ReviewError(
+            "review_structural",
+            f"return_point {value!r} não é ancestral do HEAD da unidade",
+        )
+    base = str((unit or {}).get("base_main") or "").strip()
+    if not base:
+        origin = _git_proc(wt, "rev-parse", "--verify", "-q", "origin/main")
+        if origin is not None and origin.returncode == 0:
+            base = "origin/main"
+    if base:
+        base_proc = _git_proc(wt, "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
+        if base_proc is not None and base_proc.returncode == 0:
+            base_sha = (base_proc.stdout or "").strip()
+            if sha == base_sha:
+                raise ReviewError(
+                    "review_structural",
+                    f"return_point {value!r} não é posterior à base da unidade",
+                )
+            after = _git_proc(wt, "merge-base", "--is-ancestor", base_sha, sha)
+            if after is None or after.returncode != 0:
+                raise ReviewError(
+                    "review_structural",
+                    f"return_point {value!r} é anterior à base da unidade ({base})",
+                )
+    return sha
+
+
+def resume_structural(
+    state: dict,
+    unit_id: str,
+    review_key: str,
+    answer_text: str,
+    diagnosis,
+    now: str,
+    *,
+    worktree: str | None = None,
+    diagnosis_raw=None,
+) -> dict:
+    """Aplica a decisão do autor (LOCAL|ESTRUTURAL|ABORT) e fecha o disjuntor."""
+    decision = parse_author_structural_decision(answer_text)
+    verdict = decision["decision"]
+    entry = (state.get("reviews") or {}).get(review_key)
+    if not isinstance(entry, dict) or not entry.get("cycles"):
+        raise ReviewError(
+            "review_structural", f"{review_key}: nenhum ciclo de revisão registrado"
+        )
+    cycle = entry["cycles"][-1]
+    open_list = open_breakers(cycle)
+    if not open_list:
+        raise ReviewError(
+            "review_structural", f"{review_key}: nenhum disjuntor aberto para fechar"
+        )
+    breaker = open_list[-1]
+    if verdict == "LOCAL":
+        breaker.update(
+            verdict="LOCAL", closed_by="author", closed_at=now
+        )
+        grant_round = _used(cycle) + 1
+        grants = cycle.setdefault("local_grants", [])
+        if not isinstance(grants, list):
+            grants = []
+            cycle["local_grants"] = grants
+        grants.append(
+            {
+                "round": grant_round,
+                "breaker_id": breaker.get("id"),
+                "granted_by": "author",
+                "granted_at": now,
+                "used": False,
+            }
+        )
+        breaker["grant_round"] = grant_round
+        return {
+            "decision": "LOCAL",
+            "status": "running",
+            "breaker_id": breaker.get("id"),
+            "closed_by": "author",
+            "grant_round": grant_round,
+            "diagnosis": None,
+            "fingerprint": None,
+            "review_cycle": cycle.get("cycle"),
+        }
+    if verdict == "ESTRUTURAL":
+        if diagnosis is None:
+            raise ReviewError(
+                "review_structural",
+                "decisão ESTRUTURAL exige --diagnosis-file com diagnóstico estruturado",
+            )
+        return_point = None
+        if isinstance(diagnosis, dict):
+            return_point = diagnosis.get("return_point")
+        if return_point is None:
+            return_point = decision["payload"].get("return_point")
+        if return_point is not None:
+            validate_return_point(
+                state, unit_id, return_point, worktree=worktree
+            )
+        result = apply_diagnosis(
+            state, unit_id, diagnosis, now, key=review_key
+        )
+        breaker.update(
+            verdict="ESTRUTURAL", closed_by="author", closed_at=now
+        )
+        if isinstance(diagnosis, dict) and "return_point" in diagnosis:
+            breaker["return_point"] = diagnosis.get("return_point")
+        elif return_point is not None:
+            breaker["return_point"] = return_point
+        return {
+            "decision": "ESTRUTURAL",
+            "status": "running",
+            "breaker_id": breaker.get("id"),
+            "closed_by": "author",
+            "grant_round": None,
+            "diagnosis": result["diagnosis"],
+            "fingerprint": result["fingerprint"],
+            "review_cycle": result["cycle"],
+        }
+    breaker.update(verdict="ABORT", closed_by="author", closed_at=now)
+    return {
+        "decision": "ABORT",
+        "status": "aborted",
+        "breaker_id": breaker.get("id"),
+        "closed_by": "author",
+        "grant_round": None,
+        "diagnosis": None,
+        "fingerprint": None,
+        "review_cycle": cycle.get("cycle"),
     }
 
 

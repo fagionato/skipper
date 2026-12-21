@@ -1366,6 +1366,7 @@ def cmd_init(args) -> int:
 
     queue = []
     queue_source = None
+    declared_plans = set()
     if args.queue_file:
         raw = (
             sys.stdin.read()
@@ -1377,6 +1378,19 @@ def cmd_init(args) -> int:
             queue = queue_from_resolved(resolved_data)
         except (ValueError, json.JSONDecodeError) as exc:
             die(str(exc))
+        raw_entries = None
+        if isinstance(resolved_data, dict):
+            if isinstance(resolved_data.get("units"), list):
+                raw_entries = resolved_data.get("units")
+            elif isinstance(resolved_data.get("us"), list):
+                raw_entries = resolved_data.get("us")
+        elif isinstance(resolved_data, list):
+            raw_entries = resolved_data
+        for entry in raw_entries or []:
+            if isinstance(entry, dict) and (
+                entry.get("execution_plan") or entry.get("steps")
+            ):
+                declared_plans.add(entry.get("id"))
         if (
             isinstance(resolved_data, dict)
             and resolved_data.get("schema") == 1
@@ -1387,6 +1401,42 @@ def cmd_init(args) -> int:
                 "source_sha": resolved_data["source_sha"],
                 "ordering": copy.deepcopy(resolved_data["ordering"]),
             }
+
+    config_for_mode = loaded_config if loaded_config is not None else sk_config.default_sections()
+    try:
+        mode_settings = sk_review.review_settings(config_for_mode)
+    except sk_review.ReviewError as exc:
+        die(str(exc))
+    if mode_settings["mode"] == "convergence":
+        offenders = []
+        for unit in queue:
+            uid = unit.get("id")
+            if str(unit.get("platform") or "").strip().lower() == "android":
+                offenders.append(f"{uid}: unidade Android")
+                continue
+            if unit.get("execution_plan") or uid in declared_plans:
+                offenders.append(f"{uid}: etapa de bug (execution_plan)")
+                continue
+            if unit.get("delivery_profile") == "android_candidate":
+                offenders.append(f"{uid}: perfil de entrega android_candidate")
+                continue
+            try:
+                from delivery_profiles import ProfileError, resolve_profile
+
+                platform = str(unit.get("platform") or "").strip()
+                profile_name = resolve_profile(
+                    config_for_mode, unit, platform=platform
+                ).name
+            except Exception:
+                profile_name = None
+            if profile_name == "android_candidate":
+                offenders.append(f"{uid}: perfil de entrega android_candidate")
+        if offenders:
+            die(
+                "review_mode = 'convergence' recusado nesta v1 (D15/D18): "
+                + "; ".join(offenders)
+                + ". Use review_mode = 'budget' (ou 'shadow') para Android/etapas de bug."
+            )
 
     configured_root = ""
     if loaded_config is not None:
@@ -2855,7 +2905,47 @@ def cmd_resume(args) -> int:
         diagnosis = None
         fingerprint = None
         review_cycle = None
-        if status == "error" and error.get("step") == "review_limit":
+        structural_result = None
+        now = now_local()
+        if (
+            status == "waiting_user"
+            and isinstance(waiting_state, dict)
+            and waiting_state.get("reason") == "structural"
+        ):
+            target = str(waiting_state.get("unit") or "").strip()
+            if not target:
+                die("waiting structural sem unit; estado inconsistente")
+            base_unit, review_key = target, target
+            if "#" in target:
+                base_unit = target.split("#", 1)[0]
+            parsed_diagnosis = None
+            if getattr(args, "diagnosis_file", None):
+                try:
+                    parsed_diagnosis = json.loads(
+                        Path(args.diagnosis_file).expanduser().read_text(encoding="utf-8")
+                    )
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    die(f"--diagnosis-file ilegível ou JSON inválido: {exc}")
+            try:
+                structural_result = sk_review.resume_structural(
+                    state,
+                    base_unit,
+                    review_key,
+                    answer,
+                    parsed_diagnosis,
+                    now,
+                )
+            except sk_review.ReviewError as exc:
+                die(f"{exc.check}: {exc.detail}")
+            if structural_result.get("diagnosis") is not None:
+                diagnosis = structural_result["diagnosis"]
+                fingerprint = structural_result["fingerprint"]
+                review_cycle = structural_result["review_cycle"]
+        if (
+            structural_result is None
+            and status == "error"
+            and error.get("step") == "review_limit"
+        ):
             unit_id = error.get("unit")
             if not unit_id:
                 die("error review_limit sem unit; não há como aplicar diagnóstico")
@@ -2910,7 +3000,6 @@ def cmd_resume(args) -> int:
                         candidate["delivery"], fingerprint, now_local()
                     )
                     break
-        now = now_local()
         question_id = None
         if question_entry is not None:
             question_id = question_entry.get("question_id") or question_entry.get("id")
@@ -2939,35 +3028,56 @@ def cmd_resume(args) -> int:
                 fingerprint=fingerprint,
                 review_cycle=review_cycle,
             )
+        if structural_result is not None:
+            entry.update(
+                structural_decision=structural_result.get("decision"),
+                breaker_id=structural_result.get("breaker_id"),
+            )
+            if structural_result.get("grant_round") is not None:
+                entry["grant_round"] = structural_result.get("grant_round")
         state.setdefault("resume_history", []).append(entry)
-        old_status = change_status(state, "running")
-        state["waiting"] = None
-        state["error"] = None
-        state["last_heartbeat"] = now
-        state["last_heartbeat_epoch"] = now_epoch()
-        recovery = state.get("recovery")
-        if isinstance(recovery, dict):
-            recovery["attempts"] = 0
-            recovery["last_attempt_epoch"] = None
-            recovery["heartbeat_seen"] = state["last_heartbeat_epoch"]
-        save_state_with_transition(run_dir, state, old_status)
+        aborted = bool(
+            structural_result is not None
+            and structural_result.get("status") == "aborted"
+        )
+        if aborted:
+            old_status = change_status(state, "aborted")
+            state["waiting"] = None
+            state["error"] = None
+            save_state_with_transition(run_dir, state, old_status)
+        else:
+            old_status = change_status(state, "running")
+            state["waiting"] = None
+            state["error"] = None
+            state["last_heartbeat"] = now
+            state["last_heartbeat_epoch"] = now_epoch()
+            recovery = state.get("recovery")
+            if isinstance(recovery, dict):
+                recovery["attempts"] = 0
+                recovery["last_attempt_epoch"] = None
+                recovery["heartbeat_seen"] = state["last_heartbeat_epoch"]
+            save_state_with_transition(run_dir, state, old_status)
     summary = f"retomada manual de {status}: resposta com {len(answer)} caracteres"
+    if structural_result is not None:
+        summary += f"; decisão estrutural {structural_result.get('decision')}"
     if fingerprint:
         summary += f"; diagnóstico {fingerprint[:12]} (ciclo {review_cycle})"
     log_line(run_dir, "resume", summary)
-    print(
-        json.dumps(
-            {
-                "status": "running",
-                "from_status": status,
-                "answer_recorded": True,
-                "diagnosis_fingerprint": fingerprint,
-                "review_cycle": review_cycle,
-                "question_id": question_id,
-            },
-            ensure_ascii=False,
+    payload_out = {
+        "status": "aborted" if aborted else "running",
+        "from_status": status,
+        "answer_recorded": True,
+        "diagnosis_fingerprint": fingerprint,
+        "review_cycle": review_cycle,
+        "question_id": question_id,
+    }
+    if structural_result is not None:
+        payload_out.update(
+            structural_decision=structural_result.get("decision"),
+            breaker_id=structural_result.get("breaker_id"),
+            grant_round=structural_result.get("grant_round"),
         )
-    )
+    print(json.dumps(payload_out, ensure_ascii=False))
     return 0
 
 
@@ -3021,6 +3131,25 @@ def cmd_review_begin(args) -> int:
             if exc.check == "review_limit":
                 _record_review_limit(run_dir, state, unit_id, exc)
                 die(exc.detail)
+            if exc.extra.get("waiting_structural"):
+                state["waiting"] = exc.extra.get("waiting")
+                state["error"] = None
+                old_status = change_status(state, "waiting_user")
+                save_state_with_transition(run_dir, state, old_status)
+                log_line(
+                    run_dir,
+                    "wait",
+                    f"{unit_id}: waiting_user structural — {exc.detail}",
+                )
+                die(f"{exc.check}: {exc.detail}")
+            if exc.extra.get("persist_state") or exc.extra.get("structural_review"):
+                save_state(run_dir, state)
+                log_line(
+                    run_dir,
+                    "review",
+                    f"{unit_id}: {exc.check} — {exc.detail}",
+                )
+                die(f"{exc.check}: {exc.detail}")
             die(f"{exc.check}: {exc.detail}")
         try:
             mode = sk_review.review_mode(config)
@@ -3081,6 +3210,20 @@ def cmd_review_begin(args) -> int:
             f"{str(shadow['author_approved']).lower()} (sem bloquear; D7 continua)",
         )
         result["shadow_convergence"] = shadow
+    if result.get("released_by_convergence"):
+        log_line(
+            run_dir,
+            "review",
+            f"{unit_id}: rodada {result['round']} liberada por convergência "
+            f"(ticket {result.get('convergence_ticket_id')}; notificação informativa)",
+        )
+    if result.get("released_by_local"):
+        log_line(
+            run_dir,
+            "review",
+            f"{unit_id}: rodada {result['round']} liberada por LOCAL "
+            "(auditoria completa forçada)",
+        )
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -3130,6 +3273,143 @@ def cmd_review_triage(args) -> int:
         f"({len(result['findings'])} achados"
         + (f"; sinais {', '.join(result['signals'])}" if result["signals"] else "")
         + ")",
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def _structural_verdict_failure(state: dict, unit_id: str, key: str | None, detail: str, now: str):
+    """Conta falha malformada do árbitro; segunda falha vai a waiting_user (fail closed)."""
+    review_key = key or unit_id
+    entry = (state.get("reviews") or {}).get(review_key)
+    cycle = entry["cycles"][-1] if isinstance(entry, dict) and entry.get("cycles") else None
+    breaker = None
+    if isinstance(cycle, dict):
+        open_list = sk_review.open_breakers(cycle)
+        breaker = open_list[-1] if open_list else None
+        failures = cycle.setdefault("arbiter_failures", [])
+        if not isinstance(failures, list):
+            failures = []
+            cycle["arbiter_failures"] = failures
+        failures.append({"at": now, "detail": detail, "breaker_id": breaker.get("id") if breaker else None})
+    count = 0
+    if isinstance(breaker, dict):
+        count = int(breaker.get("malformed_failures") or 0) + 1
+        breaker["malformed_failures"] = count
+    if count >= 2:
+        waiting = sk_review.structural_waiting(
+            review_key,
+            cycle,
+            breaker=breaker,
+            now=now,
+            question=(
+                f"Árbitro estrutural devolveu saída malformada duas vezes em {review_key}; "
+                "disjuntor permanece aberto. Decida LOCAL | ESTRUTURAL | ABORT. Opções: "
+                + "; ".join(sk_review.STRUCTURAL_OPTIONS)
+            ),
+            extra={"arbiter_failure": True},
+        )
+        state["waiting"] = waiting
+        old_status = change_status(state, "waiting_user")
+        save_state_with_transition(state=state, run_dir=None, old_status=old_status) if False else None
+        return waiting
+    return None
+
+
+def cmd_review_structural_verdict(args) -> int:
+    run_dir = resolve_run_dir(args)
+    unit_id = str(args.unit or "").strip()
+    if not unit_id:
+        die("structural-verdict exige --unit")
+    key = str(getattr(args, "key", "") or "").strip() or None
+    payload = {}
+    result_file = getattr(args, "result_file", None)
+    if result_file:
+        try:
+            text = Path(result_file).expanduser().read_text(encoding="utf-8")
+        except OSError as exc:
+            die(f"não foi possível ler --result-file: {exc}")
+    else:
+        text = ""
+    diagnosis_payload = None
+    diagnosis_file = getattr(args, "diagnosis_file", None)
+    if diagnosis_file:
+        try:
+            diagnosis_payload = json.loads(
+                Path(diagnosis_file).expanduser().read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            die(f"--diagnosis-file ilegível ou JSON inválido: {exc}")
+        if not isinstance(diagnosis_payload, dict):
+            die("--diagnosis-file deve conter um objeto JSON")
+    with notify_batch(), file_lock(run_dir):
+        state = load_state(run_dir)
+        config = _state_config(state)
+        try:
+            mode = sk_review.review_mode(config)
+        except sk_review.ReviewError as exc:
+            die(f"{exc.check}: {exc.detail}")
+        if mode not in ("shadow", "convergence"):
+            die("review_mode: veredito estrutural só existe nos modos shadow/convergence")
+        try:
+            if text.strip():
+                payload = sk_review.parse_arbiter_verdict_text(text)
+            else:
+                payload = {}
+            if getattr(args, "verdict", None):
+                payload.setdefault("verdict", args.verdict)
+            if getattr(args, "evidence", None) is not None and "evidence" not in payload:
+                payload["evidence"] = args.evidence
+            if diagnosis_payload is not None and "diagnosis" not in payload:
+                payload["diagnosis"] = diagnosis_payload
+            result = sk_review.apply_structural_verdict(
+                state,
+                unit_id,
+                config,
+                payload,
+                now_local(),
+                key=key,
+                breaker_id=getattr(args, "breaker_id", None),
+                requested=getattr(args, "verdict", None),
+            )
+        except sk_review.ReviewError as exc:
+            if exc.check == "arbiter_verdict_malformed":
+                now = now_local()
+                waiting = _structural_verdict_failure(
+                    state, unit_id, key, exc.detail, now
+                )
+                if waiting is not None:
+                    state["waiting"] = waiting
+                    state["error"] = None
+                    old_status = change_status(state, "waiting_user")
+                    save_state_with_transition(run_dir, state, old_status)
+                    log_line(
+                        run_dir,
+                        "wait",
+                        f"{unit_id}: árbitro estrutural malformado 2x — waiting_user structural",
+                    )
+                else:
+                    save_state(run_dir, state)
+                    log_line(
+                        run_dir,
+                        "review",
+                        f"{unit_id}: árbitro estrutural malformado (disjuntor aberto): {exc.detail}",
+                    )
+                die(f"{exc.check}: {exc.detail}")
+            die(f"{exc.check}: {exc.detail}")
+        if result.get("status") == "waiting_user":
+            state["waiting"] = result.get("waiting")
+            state["error"] = None
+            old_status = change_status(state, "waiting_user")
+            save_state_with_transition(run_dir, state, old_status)
+        else:
+            save_state(run_dir, state)
+            old_status = state.get("status")
+    log_line(
+        run_dir,
+        "review",
+        f"{unit_id}: veredito estrutural {result.get('verdict')} "
+        f"(disjuntor {result.get('breaker_id')}; status {result.get('status')})",
     )
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -3532,6 +3812,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--round", type=int, required=True)
     p_rt.add_argument("--findings-file", required=True)
     p_rt.set_defaults(func=cmd_review_triage)
+
+    for name in (
+        "structural-verdict",
+        "review-structural-verdict",
+        "arbiter-structural",
+    ):
+        p_sv = sub.add_parser(
+            name, help="registra veredito do árbitro estrutural (LOCAL|ESTRUTURAL|AUTOR)"
+        )
+        p_sv.add_argument("--run", required=True)
+        p_sv.add_argument("--unit", required=True)
+        p_sv.add_argument("--verdict", choices=("LOCAL", "ESTRUTURAL", "AUTOR"))
+        p_sv.add_argument("--key")
+        p_sv.add_argument("--breaker-id")
+        p_sv.add_argument(
+            "--result-file", "--verdict-file", "--evidence-file", "--text-file",
+            dest="result_file",
+        )
+        p_sv.add_argument("--diagnosis-file")
+        p_sv.add_argument("--evidence")
+        p_sv.set_defaults(func=cmd_review_structural_verdict)
 
     for name in ("converge", "review-converge"):
         p_conv = sub.add_parser(
