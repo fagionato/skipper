@@ -282,13 +282,14 @@ class AndroidConvergenceTests(Base):
             "--correction-round", "3", "--author-approved", "autorizo rodada 3",
         )
         self.assertTrue(s3["review_id"])
-        # Pergunta legada gravada sob `US-001` também valida para `US-001#final`.
+        # Pergunta legada REAL gravada por `ask-extra-round` antigo tem `review_key="US-001"`.
         st = sk_state.load_state(self.run_dir)
         st.setdefault("questions", []).append({
             "question_id": "q-legada",
             "reason": "review_extra",
             "status": "answered",
             "unit": "US-001",
+            "review_key": "US-001",
             "round": 4,
             "answer": "autorizo legada",
         })
@@ -515,7 +516,7 @@ class AndroidConvergenceTests(Base):
         outer["integration"] = {
             "validation": inner,
             "worktree": str(int_wt),
-            "branch": "main",
+            "branch": "int-42",
             "merge_commit": merge_head,
         }
         st["reviews"] = {"US-001#final": {"unit": "US-001", "cycles": [{"cycle": 1, "rounds": [], "breakers": []}]}}
@@ -547,6 +548,7 @@ class AndroidConvergenceTests(Base):
         )
         self.assertIn("cand-int-42", rendered_fr)
         self.assertIn(int_head, rendered_fr)
+        self.assertIn("Branch: int-42", rendered_fr)
         rendered_arb = sk_handoff.render_handoff(
             cfg, "arbiter_structural", run_dir=self.run_dir, unit_id="US-001#final@int-42",
         )

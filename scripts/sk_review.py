@@ -1131,20 +1131,21 @@ def _question_matches(
             or question_cycle != cycle
         ):
             return False
+    is_final_target = (
+        target_key == f"{unit_id}#final"
+        or target_key.startswith(f"{unit_id}#final@")
+    )
     q_rkey = str(question.get("review_key") or "").strip()
     if q_rkey:
-        # Pergunta com chave explícita só autoriza aquela chave exata.
-        return q_rkey == target_key
+        if q_rkey == target_key:
+            return True
+        # Compatibilidade legada: `ask-extra-round` antigo gravava `review_key = <ID>` (sem `#final`).
+        return is_final_target and q_rkey == unit_id
     q_unit = str(question.get("unit") or "").strip()
     if not q_unit:
         return False
     if q_unit == target_key:
         return True
-    is_final_target = (
-        target_key == f"{unit_id}#final"
-        or target_key.startswith(f"{unit_id}#final@")
-    )
-    # Fallback legado: pergunta antiga gravada só com `unit=<ID>` vale para `<ID>` ou `#final`.
     return q_unit == unit_id and (target_key == unit_id or is_final_target)
 
 

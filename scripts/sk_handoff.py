@@ -1679,6 +1679,15 @@ def state_handoff_data(
             worktree = int_wt
             values["run.worktree"] = int_wt
             values["run.wt"] = int_wt
+    if is_inner_delivery and role in ("final_review", "arbiter_structural"):
+        int_branch = str(
+            integration_info.get("branch")
+            or ((active_delivery.get("candidate") or {}).get("identity") or {}).get("branch")
+            or ""
+        ).strip()
+        if int_branch:
+            values["branches.story"] = int_branch
+            values["run.branch"] = int_branch
     rounds = _review_rounds(state, review_key)
     if (
         not rounds

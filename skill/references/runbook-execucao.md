@@ -493,8 +493,8 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   O resultado do relatório guarda SHA-256 e é imutável; repetir com o mesmo relatório/
   resultado é idempotente, mudar é `review_immutable`.
 - **Modos de revisão (`[delivery] review_mode`):** `"convergence"` ("review inteligente",
-  **padrão em todos os fluxos** — unidade regular, Android `android_candidate` em `<ID>#final` e
-  etapas de bug em `<BUG>#<ETAPA>`, D10/D18), `"budget"` (fixo anterior, D7 — 2 rodadas +
+  **padrão em todos os fluxos** — unidade regular, Android `android_candidate` em `<ID>#final`
+  ou `<ID>#final@<integration_id>`, e etapas de bug em `<BUG>#<ETAPA>`, D10/D18), `"budget"` (fixo anterior, D7 — 2 rodadas +
   aprovação manual das extras) e `"shadow"` (opcional: observa/registra sem bloquear, mantendo
   D7). Chaves: `review_budget` (padrão 2), `review_extra_with_author` (padrão `true`),
   `review_mode` (padrão `"convergence"`), `review_hard_cap` (padrão 5 por ciclo) e
@@ -674,11 +674,11 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     `test-gate` daquele SHA terminar (uma triagem por SHA);
   - com aceitos: **uma correção só** com a lista unificada, refaça o que ela tocou,
     `sync-main` + `publish`, e abra nova revisão final no novo SHA com
-    `--correction-round 2` (ou 3 com a pergunta dedicada `review_extra` respondida via
-    `resume` e `--author-approved "<resposta literal>"`; sem a pergunta/flag é recusado;
-    não há 4ª). A revisão final nova faz auditoria completa e substitui a rodada 2
-    estreita; o test-gate roda de novo no novo SHA candidato (nova prova; SHA invalida a
-    anterior).
+    `--correction-round <N>` (em `convergence`, `cycle_round` avança por ciclo e rodadas
+    `budget+1..review_hard_cap` usam ticket de `converge` com árbitro — ou D7 sem árbitro; em
+    `budget`, 3ª exige pergunta dedicada `review_extra` e `--author-approved`). A revisão final
+    nova faz auditoria completa; o test-gate roda de novo no novo SHA candidato (nova prova;
+    SHA invalida a anterior).
   - `merge` exige revisão final `APROVAR` verificada e, para PR criado pelo fluxo atual
     (`test_gate_required`), prova `test-gate` verde no mesmo SHA do candidato com log
     intacto (`test_gate_pending` caso contrário); em fundação Android exige também o
@@ -926,7 +926,8 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
 4. **Android — candidato, revisão final, gate de desenho e `test-gate`:** siga `§4` e
    `references/entrega.md`. `pr` registra o candidato (identidade host/repo/branch/PR/head/
    base) em `delivery`; a revisão final identificada e o `sk_unit.py test-gate` rodam no
-   mesmo SHA da rodada 1; com correção, nova revisão final (`--correction-round 2/3`),
+   mesmo SHA da rodada 1; com correção, nova revisão final (`--correction-round <N>`, usando
+   `cycle_round` por ciclo em `<ID>#final` ou `<ID>#final@<integration_id>`),
    `sync-main`/`publish`/`test-gate` no SHA novo. Em fundação Android, `sk_unit.py
    design-review --run "$RUN_DIR" --unit <ID> --request [--question "<pergunta>"]`
    devolve o ID do pedido; apresente ao autor e registre a resposta exata com
@@ -1069,10 +1070,10 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   Estado `error` é ativo para unicidade e para sentinela/watchdog/claim; não é retomado
   automaticamente. `resume --answer-file` sai de `error`; se `error.step == "review_limit"`,
   exige também `--diagnosis-file <JSON>` válido:
-  `{ "unit": "<ID ou ID#ETAPA>", "cause": "...", "corrective_action": "...",
-  "evidence": "<texto|lista|objeto não vazio>" }` — abre novo ciclo de revisão com
-  orçamento renovado; fingerprint repetido (objeto inteiro, inclusive chaves extras) é
-  recusado. `watchdog_timeout` (3 tentativas de claim sem heartbeat novo) também grava
+  `{ "unit": "<ID | ID#ETAPA | ID#final | ID#final@integration_id>", "cause": "...",
+  "corrective_action": "...", "evidence": "<texto|lista|objeto não vazio>" }` — abre novo
+  ciclo de revisão com orçamento renovado; fingerprint repetido (objeto inteiro, inclusive
+  chaves extras) é recusado. `watchdog_timeout` (3 tentativas de claim sem heartbeat novo) também grava
   `error` e exige retomada explícita. Detalhes em `references/state-e-retomada.md`.
 - **Retomada por queda/limite:** `claim`/watchdog/cron só retomam `status: running`;
   reconcile o estado real antes de agir (§ Reconciliação), sem perguntar e sem alterar

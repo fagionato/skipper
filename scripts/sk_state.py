@@ -878,14 +878,21 @@ def cmd_step(args):
                         else {}
                     )
                     rec_now = sk_review._find_round(cycle_now, planned["round"])
-                    if rec_now is not None and not isinstance(rec_now.get("findings_structured"), list):
+                    expected_verdict = (
+                        "APROVAR" if review_result == "approved" else "MUDANÇAS NECESSÁRIAS"
+                    )
+                    if rec_now is not None and isinstance(rec_now.get("findings_structured"), list):
+                        recorded_verdict = str(rec_now.get("verdict") or "").strip().upper()
+                        if recorded_verdict and recorded_verdict != expected_verdict:
+                            die(
+                                f"review_report: veredito gravado ({recorded_verdict}) diverge de "
+                                f"--review-result {review_result!r} ({expected_verdict})"
+                            )
+                    elif rec_now is not None:
                         try:
                             report_text = Path(report).expanduser().read_text(encoding="utf-8")
                         except OSError as exc:
                             die(f"review_report: relatório ilegível: {exc}")
-                        expected_verdict = (
-                            "APROVAR" if review_result == "approved" else "MUDANÇAS NECESSÁRIAS"
-                        )
                         verdict_match = sk_review.REVIEW_VERDICT_RE.search(report_text)
                         if not verdict_match:
                             die("review_report: relatório sem seção '## Veredito' válida (APROVAR | MUDANÇAS NECESSÁRIAS)")
@@ -906,8 +913,9 @@ def cmd_step(args):
                             )
                         except sk_review.ReviewError as exc:
                             if planned["round"] == 1 and exc.extra.get("structural_rejection"):
+                                fresh_state = load_state(run_dir)
                                 sk_review.record_structural_rejection(
-                                    state,
+                                    fresh_state,
                                     args.unit,
                                     planned["round"],
                                     now_local(),
@@ -915,7 +923,7 @@ def cmd_step(args):
                                     detail=exc.detail,
                                     finding_id=exc.extra.get("finding_id"),
                                 )
-                                save_state(run_dir, state)
+                                save_state(run_dir, fresh_state)
                             raise
                         rec_now["findings_structured"] = findings
                         rec_now["audit_mode"] = (
