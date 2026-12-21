@@ -549,9 +549,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   `gpt-6.2-sol` e `gpt-6-luna`, e removendo `gpt-6.1-sol` da escala).
 - **D10–D15 (propostas, 2026-12-21, aguardando o autor)** — Revisão por convergência com disjuntor
   estrutural: rodada além do orçamento liberada por script quando o ciclo converge (D10, altera
-  D7), disjuntor que interrompe remendos (D11), revisão estrutural do árbitro que pode mandar
-  reimplementar (D12), triagem protegida (D13), abordagem primeiro na revisão/correção (D14) e
-  implantação em sombra (D15). Texto completo em
+  D7), disjuntor que interrompe remendos (D11), revisão estrutural do árbitro em que só `LOCAL`
+  segue sozinho e `ESTRUTURAL` vai ao autor (D12), achados estruturados e triagem protegida (D13),
+  abordagem primeiro e auditoria completa a partir da 3ª rodada (D14) e implantação em sombra só
+  para unidade regular (D15); D16–D18 ficam adiadas. Texto completo em
   [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md) §5;
   nada vale até o autor aceitar cada uma aqui.
 
@@ -595,7 +596,7 @@ resolveram saiu daqui; S9 e S10 não são trabalho de agente.
 4. **Revisão por convergência (proposta, aguardando D10–D15).** Rodadas fixas (2 + extra com o
    autor) viram gargalo, e rodadas estreitas já remendaram falha estrutural até piorar o código →
    [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md), fases
-   R1–R5, começando em modo sombra → verificação: golden tests por cenário (incluindo o caso
+   R0–R5 (v1 só unidade regular), começando em modo sombra → verificação: golden tests por cenário (incluindo o caso
    histórico reconstruído) e números do modo `shadow` revisados pelo autor antes de ligar
    `convergence`.
 5. **Itens de desenho deixados para "fase futura" (baixa prioridade, sem fase definida).** CLI
