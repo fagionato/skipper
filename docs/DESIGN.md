@@ -332,7 +332,7 @@ implementador da unidade.
 |---|---|---|---|
 | **Claude Code** | Orquestrador (recomendado) | Opus 5.5 `medium` | Opus 5.5 `medium` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | Opus 5.5 `xhigh` |
-| | Revisor | Sonnet 5.5 `high` | GPT-6.1 Sol `xhigh` (Codex) |
+| | Revisor | Sonnet 5.5 `high` | GPT-6.2 Sol `xhigh` (Codex) |
 | | Árbitro | Opus 5.5 `high` | Opus 5.5 `high` |
 | | Fallback do implementador | Sonnet 5.5 `high` (pré-autorizado) | — |
 | **Codex** | Orquestrador (recomendado) | GPT-6 Luna `high` | GPT-6.2 Sol `medium` |

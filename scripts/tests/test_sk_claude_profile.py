@@ -43,7 +43,7 @@ class ClaudeProfileAgentTypeTests(unittest.TestCase):
             "implementer_risk": ("claude-opus-5-5", "xhigh", None, "skipper-implementador"),
             "implementer_fallback": ("claude-sonnet-5-5", "high", None, "skipper-implementador"),
             "reviewer": ("claude-sonnet-5-5", "high", None, "skipper-revisor"),
-            "reviewer_risk": ("gpt-6.1-sol", "xhigh", "codex", "skipper-revisor"),
+            "reviewer_risk": ("gpt-6.2-sol", "xhigh", "codex", "skipper-revisor"),
             "arbiter": ("claude-opus-5-5", "high", None, "skipper-arbitro"),
             "arbiter_risk": ("claude-opus-5-5", "high", None, "skipper-arbitro"),
         }
