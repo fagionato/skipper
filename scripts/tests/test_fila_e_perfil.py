@@ -541,7 +541,7 @@ class ReviewerRiskProfileTests(unittest.TestCase):
                 k: sk_claude_profile.expected_for(k, None)["model"]
                 for k in ("reviewer", "reviewer_risk")
             },
-            {"reviewer": "claude-sonnet-5-5", "reviewer_risk": "gpt-6.1-sol"},
+            {"reviewer": "claude-sonnet-5-5", "reviewer_risk": "gpt-6.2-sol"},
         )
         risk = sk_claude_profile.expected_for("reviewer_risk", None)
         self.assertEqual((risk["effort"], risk["runner"]), ("xhigh", "codex"))

@@ -9,8 +9,9 @@ import sys
 from pathlib import Path
 
 # Default confirmado pelo autor em 2026-10-07, revisto em 2026-10-27 (orquestrador Opus medium,
-# revisor Sonnet high) e em 2026-11-13 (reviewer_risk GPT-6.1 Sol xhigh no Codex); mudar exige
-# editar também agents/claude/skipper-*.md.
+# revisor Sonnet high), em 2026-11-13 (reviewer_risk GPT-6.1 Sol xhigh no Codex) e em 2026-12-21
+# (reviewer_risk atualizado para GPT-6.2 Sol xhigh); mudar exige editar também
+# agents/claude/skipper-*.md.
 PROFILE = {
     "orchestrator": {"model": "claude-opus-5-5", "effort": "medium"},
     # Default desde 2026-10-13, por escolha do autor: DeepSeek V4.1 Flash (variante max) pelo runner
@@ -40,11 +41,12 @@ PROFILE = {
         "effort": "high",
         "agent_type": "skipper-implementador",
     },
-    # Revisor das unidades de risco alto: desde 2026-11-13, por escolha do autor, GPT-6.1 Sol xhigh
-    # no Codex (`codex exec`), lançado e conferido por sk_codex_runner.py; família diferente do
-    # implementador Opus das unidades [Opus]. Sem `runner`, volta a ser o skipper-revisor nativo.
+    # Revisor das unidades de risco alto: GPT-6.2 Sol xhigh no Codex (`codex exec`),
+    # atualizado de GPT-6.1 Sol em 2026-12-21 por escolha do autor; lançado e conferido por
+    # sk_codex_runner.py; família diferente do implementador Opus das unidades [Opus]. Sem
+    # `runner`, volta a ser o skipper-revisor nativo.
     "reviewer_risk": {
-        "model": "gpt-6.1-sol",
+        "model": "gpt-6.2-sol",
         "effort": "xhigh",
         "runner": "codex",
         "agent_type": "skipper-revisor",

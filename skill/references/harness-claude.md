@@ -17,7 +17,7 @@ O perfil resolved com `sk_profiles.py resolve --harness claude` traz:
 |---|---|---|
 | Orquestrador recomendado | `claude-opus-5-5` `medium` | `claude-opus-5-5` `medium` |
 | Implementador/corretor | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) | `claude-opus-5-5` `xhigh` (nativo) |
-| Revisor | `claude-sonnet-5-5` `high` (nativo) | `gpt-6.1-sol` `xhigh` (`runner: codex`) |
+| Revisor | `claude-sonnet-5-5` `high` (nativo) | `gpt-6.2-sol` `xhigh` (`runner: codex`) |
 | Árbitro | `claude-opus-5-5` `high` (nativo) | `claude-opus-5-5` `high` (nativo) |
 | Fallback do implementador | `claude-sonnet-5-5` `high` (nativo) | — |
 

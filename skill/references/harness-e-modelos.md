@@ -340,7 +340,7 @@ No harness `opencode`, família desconhecida em override nativo (sem `runner`) �
 Há **uma exceção registrada e pinada no código**: no Claude Code, nível `complexo`, o `arbiter_risk`
 `claude-opus-5-5` compartilha a família `claude` com o `implementer_risk` `claude-opus-5-5`
 (`(harness, nível, papel, modelo do implementador, modelo do papel)`). O revisor de risco do
-Claude Code continua de outra família (`gpt-6.1-sol`, Codex). Trocar qualquer um dos modelos pinados
+Claude Code continua de outra família (`gpt-6.2-sol`, Codex). Trocar qualquer um dos modelos pinados
 faz a validação voltar a recusar o par. Perfis antigos sem `table_version` não são revalidados.
 
 ## Fallback de capacidade
