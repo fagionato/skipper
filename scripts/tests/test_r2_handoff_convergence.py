@@ -41,6 +41,8 @@ class ConvergenceHandoffGoldenTests(unittest.TestCase):
     def test_budget_continua_sem_blocos_novos(self):
         cfg = sk_config.load_config(config=FIXTURE)
         reviewer = sk_handoff.render_handoff(cfg, "reviewer")
+        self.assertNotIn("chave-segura", reviewer)
+        self.assertIn("`report-reviewer-<n>.md`.", reviewer)
         self.assertNotIn("Abordagem primeiro", reviewer)
         self.assertNotIn("## Achados (estruturado)", reviewer)
         fixer = sk_handoff.render_handoff(cfg, "fixer")
@@ -64,6 +66,7 @@ class ConvergenceHandoffGoldenTests(unittest.TestCase):
         self.assertIn("why_patch_fails", text)
         self.assertIn("alternative", text)
         self.assertIn("## Achados (estruturado)", text)
+        self.assertIn("report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md", text)
         self.assertNotIn("audit_mode = full", text)
 
     def test_reviewer_rodada_2_estreita_exige_tags_e_estruturado(self):

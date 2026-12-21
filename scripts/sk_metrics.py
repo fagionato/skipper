@@ -430,6 +430,7 @@ def _empty_convergence():
         "shadow_breakers_by_signal": {},
         "structural_verdicts": {"LOCAL": 0, "ESTRUTURAL": 0, "AUTOR": 0},
         "r1_structural_barred": 0,
+        "r1_structural_b1": 0,
         "r1_structural_reverted_local": 0,
         "r1_structural_rejection_rate": None,
         "b4_avoided_by_scope": 0,
@@ -456,9 +457,17 @@ def _convergence_unit(state, item):
                     continue
                 if record.get("released_by_convergence") or record.get("convergence_ticket_id"):
                     data["rounds_released_by_convergence"] += 1
+            unique_tickets = {}
             for ticket in cycle.get("convergence_tickets") or []:
                 if not isinstance(ticket, dict):
                     continue
+                key_ticket = (
+                    cycle.get("cycle"),
+                    ticket.get("round"),
+                    ticket.get("head_sha"),
+                )
+                unique_tickets[key_ticket] = ticket
+            for ticket in unique_tickets.values():
                 data["convergence_tickets"] += 1
                 if ticket.get("converge") is True:
                     data["converged_tickets"] += 1
@@ -474,8 +483,10 @@ def _convergence_unit(state, item):
                 verdict = str(breaker.get("verdict") or "").upper()
                 if verdict in data["structural_verdicts"]:
                     data["structural_verdicts"][verdict] += 1
-                if breaker.get("round") == 1 and verdict == "LOCAL" and "B1" in (breaker.get("signals") or []):
-                    data["r1_structural_reverted_local"] += 1
+                if breaker.get("round") == 1 and "B1" in (breaker.get("signals") or []):
+                    data["r1_structural_b1"] += 1
+                    if verdict == "LOCAL":
+                        data["r1_structural_reverted_local"] += 1
             for breaker in cycle.get("shadow_breakers") or []:
                 if not isinstance(breaker, dict):
                     continue
@@ -486,6 +497,10 @@ def _convergence_unit(state, item):
                 verdict = str(breaker.get("verdict") or "").upper()
                 if verdict in data["structural_verdicts"]:
                     data["structural_verdicts"][verdict] += 1
+                if breaker.get("round") == 1 and "B1" in (breaker.get("signals") or []):
+                    data["r1_structural_b1"] += 1
+                    if verdict == "LOCAL":
+                        data["r1_structural_reverted_local"] += 1
             rejections = cycle.get("structural_rejections") or []
             if isinstance(rejections, list):
                 data["r1_structural_barred"] += sum(
@@ -503,7 +518,7 @@ def _convergence_unit(state, item):
                         data["shadow_decisions"]["total"] += 1
                         if engine == author:
                             data["shadow_decisions"]["agree"] += 1
-    r1_denom = data["r1_structural_barred"] + data["r1_structural_reverted_local"]
+    r1_denom = data["r1_structural_barred"] + data["r1_structural_b1"]
     if r1_denom:
         data["r1_structural_rejection_rate"] = round(
             data["r1_structural_reverted_local"] / r1_denom, 3
@@ -524,6 +539,7 @@ def merge_convergence(target, source):
         "convergence_tickets",
         "converged_tickets",
         "r1_structural_barred",
+        "r1_structural_b1",
         "r1_structural_reverted_local",
         "b4_avoided_by_scope",
     ):
@@ -537,7 +553,7 @@ def merge_convergence(target, source):
     shadow = source.get("shadow_decisions") or {}
     target["shadow_decisions"]["total"] += int(shadow.get("total") or 0)
     target["shadow_decisions"]["agree"] += int(shadow.get("agree") or 0)
-    r1_denom = target["r1_structural_barred"] + target["r1_structural_reverted_local"]
+    r1_denom = target["r1_structural_barred"] + target["r1_structural_b1"]
     target["r1_structural_rejection_rate"] = (
         round(target["r1_structural_reverted_local"] / r1_denom, 3)
         if r1_denom else None

@@ -12,12 +12,14 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sk_review
 import sk_state
+import sk_unit
 from test_sk_unit import Base
 
 
@@ -242,6 +244,96 @@ class ReviewReportValidationTests(StructuredBase):
         rejections = self.state()["reviews"]["US-001"]["cycles"][0]["structural_rejections"]
         self.assertEqual(len(rejections), 1)
         self.assertEqual(rejections[0]["finding_id"], "R1-1")
+
+    def test_short_circuit_exige_blocker_ou_major(self):
+        self.begin_round(1)
+        text = report_text("MUDANÇAS NECESSÁRIAS", [
+            finding("R1-1", "minor", tags=["estrutural"],
+                    structural_signal="estado_duplicado",
+                    why_patch_fails="x", alternative="y")
+        ])
+        code, out = self.report(1, text)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(out["short_circuit"])
+        self.assertNotIn("B1", out["signals"])
+        self.assertFalse(self.round_record(1)["short_circuit"])
+
+    def test_review_report_sem_reserva_falha_nos_modos_novos(self):
+        text = report_text("MUDANÇAS NECESSÁRIAS", [finding("R1-1", "major")])
+        code, out = self.report(1, text)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out["failed"]["check"], "review_reservation")
+        self.assertFalse((self.run_dir / "report-reviewer-US-001-c1-r1.md").exists())
+
+    def test_falha_de_escrita_nao_muta_estado_nem_abre_disjuntor(self):
+        self.begin_round(1)
+        text = report_text("MUDANÇAS NECESSÁRIAS", [
+            finding("R1-1", "blocker", tags=["estrutural"],
+                    structural_signal="estado_duplicado",
+                    why_patch_fails="x", alternative="y")
+        ])
+        source = self.root / "report-write.md"
+        source.write_text(text, encoding="utf-8")
+        with mock.patch.object(sk_unit.os, "replace", side_effect=OSError("disco cheio")):
+            code, out = self.call(
+                "review-report", "US-001", "--round", "1",
+                "--text-file", str(source),
+            )
+        self.assertEqual(code, 2, out)
+        record = self.round_record(1)
+        self.assertNotIn("findings_structured", record)
+        cycle = self.state()["reviews"]["US-001"]["cycles"][0]
+        self.assertEqual(cycle["breakers"], [])
+        self.assertEqual(cycle.get("shadow_breakers", []), [])
+
+    def test_triagem_idempotente_e_imutavel_apos_rodada_posterior(self):
+        self.begin_round(1)
+        code, out = self.report(1, report_text("MUDANÇAS NECESSÁRIAS", [
+            finding("R1-1", "major")
+        ]))
+        self.assertEqual(code, 0, out)
+        entries = [{"id": "R1-1", "verdict": "aceito", "motivo": "real"}]
+        path = self.root / "triage-idem.json"
+        path.write_text(json.dumps(entries), encoding="utf-8")
+        for _ in range(2):
+            self.assertEqual(self.sk_state_cmd(
+                "review-triage", "--run", str(self.run_dir), "--unit", "US-001",
+                "--round", "1", "--findings-file", str(path),
+            ), 0)
+        findings = [f for f in self.state()["queue"][0]["findings"] if f.get("round") == 1]
+        self.assertEqual(len(findings), 1)
+        # Completa a rodada 1 e reserva a rodada 2: mudar a triagem da R1 é recusado.
+        self.assertEqual(self.sk_state_cmd(
+            "review-complete", "--run", str(self.run_dir), "--unit", "US-001",
+            "--round", "1", "--report", out["report_path"], "--result", "changes",
+        ), 0)
+        self.begin_round(2, "rev-2")
+        changed = self.root / "triage-changed.json"
+        changed.write_text(json.dumps([
+            {"id": "R1-1", "verdict": "rejeitado", "motivo": "mudou"}
+        ]), encoding="utf-8")
+        self.state_fails(
+            "review-triage", "--run", str(self.run_dir), "--unit", "US-001",
+            "--round", "1", "--findings-file", str(changed),
+        )
+        triage = self.round_record(1)["triage"]
+        self.assertEqual(triage["findings"][0]["verdict"], "aceito")
+
+    def test_push_com_config_invalida_falha_fechado(self):
+        self.write_config("isto nao e toml valido\n")
+        before = (self.run_dir / "state.json").read_bytes()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            with mock.patch.object(sys, "argv", [
+                "sk_state.py", "push", "--run", str(self.run_dir),
+                "queue.0.findings",
+                '{"severity":"minor","ref":"x:1","verdict":"aceito","motivo":"x"}',
+            ]):
+                with self.assertRaises(SystemExit) as caught:
+                    sk_state.main()
+        self.assertNotEqual(caught.exception.code, 0)
+        self.assertIn("fail closed", stderr.getvalue())
+        self.assertEqual((self.run_dir / "state.json").read_bytes(), before)
 
     def test_parent_rejeitado_é_recusado(self):
         self.begin_round(1)

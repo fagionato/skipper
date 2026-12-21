@@ -927,6 +927,56 @@ def apply_triage(
             elif extra_key in item:
                 entry_out[extra_key] = item[extra_key]
         projected.append(entry_out)
+
+    def triage_signals():
+        found = []
+        if [
+            item for item in projected
+            if "estrutural" in (item.get("tags") or [])
+            and item.get("severity") in ("blocker", "major")
+        ]:
+            found.append("B1")
+        if _recurrence_ids(cycle, round_no, structured):
+            found.append("B3")
+        return found
+
+    existing_triage = record.get("triage")
+    if isinstance(existing_triage, dict):
+        existing_findings = existing_triage.get("findings")
+    elif isinstance(existing_triage, list):
+        existing_findings = existing_triage
+    else:
+        existing_findings = None
+    if existing_findings is not None:
+        same = json.dumps(
+            existing_findings, ensure_ascii=False, sort_keys=True
+        ) == json.dumps(projected, ensure_ascii=False, sort_keys=True)
+        if same:
+            return {
+                "unit": unit_id,
+                "key": review_key,
+                "cycle": cycle.get("cycle"),
+                "round": round_no,
+                "findings": projected,
+                "signals": triage_signals(),
+                "triage": existing_triage,
+                "idempotent": True,
+            }
+        later = [
+            item
+            for item in cycle.get("rounds") or []
+            if isinstance(item, dict)
+            and isinstance(item.get("round"), int)
+            and not isinstance(item.get("round"), bool)
+            and item.get("round") > round_no
+            and item.get("status") in {"reserved", "bound", "completed"}
+        ]
+        if later:
+            raise ReviewError(
+                "review_immutable",
+                f"triagem da rodada {round_no} já registrada e há rodada posterior "
+                f"({later[-1].get('round')} {later[-1].get('status')}); não altere a triagem",
+            )
     record["triage"] = {
         "round": round_no,
         "cycle": cycle.get("cycle"),
@@ -2670,6 +2720,19 @@ def structural_block(
             f"({round_head[:12]}); BLOQUEIO ESTRUTURAL recusado",
         )
     finding_id = payload.get("finding_id")
+    structured = record.get("findings_structured")
+    if finding_id and isinstance(structured, list):
+        known_ids = {
+            str(item.get("id"))
+            for item in structured
+            if isinstance(item, dict) and item.get("id")
+        }
+        if str(finding_id) not in known_ids:
+            raise ReviewError(
+                "structural_block",
+                f"finding_id {finding_id!r} não existe no bloco estruturado da rodada "
+                f"{round_no}",
+            )
     record_breaker_signal(
         state,
         unit_id,
@@ -2923,6 +2986,7 @@ def apply_structural_verdict(
             for item in cycle.get("breakers") or []
             if isinstance(item, dict)
             and item is not breaker
+            and not item.get("r1_local_exempt")
             and (item.get("closed_at") or item.get("closed_by"))
         ]
         round_record = _find_round(cycle, breaker.get("round"))
@@ -2931,15 +2995,19 @@ def apply_structural_verdict(
             for item in cycle.get("breakers") or []
             if isinstance(item, dict)
         )
+        is_b1_round1 = (
+            "B1" in (breaker.get("signals") or [])
+            and breaker.get("round") == 1
+        )
+        second_b1_r1 = bool(already_exempt and is_b1_round1)
         exempt = bool(
             not prior
-            and "B1" in (breaker.get("signals") or [])
-            and breaker.get("round") == 1
+            and is_b1_round1
             and isinstance(round_record, dict)
             and round_record.get("short_circuit") is True
             and not already_exempt
         )
-        if prior:
+        if prior or second_b1_r1:
             breaker["verdict"] = "LOCAL"
             breaker["requires_author"] = True
             waiting = structural_waiting(
@@ -3130,12 +3198,30 @@ def validate_return_point(
         raise ReviewError(
             "review_structural", f"{unit_id}: worktree ausente para validar return_point"
         )
-    resolve = _git_proc(wt, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
-    if resolve is None or resolve.returncode != 0:
-        raise ReviewError(
-            "review_structural", f"return_point {value!r} não é um commit válido"
-        )
-    sha = (resolve.stdout or "").strip()
+    base = str((unit or {}).get("base_main") or "").strip()
+    if not base:
+        origin = _git_proc(wt, "rev-parse", "--verify", "-q", "origin/main")
+        if origin is not None and origin.returncode == 0:
+            base = "origin/main"
+    base_sha = None
+    if base:
+        base_proc = _git_proc(wt, "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
+        if base_proc is not None and base_proc.returncode == 0:
+            base_sha = (base_proc.stdout or "").strip()
+    if value.lower() == "base":
+        if not base_sha:
+            raise ReviewError(
+                "review_structural",
+                "return_point 'base' informado, mas base da unidade não pôde ser resolvida",
+            )
+        sha = base_sha
+    else:
+        resolve = _git_proc(wt, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
+        if resolve is None or resolve.returncode != 0:
+            raise ReviewError(
+                "review_structural", f"return_point {value!r} não é um commit válido"
+            )
+        sha = (resolve.stdout or "").strip()
     head_proc = _git_proc(wt, "rev-parse", "HEAD")
     if head_proc is None or head_proc.returncode != 0:
         raise ReviewError("review_structural", "git rev-parse HEAD falhou")
@@ -3146,20 +3232,8 @@ def validate_return_point(
             "review_structural",
             f"return_point {value!r} não é ancestral do HEAD da unidade",
         )
-    base = str((unit or {}).get("base_main") or "").strip()
-    if not base:
-        origin = _git_proc(wt, "rev-parse", "--verify", "-q", "origin/main")
-        if origin is not None and origin.returncode == 0:
-            base = "origin/main"
-    if base:
-        base_proc = _git_proc(wt, "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
-        if base_proc is not None and base_proc.returncode == 0:
-            base_sha = (base_proc.stdout or "").strip()
-            if sha == base_sha:
-                raise ReviewError(
-                    "review_structural",
-                    f"return_point {value!r} não é posterior à base da unidade",
-                )
+    if base and base_sha:
+        if sha != base_sha:
             after = _git_proc(wt, "merge-base", "--is-ancestor", base_sha, sha)
             if after is None or after.returncode != 0:
                 raise ReviewError(

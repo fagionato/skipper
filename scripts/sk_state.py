@@ -714,6 +714,16 @@ def cmd_steps_plan(args):
     run_dir = resolve_run_dir(args)
     with file_lock(run_dir):
         state = load_state(run_dir)
+        try:
+            config_mode = _state_config(state)
+            current_mode = sk_review.review_mode(config_mode)
+        except sk_review.ReviewError as exc:
+            die(f"{exc.check}: {exc.detail}")
+        if current_mode == "convergence":
+            die(
+                "review_mode = 'convergence' recusado para etapas de bug (execution_plan) "
+                "nesta v1 (D15/D18); use budget ou shadow"
+            )
         unit = step_unit(state, args.unit)
         previous = unit.get("execution_plan")
         if previous:
@@ -1414,6 +1424,13 @@ def cmd_init(args) -> int:
         die(str(exc))
     if mode_settings["mode"] == "convergence":
         offenders = []
+        by_platform = (
+            (config_for_mode.get("delivery") or {}).get("by_platform") or {}
+        )
+        if any(str(value) == "android_candidate" for value in by_platform.values()):
+            offenders.append(
+                "delivery.by_platform aponta para android_candidate"
+            )
         for unit in queue:
             uid = unit.get("id")
             if str(unit.get("platform") or "").strip().lower() == "android":
@@ -1426,14 +1443,17 @@ def cmd_init(args) -> int:
                 offenders.append(f"{uid}: perfil de entrega android_candidate")
                 continue
             try:
-                from delivery_profiles import ProfileError, resolve_profile
+                from delivery_profiles import resolve_profile
 
                 platform = str(unit.get("platform") or "").strip()
                 profile_name = resolve_profile(
                     config_for_mode, unit, platform=platform
                 ).name
-            except Exception:
-                profile_name = None
+            except Exception as exc:
+                die(
+                    "review_mode = 'convergence': não foi possível resolver o perfil de "
+                    f"entrega da unidade {uid}: {exc} (fail closed)"
+                )
             if profile_name == "android_candidate":
                 offenders.append(f"{uid}: perfil de entrega android_candidate")
         if offenders:
@@ -1615,14 +1635,30 @@ def _guard_manual_state_update(before: dict, after: dict):
         for unit in after.get("queue", [])
         if isinstance(unit, dict)
     }
-    try:
-        canonical = ((before.get("repo") or {}) if isinstance(before.get("repo"), dict) else {}).get(
-            "canonical_dir"
-        )
-        loaded = sk_config.try_load(canonical) if canonical else None
-        mode = sk_review.review_mode(loaded if loaded is not None else sk_config.default_sections())
-    except (sk_config.ConfigError, sk_review.ReviewError):
-        mode = "budget"
+    mode = None
+    mode_error = None
+    mode_checked = False
+
+    def current_mode():
+        nonlocal mode, mode_error, mode_checked
+        if mode_checked:
+            return mode
+        mode_checked = True
+        try:
+            canonical = (
+                (before.get("repo") or {})
+                if isinstance(before.get("repo"), dict)
+                else {}
+            ).get("canonical_dir")
+            loaded = sk_config.try_load(canonical) if canonical else None
+            mode = sk_review.review_mode(
+                loaded if loaded is not None else sk_config.default_sections()
+            )
+        except (sk_config.ConfigError, sk_review.ReviewError) as exc:
+            mode = None
+            mode_error = exc
+        return mode
+
     def step_rounds(unit: dict):
         plan = unit.get("execution_plan") if isinstance(unit, dict) else None
         steps = plan.get("steps") if isinstance(plan, dict) else None
@@ -1652,15 +1688,20 @@ def _guard_manual_state_update(before: dict, after: dict):
                 f"queue.{uid}.execution_plan.steps.*.rounds: campo protegido; "
                 "use `step`/`review-*`",
             )
-        if (
-            mode in ("shadow", "convergence")
-            and old_unit.get("findings") != new_unit.get("findings")
-        ):
-            raise sk_delivery.DeliveryError(
-                "protected_evidence",
-                f"queue.{uid}.findings: campo protegido no modo {mode}; use "
-                "`review-triage --run ... --unit ... --round N --findings-file <json>`",
-            )
+        if old_unit.get("findings") != new_unit.get("findings"):
+            current = current_mode()
+            if mode_error is not None:
+                raise sk_delivery.DeliveryError(
+                    "protected_evidence",
+                    f"queue.{uid}.findings: não foi possível validar review_mode "
+                    f"({mode_error}); alteração manual recusada (fail closed)",
+                )
+            if current in ("shadow", "convergence"):
+                raise sk_delivery.DeliveryError(
+                    "protected_evidence",
+                    f"queue.{uid}.findings: campo protegido no modo {current}; use "
+                    "`review-triage --run ... --unit ... --round N --findings-file <json>`",
+                )
 
 
 def cmd_set(args) -> int:
@@ -3315,7 +3356,6 @@ def _structural_verdict_failure(state: dict, unit_id: str, key: str | None, deta
             extra={"arbiter_failure": True},
         )
         state["waiting"] = waiting
-        old_status = change_status(state, "waiting_user")
         return waiting
     return None
 

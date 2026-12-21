@@ -332,6 +332,18 @@ class DecisionTableTests(ConvergenceModeBase):
         self.assertEqual(state["error"]["step"], "review_limit")
 
 
+    def test_steps_plan_recusado_em_convergence(self):
+        steps = self.write_json("steps.json", [
+            {"id": "E1", "title": "etapa", "briefing": "brief"}
+        ])
+        self.state_fail(
+            "steps-plan", "--run", str(self.run_dir), "--unit", "BUG-010",
+            "--file", str(steps),
+        )
+        unit = next(u for u in self.state()["queue"] if u["id"] == "BUG-010")
+        self.assertNotIn("execution_plan", unit)
+
+
 class StructuralVerdictFlowTests(ConvergenceModeBase):
     def structural_verdict(self, payload, extra=()):
         file = self.write_json("arbiter.json", payload)
@@ -381,6 +393,69 @@ class StructuralVerdictFlowTests(ConvergenceModeBase):
         self.assertEqual(state["status"], "waiting_user")
         self.assertEqual(state["waiting"]["reason"], "structural")
         self.assertIsNone(state["reviews"]["US-001"]["cycles"][0]["breakers"][-1]["closed_at"])
+
+    def test_isencao_b1_r1_nao_consome_cota_para_b4_b3_e_terceiro_disjuntor_volta_autor(self):
+        head = self.head()
+        for second_signal in ("B4", "B3"):
+            with self.subTest(second=second_signal):
+                state = self.state()
+                state["status"] = "running"
+                state["waiting"] = None
+                sk_state.save_state(self.run_dir, state)
+                cycle = self.cycle(
+                    [round_record(1, head, [STRUCTURAL], audit="full", short=True)],
+                    [self.open_breaker(signals=("B1",), round_no=1, head=head)],
+                )
+                self.set_cycles([cycle])
+                first = self.structural_verdict({"verdict": "LOCAL", "evidence": "r1"})
+                self.assertTrue(first["closed"])
+                self.assertTrue(first["r1_local_exempt"])
+                state = self.state()
+                cycle = state["reviews"]["US-001"]["cycles"][0]
+                cycle["rounds"].append(round_record(2, head, [], audit="full"))
+                cycle["breakers"].append(
+                    self.open_breaker(signals=(second_signal,), round_no=2, head=head)
+                )
+                sk_state.save_state(self.run_dir, state)
+                second = self.structural_verdict(
+                    {"verdict": "LOCAL", "evidence": "segundo local"}
+                )
+                self.assertTrue(second["closed"], second)
+                self.assertFalse(second.get("r1_local_exempt", False))
+                # Terceiro disjuntor não isento no ciclo -> LOCAL vai ao autor.
+                state = self.state()
+                cycle = state["reviews"]["US-001"]["cycles"][0]
+                cycle["rounds"].append(round_record(3, head, [], audit="full"))
+                cycle["breakers"].append(
+                    self.open_breaker(signals=("B1",), round_no=3, head=head)
+                )
+                sk_state.save_state(self.run_dir, state)
+                third = self.structural_verdict(
+                    {"verdict": "LOCAL", "evidence": "terceiro"}
+                )
+                self.assertFalse(third["closed"])
+                self.assertEqual(third["status"], "waiting_user")
+                self.assertEqual(self.state()["waiting"]["reason"], "structural")
+
+    def test_segundo_b1_na_r1_vai_ao_autor(self):
+        head = self.head()
+        cycle = self.cycle(
+            [round_record(1, head, [STRUCTURAL], audit="full", short=True)],
+            [self.open_breaker(signals=("B1",), round_no=1, head=head)],
+        )
+        self.set_cycles([cycle])
+        first = self.structural_verdict({"verdict": "LOCAL", "evidence": "r1"})
+        self.assertTrue(first["r1_local_exempt"])
+        state = self.state()
+        cycle = state["reviews"]["US-001"]["cycles"][0]
+        cycle["breakers"].append(
+            self.open_breaker(signals=("B1",), round_no=1, head=head)
+        )
+        sk_state.save_state(self.run_dir, state)
+        second = self.structural_verdict({"verdict": "LOCAL", "evidence": "2o b1 r1"})
+        self.assertFalse(second["closed"])
+        self.assertEqual(second["status"], "waiting_user")
+        self.assertEqual(self.state()["waiting"]["reason"], "structural")
 
     def _unit_report_round(self, round_no, source):
         import sk_unit
@@ -484,19 +559,53 @@ class StructuralVerdictFlowTests(ConvergenceModeBase):
         bad = self.write_text("bad.json", "{ isto não é json")
         for attempt in (1, 2):
             with self.subTest(attempt=attempt):
-                self.state_fail(
-                    "review-structural-verdict", "--run", str(self.run_dir),
-                    "--unit", "US-001", "--result-file", str(bad),
-                )
+                calls = []
+                with mock.patch.object(
+                    sk_state,
+                    "emit_transition",
+                    side_effect=lambda state, old, new: calls.append((old, new)),
+                ):
+                    self.state_fail(
+                        "review-structural-verdict", "--run", str(self.run_dir),
+                        "--unit", "US-001", "--result-file", str(bad),
+                    )
                 state = self.state()
                 breaker = state["reviews"]["US-001"]["cycles"][0]["breakers"][0]
                 self.assertIsNone(breaker["closed_at"])
                 self.assertEqual(breaker["malformed_failures"], attempt)
                 if attempt == 1:
                     self.assertEqual(state["status"], "running")
+                    self.assertNotIn(("running", "waiting_user"), calls)
                 else:
                     self.assertEqual(state["status"], "waiting_user")
                     self.assertEqual(state["waiting"]["reason"], "structural")
+                    self.assertIn(("running", "waiting_user"), calls)
+
+    def test_return_point_base_e_base_sha_aceitos(self):
+        base = self.head()
+        self.commit("mid-base.txt", "meio\n")
+        tip = self.commit("tip-base.txt", "fim\n")
+        for index, value in enumerate(("base", base)):
+            with self.subTest(return_point=value):
+                state = self.state()
+                state["status"] = "running"
+                state["waiting"] = None
+                sk_state.save_state(self.run_dir, state)
+                self.set_cycles([self.cycle([], [self.open_breaker(head=tip)])])
+                self.structural_verdict({"verdict": "AUTOR", "evidence": "x"})
+                answer = self.write_text(f"answer-{index}.txt", "ESTRUTURAL")
+                diag = self.write_json(f"diag-base-{index}.json", {
+                    "unit": "US-001",
+                    "cause": f"c{index}",
+                    "corrective_action": "a",
+                    "evidence": "e",
+                    "return_point": value,
+                })
+                out = self.state_ok(
+                    "resume", "--run", str(self.run_dir), "--answer-file", str(answer),
+                    "--diagnosis-file", str(diag),
+                )
+                self.assertEqual(out["review_cycle"], 2)
 
     def test_return_point_ancestral_validado(self):
         base = self.head()
@@ -574,7 +683,7 @@ class ShadowModeTests(ConvergenceModeBase):
 
 
 class InitRefusalTests(unittest.TestCase):
-    def _init(self, config_extra, queue_item):
+    def _init(self, config_extra, queue_item=None, empty=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -587,7 +696,8 @@ class InitRefusalTests(unittest.TestCase):
             encoding="utf-8",
         )
         queue_file = root / "queue.json"
-        queue_file.write_text(json.dumps({"us": [queue_item]}), encoding="utf-8")
+        payload = {"us": [] if empty else [queue_item]}
+        queue_file.write_text(json.dumps(payload), encoding="utf-8")
         profile = root / "profile.json"
         profile.write_text(json.dumps({
             "harness": "opencode",
@@ -633,6 +743,24 @@ class InitRefusalTests(unittest.TestCase):
         })
         proc = self._run_init(repo, queue_file, profile)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_by_platform_android_candidate_recusado_mesmo_com_fila_vazia(self):
+        _, repo, queue_file, profile = self._init(
+            'by_platform = { android = "android_candidate" }\n',
+            empty=True,
+        )
+        proc = self._run_init(repo, queue_file, profile)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("android_candidate", proc.stderr)
+
+    def test_resolve_profile_falha_fechado_em_convergence(self):
+        _, repo, queue_file, profile = self._init(
+            'by_platform = { android = "standard" }\n',
+            {"id": "US-003", "title": "sem mapa", "platform": "ios"},
+        )
+        proc = self._run_init(repo, queue_file, profile)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("resolver o perfil", proc.stderr)
 
 
 if __name__ == "__main__":

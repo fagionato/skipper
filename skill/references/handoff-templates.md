@@ -406,7 +406,7 @@ Não reabra achados rejeitados nem faça nova auditoria geral.{{else}}1. Cada cr
 
 Responda com o relatório completo no formato exato abaixo, sem resumo nem texto fora dele; o
 {{#if final_review}}orquestrador captura a resposta do subagente nativo com `sk_unit.py review-final --native-result --review-id <RID> --text-file <F>` (ou `--finish <RID> --text-file <F>`).{{else}}orquestrador grava a resposta do subagente nativo com `sk_unit.py review-report` em
-`report-reviewer-<n>.md`.{{/if}}
+{{#if convergence_mode}}`report-reviewer-<chave-segura>-c<ciclo>-r<rodada>.md` (nome versionado; o caminho exato volta no JSON do comando).{{else}}`report-reviewer-<n>.md`.{{/if}}{{/if}}
 Formato da resposta (obrigatório):
 ## Veredito
 APROVAR

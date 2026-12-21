@@ -1128,6 +1128,12 @@ def cmd_review_report(ctx: Ctx, args):
                     "review_immutable",
                     f"rodada {round_no} já registrada com outro relatório; não sobrescreva",
                 )
+    if mode in ("shadow", "convergence") and record is None:
+        raise Fail(
+            "review_reservation",
+            f"rodada {round_no} não reservada no ciclo {cycle_no}; rode `review-begin` "
+            "antes de `review-report` nos modos shadow/convergence",
+        )
     dest = sk_review.report_path(ctx.run_dir, ctx.unit_id, cycle_no, round_no)
     legacy = sk_review.legacy_report_path(ctx.run_dir, round_no)
     if (
@@ -1156,6 +1162,17 @@ def cmd_review_report(ctx: Ctx, args):
                 "review_immutable",
                 f"{dest.name} já existe com outro conteúdo; não sobrescreva",
             )
+    def write_report():
+        if dest.exists():
+            return
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(dest.name + ".tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, dest)
+        except OSError as exc:
+            raise Usage(f"não foi possível gravar {dest}: {exc}") from exc
+
     result = "approved" if verdict == "APROVAR" else "changes"
     findings = None
     short_circuit = None
@@ -1196,6 +1213,9 @@ def cmd_review_report(ctx: Ctx, args):
             round_no == 1
             and findings
             and all("estrutural" in item.get("tags", []) for item in findings)
+            and any(
+                item.get("severity") in ("blocker", "major") for item in findings
+            )
         )
         forced = record.get("forced_audit_mode") if isinstance(record, dict) else None
         audit_mode = (
@@ -1203,6 +1223,7 @@ def cmd_review_report(ctx: Ctx, args):
             or (forced if forced in ("full", "narrow") else None)
             or ("narrow" if round_no == 2 else "full")
         )
+        write_report()
         now = sk_state.now_local()
         captured = {}
 
@@ -1279,14 +1300,7 @@ def cmd_review_report(ctx: Ctx, args):
                 ctx.log(f"shadow: sinal(is) de disjuntor {', '.join(signals)} (aviso)")
             else:
                 ctx.log(f"disjuntor aberto por {', '.join(signals)} na rodada {round_no}")
-    if not dest.exists():
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name(dest.name + ".tmp")
-            tmp.write_bytes(raw)
-            os.replace(tmp, dest)
-        except OSError as exc:
-            raise Usage(f"não foi possível gravar {dest}: {exc}") from exc
+    write_report()
     ctx.log(f"relatório da rodada {round_no} salvo em {dest} (veredito {verdict})")
     payload = dict(
         report_path=str(dest),

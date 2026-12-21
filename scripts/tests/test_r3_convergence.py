@@ -307,7 +307,7 @@ class ConvergeGoldenTests(GitFixture):
 
     def test_bloqueio_estrutural_b2_dirty_vs_clean(self):
         c1 = self.head()
-        state = self.state([round_record(1, c1, [], audit="full")])
+        state = self.state([round_record(1, c1, [finding("R1-1", "major")], audit="full")])
         cfg = self.config("convergence")
         self.write("dirty.kt", "x\n")
         with self.assertRaises(sk_review.ReviewError) as caught:
@@ -325,7 +325,7 @@ class ConvergeGoldenTests(GitFixture):
         self.assertEqual(caught.exception.check, "structural_block_head")
         # Árvore limpa e HEAD igual ao da rodada -> abre B2 persistido.
         c2 = self.head()
-        state = self.state([round_record(1, c2, [], audit="full")])
+        state = self.state([round_record(1, c2, [finding("R1-1", "major")], audit="full")])
         result = sk_review.structural_block(
             state, "US-001", cfg, 1, "2026-01-01T00:00:01-03:00",
             payload={"finding_id": "R1-1", "why_patch_fails": "muda desenho",
@@ -335,6 +335,14 @@ class ConvergeGoldenTests(GitFixture):
         breakers = state["reviews"]["US-001"]["cycles"][0]["breakers"]
         self.assertEqual(breakers[0]["signals"], ["B2"])
         self.assertEqual(breakers[0]["finding_ids"], ["R1-1"])
+        # finding_id inventado é recusado quando a rodada tem bloco estruturado.
+        state2 = self.state([round_record(1, c2, [finding("R1-1", "major")], audit="full")])
+        with self.assertRaises(sk_review.ReviewError) as caught:
+            sk_review.structural_block(
+                state2, "US-001", cfg, 1, "2026-01-01T00:00:01-03:00",
+                payload={"finding_id": "R9-9"},
+            )
+        self.assertEqual(caught.exception.check, "structural_block")
 
     def test_caso_historico_remendos_sucessivos_e_auditoria_completa(self):
         c1 = self.head()
@@ -378,6 +386,45 @@ class ConvergeGoldenTests(GitFixture):
         metrics = sk_metrics.convergence_metrics(state, state["queue"][0])
         self.assertEqual(metrics["shadow_breakers_by_signal"]["B1"], 1)
         self.assertEqual(metrics["breakers_by_signal"], {})
+
+    def test_metricas_r1_taxa_inclui_confirmados_e_deduplica_tickets(self):
+        c1 = self.head()
+        state = self.state(
+            [],
+            extra_cycle={
+                "breakers": [
+                    {"id": "b1", "round": 1, "signals": ["B1"], "head_sha": c1,
+                     "opened_at": "t", "verdict": "LOCAL", "closed_by": "arbiter", "closed_at": "t"},
+                    {"id": "b2", "round": 1, "signals": ["B1"], "head_sha": c1,
+                     "opened_at": "t", "verdict": "ESTRUTURAL", "closed_by": "author", "closed_at": "t"},
+                ],
+            },
+        )
+        metrics = sk_metrics.convergence_metrics(state, state["queue"][0])
+        self.assertEqual(metrics["r1_structural_b1"], 2)
+        self.assertEqual(metrics["r1_structural_reverted_local"], 1)
+        self.assertEqual(metrics["r1_structural_rejection_rate"], 0.5)
+        # Retry de converge no mesmo (ciclo, rodada, head) conta uma única vez.
+        self.write("fix-ticket.txt", "corrige\n")
+        c2 = self.commit("corrige")
+        rounds = [
+            round_record(1, c1, [
+                finding("R1-1", "blocker", file="touched.kt"),
+                finding("R1-2", "major", file="touched.kt"),
+            ], audit="full"),
+            round_record(2, c2, [
+                finding("R2-1", "major", file="touched.kt", tags=["nao_fechado"], parent="R1-2")
+            ], audit="narrow"),
+        ]
+        state = self.state(rounds)
+        first = self.converge(state)
+        second = self.converge(state)
+        self.assertEqual(first["converge"], second["converge"])
+        cycle = state["reviews"]["US-001"]["cycles"][0]
+        self.assertEqual(len(cycle["convergence_tickets"]), 2)
+        metrics = sk_metrics.convergence_metrics(state, state["queue"][0])
+        self.assertEqual(metrics["convergence_tickets"], 1)
+        self.assertEqual(metrics["converged_tickets"], int(first["converge"] is True))
 
     def test_metricas_de_convergencia(self):
         c1 = self.head()
