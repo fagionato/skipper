@@ -77,7 +77,7 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
     "origin_main_at_start": "<sha>"
   },
   "orchestrator": {                    // D6: sempre a sessão que invocou; a tabela só recomenda
-    "harness": "opencode|claude|codex|dsh|muse",
+    "harness": "opencode|claude|codex|dsh|muse|antigravity",
     "session_id": "<sessão>",
     "model": "<modelo real>",
     "effort": "<esforço real>",         // gravado pelo init --effort e por `sk_state.py orchestrator`
@@ -462,7 +462,9 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
 - `sk_state.py arm --run "$RUN_DIR" (--cron-id <id> | --automation-id <id>) --session
   <sessão> [--heartbeat-cron "<5 campos>"] [--timezone "<IANA>"]` só aceita run
   `running`; valida `--cron-id` para harness `claude`/`muse`, `--automation-id` para
-  `codex`/`dsh` (no Codex a sessão precisa ser a do orquestrador), valida cron de 5
+  `codex`/`dsh` e exatamente um dos dois (`--cron-id` com `schedule` ou `--automation-id` com
+  heartbeat Paseo) para `antigravity` (no Codex a sessão precisa ser a do orquestrador), valida
+  cron de 5
   campos/timezone, copia os scripts para `$RUN_DIR/runtime/` e grava `recovery`
   (`mode: cron|heartbeat`, id, sessão, `armed_at`/`armed_at_epoch`, attempts 0, defaults
   `poll_seconds=1800`, `stall_seconds=120`, `cooldown_seconds=300`, `max_attempts=3`).

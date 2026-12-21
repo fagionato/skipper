@@ -2,7 +2,8 @@
 
 Leia se algum papel do perfil tem `runner: codex`. Leia junto a referência do harness orquestrador
 ([`harness-claude.md`](harness-claude.md), [`harness-opencode.md`](harness-opencode.md),
-[`harness-dsh.md`](harness-dsh.md) ou [`harness-codex.md`](harness-codex.md)) e a parte comum
+[`harness-dsh.md`](harness-dsh.md), [`harness-antigravity.md`](harness-antigravity.md) ou
+[`harness-codex.md`](harness-codex.md)) e a parte comum
 [`harness-e-modelos.md`](harness-e-modelos.md). Use `S="$SKIPPER_DIR/scripts"`.
 
 ## Papéis aceitos e pré-requisitos
@@ -13,13 +14,14 @@ O validador do perfil aceita `runner: codex` em papéis externos cujo modelo nã
   `implementer_fallback`, `reviewer`, `reviewer_risk`, `arbiter`); o default do `reviewer_risk` é
   este runner;
 - OpenCode: somente `arbiter` (alternativa ao runner Claude);
-- DSH e Muse: qualquer papel que não seja orquestrador (defaults do DSH: `implementer_risk` e
-  `arbiter`);
+- DSH, Muse e Antigravity: qualquer papel que não seja orquestrador (defaults do DSH:
+  `implementer_risk` e `arbiter`; defaults do Antigravity: `implementer_risk` e `arbiter`);
 - no próprio harness Codex o runner Codex não é usado (papéis sem runner são nativos).
 
 O modelo vai sem `provider/`: por exemplo `gpt-6.1-sol`, `gpt-6.2-sol`; modelo Claude é recusado
 neste runner. O orquestrador nunca roda por ele. Com `--run`, `resolve_profile` lê o papel do
-perfil gravado no estado para qualquer harness (Claude Code, OpenCode, DSH, Muse), revalidando o
+perfil gravado no estado para qualquer harness (Claude Code, OpenCode, DSH, Muse, Antigravity),
+revalidando o
 perfil com a política de família e exigindo `runner: codex` no papel. Pré-requisitos: `codex` no
 `PATH` com login feito
 (`codex login status`), transcrições em `$CODEX_HOME/sessions` (padrão `$HOME/.codex/sessions`) e,

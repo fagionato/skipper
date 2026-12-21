@@ -1,6 +1,6 @@
 ---
 name: skipper
-description: "Executa uma fila de unidades — user stories, bugs e itens de backlog — de ponta a ponta em qualquer repositório com `.skipper.toml`, nos harnesses Claude Code, Codex, OpenCode, DSH e Muse: resolve a fila, confirma o perfil de modelos por papel, abre worktrees, orquestra implementação, revisão e árbitro, verifica critérios, entrega por PR ou QA do autor e mantém estado persistido com retomada automática. Use SOMENTE por invocação explícita: `/skipper` (Claude Code, OpenCode, DSH), `$skipper` (Codex) ou `@skipper` (OpenCode)."
+description: "Executa uma fila de unidades — user stories, bugs e itens de backlog — de ponta a ponta em qualquer repositório com `.skipper.toml`, nos harnesses Claude Code, Codex, OpenCode, DSH, Muse e Antigravity (`agy`): resolve a fila, confirma o perfil de modelos por papel, abre worktrees, orquestra implementação, revisão e árbitro, verifica critérios, entrega por PR ou QA do autor e mantém estado persistido com retomada automática. Use SOMENTE por invocação explícita: `/skipper` (Claude Code, OpenCode, DSH, Antigravity), `$skipper` (Codex) ou `@skipper` (OpenCode)."
 metadata:
   opencode/autoinvoke: false
 ---
@@ -67,6 +67,7 @@ CANONICAL="$(dirname "$GIT_COMMON")"            # checkout principal do projeto
    - `references/harness-opencode.md` (S6d)
    - `references/harness-dsh.md` (S6d)
    - `references/harness-muse.md` (S7)
+   - `references/harness-antigravity.md` (Antigravity/`agy` como orquestrador; probes em `docs/probes/antigravity.md`)
    - `references/runner-opencode.md` (S6d)
    - `references/runner-codex.md` (S6d)
    - `references/runner-claude.md` (S6d)

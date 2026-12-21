@@ -230,7 +230,8 @@ uso/entrada. O `apply` nunca grava quando a validação falha e nunca cria run.
 
 `bash "$SKIPPER_DIR/install.sh" --dry-run` mostra o que faria sem criar nada. Sem `--dry-run`, cria
 symlinks da skill em `~/.agents/skills/skipper`, `~/.claude/skills/skipper`,
-`~/.codex/skills/skipper` e `${XDG_CONFIG_HOME:-~/.config}/opencode/skills/skipper`, além dos
+`~/.codex/skills/skipper`, `${XDG_CONFIG_HOME:-~/.config}/opencode/skills/skipper` e
+`~/.gemini/config/skills/skipper`, além dos
 agentes globais em `~/.claude/agents/skipper-*.md` e
 `${XDG_CONFIG_HOME:-~/.config}/opencode/agents/skipper-*.md`. `XDG_CONFIG_HOME` relativo cai para
 `~/.config` em ambos (instalador e doctor). Muse e DSH só ganham symlink quando o diretório é

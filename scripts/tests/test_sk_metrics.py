@@ -1149,5 +1149,108 @@ class S6aMetricsTests(unittest.TestCase):
         self.assertEqual(m.parser_id_patterns(state)["story"], cc["story"])
 
 
+class AntigravityMetricsTest(unittest.TestCase):
+    def test_collect_orchestrator_reads_transcript_without_opencode_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cid = "conv-agy-metrics-1"
+            logs = root / "brain" / cid / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            tr = logs / "transcript.jsonl"
+            tr.write_text(
+                "\n".join([
+                    json.dumps({
+                        "step_index": 0, "created_at": "2026-12-21T10:00:00Z", "content": "oi",
+                    }),
+                    json.dumps({
+                        "step_index": 1, "created_at": "2026-12-21T10:01:00Z",
+                        "model": "gemini-helium-high",
+                        "input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 50,
+                    }),
+                    json.dumps({
+                        "step_index": 1, "created_at": "2026-12-21T10:01:00Z",
+                        "model": "gemini-helium-high",
+                        "input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 50,
+                    }),
+                    "linha invalida",
+                    json.dumps({
+                        "step_index": 2, "created_at": "2026-12-21T10:05:00Z",
+                        "model": "gemini-helium-high",
+                        "input_tokens": 200, "output_tokens": 30, "cache_read_tokens": 0,
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            state = {
+                "orchestrator": {
+                    "harness": "antigravity",
+                    "session_id": cid,
+                    "model": "gemini-helium",
+                    "effort": "high",
+                }
+            }
+            sources = m.Sources(run_dir=root, projects=None, codex=None)
+            warnings = []
+            old_env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+            os.environ["ANTIGRAVITY_APP_DATA_DIR"] = str(root)
+            try:
+                with mock.patch.object(
+                    sources, "opencode_orchestrator", side_effect=AssertionError("não chamar opencode")
+                ):
+                    entry = m.collect_orchestrator(
+                        state, {},
+                        m.parse_ts("2026-12-21T10:00:00Z"),
+                        m.parse_ts("2026-12-21T10:03:00Z"),
+                        sources, None, None, None, warnings,
+                    )
+            finally:
+                if old_env is None:
+                    os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+                else:
+                    os.environ["ANTIGRAVITY_APP_DATA_DIR"] = old_env
+            self.assertEqual(entry["source"], "antigravity transcript")
+            self.assertEqual(entry["turns"], 1)
+            self.assertEqual(
+                entry["tokens"],
+                {"input": 100, "output": 20, "cache_read": 50, "cache_write": 0, "reasoning": None},
+            )
+            self.assertEqual(warnings, [])
+            self.assertEqual(m.runner_kind("agy"), "antigravity")
+            self.assertEqual(m.runner_kind("antigravity"), "antigravity")
+
+    def test_collect_orchestrator_missing_transcript_warns_without_opencode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = {
+                "orchestrator": {
+                    "harness": "antigravity",
+                    "session_id": "missing-conv-id",
+                    "model": "gemini-helium",
+                    "effort": "high",
+                }
+            }
+            sources = m.Sources(run_dir=root, projects=None, codex=None)
+            warnings = []
+            old_env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+            os.environ["ANTIGRAVITY_APP_DATA_DIR"] = str(root)
+            try:
+                with mock.patch.object(
+                    sources, "opencode_orchestrator", side_effect=AssertionError("não chamar opencode")
+                ):
+                    entry = m.collect_orchestrator(
+                        state, {},
+                        m.parse_ts("2026-12-21T10:00:00Z"),
+                        m.parse_ts("2026-12-21T10:03:00Z"),
+                        sources, None, None, None, warnings,
+                    )
+            finally:
+                if old_env is None:
+                    os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+                else:
+                    os.environ["ANTIGRAVITY_APP_DATA_DIR"] = old_env
+            self.assertIsNone(entry["tokens"])
+            self.assertTrue(any("antigravity" in w for w in warnings))
+
+
 if __name__ == "__main__":
     unittest.main()

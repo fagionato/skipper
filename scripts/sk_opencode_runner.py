@@ -872,7 +872,7 @@ def resolve_profile(args):
                 profile_harness = profile.get("harness")
                 roles = profile.get("roles") or {}
                 if (
-                    profile_harness in ("codex", "dsh", "muse")
+                    profile_harness in ("codex", "dsh", "muse", "antigravity")
                     and getattr(args, "unit", None)
                     and "orchestrator_risk" in roles
                 ):

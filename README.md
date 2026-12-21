@@ -1,7 +1,7 @@
 # Skipper
 
-Skill global de execução de fases para agentes de código (Claude Code, Codex, OpenCode, Muse e
-DeepSeek Harness): resolve a fila de unidades de um repositório, orquestra implementação e revisão
+Skill global de execução de fases para agentes de código (Claude Code, Codex, OpenCode, Muse,
+DeepSeek Harness e Antigravity/`agy`): resolve a fila de unidades de um repositório, orquestra implementação e revisão
 por subagentes, verifica critérios de aceite e entrega por PR, com estado persistido e retomada
 automática.
 

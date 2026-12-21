@@ -12,6 +12,7 @@ não troca modelos.
 | OpenCode | [`harness-opencode.md`](harness-opencode.md) |
 | DSH | [`harness-dsh.md`](harness-dsh.md) |
 | Muse (orquestrador) | [`harness-muse.md`](harness-muse.md) |
+| Antigravity (`agy`/Gemini) | [`harness-antigravity.md`](harness-antigravity.md) |
 
 | Runner externo no perfil (`runner:`) | Leia também |
 |---|---|
@@ -109,6 +110,13 @@ perfil e o `Co-Authored-By:` de cada papel (sempre com o modelo real de quem com
   `session-message` e hook só valem se o probe correspondente confirmar. Para o Muse
   como runner externo de papéis do Codex ou do Claude Code, leia [`runner-muse.md`](runner-muse.md).
 
+- **Antigravity (`agy`/Gemini):** sessão em `$ANTIGRAVITY_CONVERSATION_ID` (diretório em
+  `$ANTIGRAVITY_APP_DATA_DIR`, padrão `~/.gemini/antigravity-cli`); não há helper dedicado de
+  transcrição. Leia o último campo `model` do `transcript.jsonl` da conversa (ou `modelName` do
+  hook `Stop`) e passe ao `check-orchestrator --harness antigravity` (normaliza o sufixo de
+  esforço, falhando fechado em contradição). Veja [`harness-antigravity.md`](harness-antigravity.md)
+  e os probes em `docs/probes/antigravity.md`.
+
 ## Perfil em dois níveis
 
 `profiles/agents.toml` (schema 1) declara `[rank]` e `[agents.<harness>.<normal|complexo>.<papel>]`
@@ -149,9 +157,9 @@ testado.
 - Para resolver, mostrar ou conferir o perfil:
 
   ```bash
-  python3 "$SKIPPER_DIR/scripts/sk_profiles.py" show --harness "<claude|codex|opencode|dsh|muse>" \
+  python3 "$SKIPPER_DIR/scripts/sk_profiles.py" show --harness "<claude|codex|opencode|dsh|muse|antigravity>" \
     --repo "$CANONICAL"
-  python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness "<claude|codex|opencode|dsh|muse>" \
+  python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness "<claude|codex|opencode|dsh|muse|antigravity>" \
     --repo "$CANONICAL" > "$TMPD/profile.json"
   ```
 

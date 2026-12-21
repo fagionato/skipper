@@ -1002,5 +1002,176 @@ class MuseOrchestratorStateTests(unittest.TestCase):
             self.assertIn("primeira execução do cron cron-muse-1 registrada", log)
 
 
+class AntigravityOrchestratorStateTests(unittest.TestCase):
+    def make_antigravity_run(self, tmp):
+        import sk_profiles
+
+        root = Path(tmp) / "runs"
+        canonical = Path(tmp) / "repo"
+        canonical.mkdir()
+        profile = sk_profiles.resolve("antigravity", {})
+        profile_file = Path(tmp) / "profile.json"
+        profile_file.write_text(json.dumps(profile), encoding="utf-8")
+        proc = sk_state_script(
+            "init",
+            "--root", str(root),
+            "--run-id", "run-agy",
+            "--scope", "teste",
+            "--kind", "single",
+            "--canonical", str(canonical),
+            "--author-confirmation", "Confirmo (teste)",
+            "--orchestrator-session", "conv-agy-1",
+            "--harness", "antigravity",
+            "--model", "gemini-helium",
+            "--effort", "high",
+            "--profile-file", str(profile_file),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return Path(proc.stdout.strip())
+
+    def test_arm_antigravity_aceita_cron_id_ou_automation_id_e_recusa_ambos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_antigravity_run(tmp)
+            state = sk_state.load_state(run_dir)
+            self.assertEqual(state["orchestrator"]["harness"], "antigravity")
+            self.assertEqual(state["profile"]["harness"], "antigravity")
+
+            both = sk_state_script(
+                "arm", "--run", run_dir,
+                "--cron-id", "cron-1", "--automation-id", "hb-1",
+                "--session", "conv-agy-1",
+            )
+            self.assertEqual(both.returncode, 2)
+
+            neither = sk_state_script(
+                "arm", "--run", run_dir, "--session", "conv-agy-1",
+            )
+            self.assertEqual(neither.returncode, 2)
+
+            cron = sk_state_script(
+                "arm", "--run", run_dir,
+                "--cron-id", "sched-agy-1", "--session", "conv-agy-1",
+            )
+            self.assertEqual(cron.returncode, 0, cron.stderr)
+            self.assertEqual(sk_state.load_state(run_dir)["recovery"]["mode"], "cron")
+            self.assertEqual(sk_state.load_state(run_dir)["recovery"]["cron_id"], "sched-agy-1")
+
+            hb = sk_state_script(
+                "arm", "--run", run_dir,
+                "--automation-id", "hb-agy-1",
+                "--heartbeat-cron", "7,37 * * * *",
+                "--timezone", "America/Sao_Paulo",
+                "--session", "conv-agy-1",
+            )
+            self.assertEqual(hb.returncode, 0, hb.stderr)
+            rec = sk_state.load_state(run_dir)["recovery"]
+            self.assertEqual(rec["mode"], "heartbeat")
+            self.assertEqual(rec["automation_id"], "hb-agy-1")
+            self.assertEqual(rec["timezone"], "America/Sao_Paulo")
+
+    def test_init_e_orchestrator_normalizam_sufixo_e_recusam_contradicao(self):
+        import sk_profiles
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runs"
+            canonical = Path(tmp) / "repo"
+            canonical.mkdir()
+            profile = sk_profiles.resolve("antigravity", {})
+            profile_file = Path(tmp) / "profile.json"
+            profile_file.write_text(json.dumps(profile), encoding="utf-8")
+
+            bad = sk_state_script(
+                "init", "--root", str(root), "--run-id", "run-agy-bad",
+                "--scope", "teste", "--kind", "single",
+                "--canonical", str(canonical),
+                "--author-confirmation", "Confirmo (teste)",
+                "--orchestrator-session", "conv-agy-bad",
+                "--harness", "antigravity",
+                "--model", "GEMINI-HELIUM-HIGH", "--effort", "low",
+                "--profile-file", str(profile_file),
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("diverge", bad.stderr)
+
+            ok = sk_state_script(
+                "init", "--root", str(root), "--run-id", "run-agy-norm",
+                "--scope", "teste", "--kind", "single",
+                "--canonical", str(canonical),
+                "--author-confirmation", "Confirmo (teste)",
+                "--orchestrator-session", "conv-agy-norm",
+                "--harness", "antigravity",
+                "--model", "gemini-helium-high", "--effort", "HIGH",
+                "--profile-file", str(profile_file),
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            run_dir = Path(ok.stdout.strip())
+            orch = sk_state.load_state(run_dir)["orchestrator"]
+            self.assertEqual(orch["model"], "gemini-helium")
+            self.assertEqual(orch["effort"], "high")
+
+            bad_orch = sk_state_script(
+                "orchestrator", "--run", run_dir,
+                "--harness", "antigravity", "--session", "conv-agy-norm",
+                "--model", "gemini-helium-low", "--effort", "xhigh",
+            )
+            self.assertEqual(bad_orch.returncode, 2)
+            self.assertIn("diverge", bad_orch.stderr)
+
+            ok_orch = sk_state_script(
+                "orchestrator", "--run", run_dir,
+                "--harness", "antigravity", "--session", "conv-agy-norm",
+                "--model", "gemini-helium-xhigh", "--effort", "XHIGH",
+            )
+            self.assertEqual(ok_orch.returncode, 0, ok_orch.stderr)
+            orch = sk_state.load_state(run_dir)["orchestrator"]
+            self.assertEqual(orch["model"], "gemini-helium")
+            self.assertEqual(orch["effort"], "xhigh")
+
+    def test_claim_antigravity_cron_e_heartbeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.make_antigravity_run(tmp)
+            armed = sk_state_script(
+                "arm", "--run", run_dir,
+                "--cron-id", "sched-agy-1", "--session", "conv-agy-1",
+            )
+            self.assertEqual(armed.returncode, 0, armed.stderr)
+            with (
+                mock.patch.object(
+                    sk_state.sk_quota,
+                    "check",
+                    return_value={"action": "continue", "warnings": []},
+                ),
+                mock.patch.object(sk_state, "notify"),
+            ):
+                res = sk_state.claim(run_dir, "sched-agy-1", 1800000000)
+                self.assertEqual(res["action"], "continue")
+                mismatch = sk_state.claim(run_dir, "outro-sched", 1800000001)
+                self.assertEqual(mismatch, {"action": "stop", "reason": "cron_mismatch"})
+
+            hb = sk_state_script(
+                "arm", "--run", run_dir,
+                "--automation-id", "hb-agy-1", "--session", "conv-agy-1",
+            )
+            self.assertEqual(hb.returncode, 0, hb.stderr)
+            with (
+                mock.patch.object(
+                    sk_state.sk_quota,
+                    "check",
+                    return_value={"action": "continue", "warnings": []},
+                ),
+                mock.patch.object(sk_state, "notify"),
+            ):
+                res_hb = sk_state.claim(
+                    run_dir, "hb-agy-1", 1800000600, mode="heartbeat"
+                )
+                self.assertEqual(res_hb["action"], "continue")
+                bad_hb = sk_state.claim(
+                    run_dir, "outro-hb", 1800000601, mode="heartbeat"
+                )
+                self.assertEqual(
+                    bad_hb, {"action": "stop", "reason": "automation_mismatch"}
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

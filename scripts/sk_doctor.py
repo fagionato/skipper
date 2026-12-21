@@ -93,7 +93,7 @@ DELIVERY_PROFILES = ("standard", "android_candidate")
 NOTIFY_EVENTS = (
     "needs_user", "error", "unit_done", "user_story_done", "run_done",
 )
-HARNESSES = ("claude", "codex", "opencode", "dsh", "muse")
+HARNESSES = ("claude", "codex", "opencode", "dsh", "muse", "antigravity")
 RUNNER_CLIS = (
     ("opencode", "opencode", "sk_opencode_runner.py"),
     ("codex", "codex", "sk_codex_runner.py"),
@@ -1523,6 +1523,7 @@ def _check_skill_links():
         ("claude", home / ".claude" / "skills" / "skipper"),
         ("codex", home / ".codex" / "skills" / "skipper"),
         ("opencode", xdg / "opencode" / "skills" / "skipper"),
+        ("antigravity", home / ".gemini" / "config" / "skills" / "skipper"),
     ]
     items = []
     fix = f"bash {shlex.quote(str(INSTALL_SH))}"

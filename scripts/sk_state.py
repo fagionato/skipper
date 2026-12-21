@@ -10,7 +10,7 @@ Uso principal:
   sk_state.py init --root R --scope "fase 12" --kind phase --queue-file q.json \
       --canonical <dir> [--worktrees-base <dir>] --orchestrator-session ses_... \
       --author-confirmation "<resposta literal do autor ao pré-voo>" \
-      [--harness opencode|claude|codex|dsh|muse] [--model M] --effort E \
+      [--harness opencode|claude|codex|dsh|muse|antigravity] [--model M] --effort E \
       [--profile-file perfil.json] [--override role=...,model=...,effort=...[,runner=...]]... \
       [--override-file JSON] [--override-reason TEXTO]
   sk_state.py orchestrator --run D --harness H --session S --model M --effort E
@@ -67,7 +67,7 @@ import sk_review
 
 ACTIVE_STATUSES = {"running", "waiting_user", "error"}
 PENDING_STATUSES = {"waiting_user", "error"}
-HARNESSES = ("opencode", "claude", "codex", "dsh", "muse")
+HARNESSES = ("opencode", "claude", "codex", "dsh", "muse", "antigravity")
 # Retomada por cron Claude/heartbeat Codex: checa a cada 30 min (cada disparo é um turno
 # pago de modelo; o progresso normal vem das notificações de fim de tarefa); só retoma com
 # heartbeat parado há 2 min e 5 min desde a última tentativa; 3 tentativas sem
@@ -1021,12 +1021,12 @@ def validate_profile(
         if role == "arbiter" and "runner" in (spec or {}) and not (
             (spec["runner"] in ("codex", "claude") and harness == "opencode")
             or (spec["runner"] in ("codex", "opencode") and harness == "claude")
-            or (spec["runner"] == "codex" and harness in ("dsh", "muse"))
+            or (spec["runner"] == "codex" and harness in ("dsh", "muse", "antigravity"))
             or spec["runner"] in ("antigravity", "dsh")
         ):
             raise ValueError(
                 "arbiter: nativo (Claude Code, Codex), runner: codex "
-                "(Claude Code, OpenCode, DSH, Muse), runner: opencode (Claude Code), "
+                "(Claude Code, OpenCode, DSH, Muse, Antigravity), runner: opencode (Claude Code), "
                 "runner: claude (OpenCode), runner: antigravity ou runner: dsh"
             )
         if "runner" not in (spec or {}):
@@ -1112,7 +1112,7 @@ def validate_profile(
             codex_ok = (harness == "claude" and role in CLAUDE_CODEX_ROLES) or (
                 role == "arbiter" and harness == "opencode"
             ) or (
-                harness in ("dsh", "muse")
+                harness in ("dsh", "muse", "antigravity")
                 and role not in ("orchestrator", "orchestrator_risk")
             )
             if (not codex_ok or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(spec.get("model")))
@@ -1134,7 +1134,7 @@ def validate_profile(
                 "orchestrator_risk" in roles and role in ("implementer_risk", "reviewer")
             )
         )
-        allowed |= profile.get("harness") in ("dsh", "muse") and role not in (
+        allowed |= profile.get("harness") in ("dsh", "muse", "antigravity") and role not in (
             "orchestrator", "orchestrator_risk"
         )
         if not allowed or spec["runner"] != "opencode" or not re.fullmatch(
@@ -1189,6 +1189,15 @@ def cmd_orchestrator(args) -> int:
             die(f"orchestrator exige {flag} não vazio")
     if harness not in HARNESSES:
         die(f"orchestrator: harness desconhecido {harness!r}")
+    if harness == "antigravity":
+        import sk_profiles
+
+        try:
+            model, effort, _ = sk_profiles.normalize_antigravity_orchestrator_model(
+                model, effort
+            )
+        except sk_profiles.ProfileError as exc:
+            die(str(exc))
     with file_lock(run_dir):
         state = load_state(run_dir)
         old = state.get("orchestrator")
@@ -1249,6 +1258,15 @@ def cmd_init(args) -> int:
     effort = str(args.effort).strip()
     model = str(args.model).strip()
     session = str(args.orchestrator_session).strip()
+    if args.harness == "antigravity":
+        import sk_profiles
+
+        try:
+            model, effort, _ = sk_profiles.normalize_antigravity_orchestrator_model(
+                model, effort
+            )
+        except sk_profiles.ProfileError as exc:
+            die(str(exc))
     canonical_name = Path(args.canonical).expanduser().resolve().name
     try:
         loaded_config = sk_config.try_load(args.canonical)
@@ -2278,7 +2296,7 @@ def _evidence_limit_kind(evidence):
 
 
 def cmd_arm(args) -> int:
-    """Registra um cron Claude/Muse ou heartbeat Codex/DSH já criado pelo harness."""
+    """Registra um cron Claude/Muse/Antigravity ou heartbeat Codex/DSH/Antigravity já criado pelo harness."""
     run_dir = resolve_run_dir(args)
     heartbeat_cron = getattr(args, "heartbeat_cron", None)
     timezone_name = getattr(args, "timezone", None)
@@ -2318,11 +2336,12 @@ def cmd_arm(args) -> int:
         automation_id = getattr(args, "automation_id", None)
         cron_id = getattr(args, "cron_id", None)
         if not (
-            (harness in ("claude", "muse") and cron_id and not automation_id)
-            or (harness in ("codex", "dsh") and automation_id and not cron_id)
+            (harness in ("claude", "muse", "antigravity") and cron_id and not automation_id)
+            or (harness in ("codex", "dsh", "antigravity") and automation_id and not cron_id)
         ):
             die(
-                "arm exige --cron-id no Claude/Muse ou --automation-id no Codex/DSH; "
+                "arm exige --cron-id no Claude/Muse, --automation-id no Codex/DSH, "
+                "ou exatamente um deles (--cron-id ou --automation-id) no Antigravity; "
                 "OpenCode usa watchdog"
             )
         if harness == "codex" and args.session != state["orchestrator"]["session_id"]:
@@ -3175,7 +3194,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--run", required=True)
     p_status.set_defaults(func=cmd_status)
 
-    p_arm = sub.add_parser("arm", help="registra cron Claude/Muse ou heartbeat Codex/DSH já criado")
+    p_arm = sub.add_parser(
+        "arm",
+        help="registra cron Claude/Muse/Antigravity ou heartbeat Codex/DSH/Antigravity já criado",
+    )
     p_arm.add_argument("--run", required=True)
     arm_id = p_arm.add_mutually_exclusive_group(required=True)
     arm_id.add_argument("--cron-id")

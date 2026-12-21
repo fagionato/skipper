@@ -102,7 +102,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    complexo com sufixo `_risk`):
 
    ```bash
-   python3 "$S/sk_profiles.py" resolve --harness "<claude|codex|opencode|dsh|muse>" \
+   python3 "$S/sk_profiles.py" resolve --harness "<claude|codex|opencode|dsh|muse|antigravity>" \
      --repo "$CANONICAL" > "$TMPD/profile.json"
    python3 "$S/sk_profiles.py" show --harness "<harness>" --repo "$CANONICAL"
    ```
@@ -150,7 +150,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    implementador só existe no normal; modelo indisponível nunca é trocado em silêncio.
    A seleção dos papéis por unidade: unidade complexa (`queue[i].risk == "alto"`, ou
    `[Opus]`/fundação no Android) usa os papéis `_risk` (implementador, revisor e árbitro);
-   normal usa os papéis sem sufixo; no Codex/DSH a seleção pronta é
+   normal usa os papéis sem sufixo; no Codex/DSH/Antigravity a seleção pronta é
    `sk_codex_profile.py roles --run "$RUN_DIR" --unit <ID>`. Demais harnesses: arquivo do
    harness (S6d).
 
@@ -178,7 +178,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      --queue-file "$TMPD/queue.json" \
      --canonical "$CANONICAL" \
      --worktrees-base "<raiz>" \
-     --harness "<claude|codex|opencode|dsh|muse>" \
+     --harness "<claude|codex|opencode|dsh|muse|antigravity>" \
      --orchestrator-session "<sessão real>" --model "<modelo real>" \
      --author-confirmation "<resposta literal do autor ao item 5>" \
      --effort "<esforço efetivo>" \
@@ -227,11 +227,15 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    - Codex/DSH: crie o heartbeat da conversa e registre `sk_state.py arm --run "$RUN_DIR"
      --automation-id <id> --session <sessão> [--heartbeat-cron "<5 campos>"] [--timezone
      <IANA>]` (mecanismo em S6d). `arm` copia os scripts para `$RUN_DIR/runtime/`.
+   - Antigravity (`agy`): crie o cron da sessão (`schedule`, `--cron-id`) ou, sob Paseo
+     (`PASEO_AGENT_ID`), o heartbeat Paseo (`--automation-id`), sempre com a sentinela externa
+     `sk_sentinel.py` (detalhes em [`harness-antigravity.md`](harness-antigravity.md)); `arm`
+     recusa passar os dois IDs juntos ou nenhum.
    - OpenCode: watchdog `bash "$S/watchdog.sh" "$RUN_DIR" [--poll 1800] [--stall 600]
      [--cooldown 600] [--max-hours 24] [--once] [--dry-run]` (S6d).
    O disparo do cron/heartbeat chama `sk_state.py claim --run "$RUN_DIR" --cron-id <id>`
-   no Claude Code ou `sk_state.py claim --run "$RUN_DIR" --automation-id <id>` no
-   Codex/DSH (opcional `--quota-only`); a saída JSON `action` é `continue`/`skip`/`stop`
+   (Claude Code, Muse ou Antigravity com `schedule`) ou `sk_state.py claim --run "$RUN_DIR"
+   --automation-id <id>` (Codex, DSH ou Antigravity com heartbeat Paseo; opcional `--quota-only`); a saída JSON `action` é `continue`/`skip`/`stop`
    com motivo (regras em `references/state-e-retomada.md`).
    Pausa expressa do autor("pausa o run") prevalece: `sk_state.py disarm --run "$RUN_DIR"
    --reason "<pedido explícito>"` antes de encerrar o turno. O watchdog também sai sozinho

@@ -2,7 +2,7 @@
 """Perfis de agentes do Skipper a partir da tabela global `profiles/agents.toml`.
 
 Uso:
-  sk_profiles.py resolve --harness <claude|codex|opencode|dsh|muse> [--config TOML | --repo DIR] \
+  sk_profiles.py resolve --harness <claude|codex|opencode|dsh|muse|antigravity> [--config TOML | --repo DIR] \
       [--override role=...,model=...,effort=...[,runner=...]]... \
       [--override-file JSON] [--override-reason TEXTO]
   sk_profiles.py show [--harness <h>] [--config TOML | --repo DIR] [--override ...]...
@@ -39,13 +39,16 @@ import sys
 import tomllib
 from pathlib import Path
 
-HARNESSES = ("claude", "codex", "opencode", "dsh", "muse")
+HARNESSES = ("claude", "codex", "opencode", "dsh", "muse", "antigravity")
 LEVELS = ("normal", "complexo")
 ROLES = ("orchestrator", "implementer", "reviewer", "arbiter", "implementer_fallback")
 OVERRIDE_FIELDS = ("model", "effort", "runner")
 RUN_OVERRIDE_FIELDS = ("role", "model", "effort", "runner", "reason")
 RUNNERS = ("opencode", "codex", "claude", "muse", "antigravity", "dsh")
 EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
+_ANTIGRAVITY_EFFORT_SUFFIX_RE = re.compile(
+    r"-(none|low|medium|high|xhigh|max)$", re.IGNORECASE
+)
 _OVERRIDE_PAIR_RE = re.compile(r"(?:^|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 # Única exceção de família da tabela §6.2, pinada nos modelos exatos:
 # (harness, nível, papel, modelo do implementador, modelo do papel).
@@ -791,6 +794,29 @@ def _effort_rank(effort: str) -> int:
     return EFFORT_ORDER.index(text) if text in EFFORT_ORDER else -1
 
 
+def normalize_antigravity_orchestrator_model(model: str, effort: str) -> tuple[str, str, str | None]:
+    """Aceita modelo base (`gemini-helium`) ou com sufixo do transcript/hook (`gemini-helium-high`).
+
+    Devolve `(modelo_base, effort_normalizado, reported_model_ou_none)`.
+    Compara prefixo e sufixo sem diferenciar caixa e falha fechado (`ProfileError`) se o
+    sufixo contradisser `--effort`.
+    """
+    text = model.strip()
+    effort_norm = effort.strip().lower()
+    if not text.lower().startswith(("gemini-", "claude-")):
+        return text, effort_norm, None
+    match = _ANTIGRAVITY_EFFORT_SUFFIX_RE.search(text)
+    if not match:
+        return text, effort_norm, None
+    suffix_effort = match.group(1).lower()
+    if suffix_effort != effort_norm:
+        raise ProfileError(
+            f"modelo Antigravity {text!r} traz sufixo de esforço {suffix_effort!r}, "
+            f"que diverge de --effort {effort!r}"
+        )
+    return text[: match.start()].lower(), effort_norm, text
+
+
 def check_orchestrator(
     harness: str,
     model: str,
@@ -809,6 +835,11 @@ def check_orchestrator(
     if not isinstance(effort, str) or not effort.strip():
         raise ProfileError("esforço efetivo não pode ser vazio")
     model, effort = model.strip(), effort.strip()
+    reported_model = None
+    if harness == "antigravity":
+        model, effort, reported_model = normalize_antigravity_orchestrator_model(
+            model, effort
+        )
     table = load_table()
     profile = resolve(harness, config)
     level_name = "complexo" if queue_has_complexo else "normal"
@@ -843,13 +874,16 @@ def check_orchestrator(
             f"{recommended['model']} {recommended['effort']} para o nível {level_name}; "
             "seguindo com a escolha do autor"
         )
-    return {
+    result = {
         "status": status,
         "recommended": recommended,
         "effective": effective,
         "message": message,
         "arbiter_writes_briefings": arbiter_writes,
     }
+    if reported_model is not None:
+        result["reported_model"] = reported_model
+    return result
 
 
 def show_table(

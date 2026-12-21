@@ -50,7 +50,7 @@ class ValidationTest(unittest.TestCase):
         self.assertIn("antigravity", sk_profiles.RUNNERS)
 
     def test_all_external_roles_any_harness(self):
-        for harness in ("claude", "codex", "opencode", "dsh", "muse"):
+        for harness in ("claude", "codex", "opencode", "dsh", "muse", "antigravity"):
             for role in ag.EXTERNAL_ROLES:
                 sk_state.validate_profile(profile(role, harness=harness),
                                           require_codex_roles=False)

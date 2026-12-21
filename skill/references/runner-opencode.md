@@ -2,7 +2,8 @@
 
 Leia se o perfil do run tem `runner: opencode` em algum papel. Leia junto a referência do harness
 orquestrador ([`harness-claude.md`](harness-claude.md), [`harness-codex.md`](harness-codex.md),
-[`harness-dsh.md`](harness-dsh.md) ou [`harness-opencode.md`](harness-opencode.md)) e a parte comum
+[`harness-dsh.md`](harness-dsh.md), [`harness-antigravity.md`](harness-antigravity.md) ou
+[`harness-opencode.md`](harness-opencode.md)) e a parte comum
 [`harness-e-modelos.md`](harness-e-modelos.md). Use `S="$SKIPPER_DIR/scripts"`.
 
 ## Papéis aceitos e pré-requisitos
@@ -11,9 +12,11 @@ Este runner atende os papéis externos que o validador do perfil aceitar como `r
 no Claude Code, `implementer`, `reviewer`, `reviewer_risk` e `arbiter` (implementador complexo é
 nativo); no Codex, `implementer` e `reviewer_risk` sempre, mais `implementer_risk` e `reviewer`
 somente quando o perfil tem `orchestrator_risk` (perfil por risco; `implementer_fallback` não é
-aceito); no DSH/Muse, qualquer papel que não seja orquestrador (nos defaults do Muse,
+aceito); no DSH/Muse/Antigravity, qualquer papel que não seja orquestrador (nos defaults do Muse
+e do Antigravity,
 `implementer`, `reviewer`, `reviewer_risk` e `arbiter_risk`). Com `--run`, `resolve_profile` lê o
-papel do perfil gravado no estado para qualquer harness (Claude Code, Codex, OpenCode, DSH, Muse),
+papel do perfil gravado no estado para qualquer harness (Claude Code, Codex, OpenCode, DSH, Muse,
+Antigravity),
 revalidando o perfil com a política de família e exigindo `runner: opencode` no papel. O
 `sk_profiles.py resolve`/`sk_state.py init` recusa o runner
 em papel/harness/modelo fora dessa lista, citando a chave; modelo da OpenAI nunca vai pelo runner
