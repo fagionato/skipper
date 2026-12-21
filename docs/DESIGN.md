@@ -567,6 +567,13 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 - **D16–D18 (adiadas em 2026-12-21)** — Reimplementação automática após `ESTRUTURAL` (D16),
   escalonamento automático do implementador para o nível complexo (D17) e extensão a Android
   e etapas de bug (D18).
+- **D19 (decidida, 2026-12-21)** — Aviso de clone do Skipper desatualizado no pré-voo e no
+  `continuar`: o helper `sk_doctor.py self-check` faz `git fetch` no clone e compara `HEAD`
+  com `origin/main`; atrás mostra `Skipper N commits atrás` e o `pull` com caminho absoluto,
+  sem rede mostra `Skipper não verificado`. Fica **só como aviso**: não bloqueia e não faz
+  `pull` automático (trocar o código no meio de um run sem o autor saber fica fora de
+  escopo). A decisão do autor é aviso apenas (a pergunta "avisar ou bloquear?" foi
+  respondida com a recomendação de só avisar).
 
 ## 14. Estado atual e backlog
 
@@ -584,6 +591,7 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | Perfil DSH padrão (orquestrador DeepSeek) | PR #41: implementador normal DeepSeek V4.1 Flash `max` via DSH, complexo Gemini Helium `xhigh` via Antigravity; revisor normal Helium `high` via Antigravity, complexo DeepSeek `max` via DSH; árbitro Opus 5.5 `medium` via Antigravity (runner `antigravity` aceita Gemini e Claude). Validado no mesmo run real |
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
 | Revisão por convergência (R0–R5) | entregue em 2026-12-21 (D10–D15): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` (tabela §3.8, `LOCAL`/`ESTRUTURAL`/`AUTOR`, resume estrutural). Atualizado em 2026-12-21: padrão em unidade regular passa a ser `convergence` ("review inteligente"); `/skipper doctor` explica `convergence` vs `budget` e indica que o padrão é o review inteligente; Android/etapas de bug sem `review_mode` explícito caem para `budget` (explícito continua recusado até a D18) |
+| Aviso de clone do Skipper desatualizado (D19) | `sk_doctor.py self-check` (fetch + comparação `HEAD` × `origin/main`, atrás/atualizado/não verificado), aviso na confirmação do pré-voo e no `confirm-resume` do `continuar`, sem bloquear nem fazer `pull` (PR em aberto) |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por

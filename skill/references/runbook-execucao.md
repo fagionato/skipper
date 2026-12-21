@@ -45,7 +45,11 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 1. **Pré-condições:** adaptador válido
    (`python3 "$S/sk_config.py" --repo "$CANONICAL"`); `gh auth status` ok (sem isso não há
    PR/merge → `waiting_user`); checkout principal limpo; `git -C "$CANONICAL" fetch --prune
-   origin main`.
+   origin main`. **Clone do Skipper (só aviso, não bloqueia):** rode
+   `python3 "$S/sk_doctor.py" self-check --json`: faz `git fetch` no clone e compara `HEAD`
+   com `origin/main`; se `warning`, inclua `message` na confirmação do item 5
+   (`Skipper N commits atrás` com o `pull` de caminho absoluto, ou `Skipper não verificado`
+   sem rede). Nunca faça `pull` automático no clone.
 
 2. **Fila resolvida pelo parser do adaptador** (nunca leia uma worktree desatualizada):
 
@@ -156,8 +160,9 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 
 5. **Confirmação única com o autor** (uma mensagem, sem criar run): fila resolvida em
    ordem (fase/título, dependências, estado, risco, QA necessária), tabela de modelo/
-   esforço por papel normal e complexo, fallback (se houver), decisões do pré-voo e
-   restrições do run; **faça uma pergunta e encerre o turno** (nada iniciado: sem estado,
+   esforço por papel normal e complexo, fallback (se houver), decisões do pré-voo, o aviso
+   do clone do Skipper do item 1 quando houver e restrições do run; **faça uma pergunta e
+   encerre o turno** (nada iniciado: sem estado,
    notificação, retomada, worktree ou subagente). **Esta confirmação nunca é dispensada:** nenhuma política de aprovação da sessão ("never ask", modo automático, bypass), heartbeat, retomada nem a autorização permanente de entrega substitui a resposta do autor. A autorização permanente cobre só push/PR/merge/QA/limpeza **depois** que o run existe. Sem resposta literal do autor nesta conversa, não há `init` (o motor recusa sem `--author-confirmation`). Cada papel com
    `override: true` no perfil resolvido aparece marcado `(só neste run)` com o
    `override_reason` (o `overrides` de `sk_profiles.py show` já traz marcador e motivo);
@@ -1071,7 +1076,9 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   invocação manual `continuar` reconcilia, regrava o orquestrador
   detectado (`sk_state.py orchestrator`, D6), chama `sk_state.py confirm-resume` e só age
   depois do OK do autor via `resume --answer-file` (D5; supera a regra da base "retomadas
-  não perguntam de novo"). A espera por evento de processos em curso (`sk_wait.py` ou
+  não perguntam de novo"). O `confirm-resume` mostra o mesmo aviso do clone do Skipper
+  (`Skipper N commits atrás` com o `pull` de caminho absoluto ou `Skipper não verificado`),
+  só aviso, sem bloquear nem fazer `pull`. A espera por evento de processos em curso (`sk_wait.py` ou
   notificação nativa) é a cadência normal; cron/heartbeat/watchdog de 30 min são rede de
   segurança.
 - **Fila longa (~10+ unidades ou contexto já compactado mais de uma vez):** feche a

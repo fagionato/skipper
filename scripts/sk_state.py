@@ -68,6 +68,7 @@ import sk_queue_stories
 import sk_queue
 import sk_config
 import sk_review
+import sk_selfcheck
 
 ACTIVE_STATUSES = {"running", "waiting_user", "error"}
 PENDING_STATUSES = {"waiting_user", "error"}
@@ -113,6 +114,7 @@ RUNTIME_FILES = (
     "sk_scope.py",
     "sk_handoff.py",
     "sk_preamble.py",
+    "sk_selfcheck.py",
 )
 
 
@@ -1970,7 +1972,37 @@ def _resume_checkpoint(state: dict, remaining: list) -> dict:
     return data
 
 
-def resume_confirmation(state: dict) -> dict:
+def _skipper_self_check(args=None) -> dict:
+    """Self-check do clone do Skipper; nunca lança (é só aviso, não bloqueia)."""
+    explicit = getattr(args, "skipper_root", None) if args is not None else None
+    try:
+        return sk_selfcheck.self_check(explicit)
+    except Exception as exc:  # pragma: no cover - defesa; self_check não lança
+        root = (
+            sk_selfcheck.normalize_root(explicit)
+            if explicit
+            else sk_selfcheck.default_root()
+        )
+        detail = str(exc) or exc.__class__.__name__
+        return {
+            "command": "self-check",
+            "schema": 1,
+            "root": str(root),
+            "status": "unverified",
+            "warning": True,
+            "behind": None,
+            "ahead": None,
+            "head": None,
+            "origin_main": None,
+            "pull_command": None,
+            "message": f"Skipper não verificado ({detail})",
+            "detail": detail,
+            "ok": True,
+            "exit_code": 0,
+        }
+
+
+def resume_confirmation(state: dict, skipper_check: dict | None = None) -> dict:
     """Confirmação de retomada manual (D5) em texto estruturado + humano."""
     queue = state.get("queue") or []
     remaining = []
@@ -2032,6 +2064,8 @@ def resume_confirmation(state: dict) -> dict:
         f"{(state.get('scope') or {}).get('input')}",
         f"Progresso: {done}/{len(queue)} unidades concluídas; fila restante: {len(remaining)}",
     ]
+    if skipper_check and skipper_check.get("warning"):
+        text_lines.append(skipper_check.get("message") or "Skipper não verificado")
     for item in remaining:
         pr_part = f" (PR #{item['pr']})" if item.get("pr") else ""
         platform = item.get("platform") or "ios"
@@ -2111,6 +2145,8 @@ def resume_confirmation(state: dict) -> dict:
         "checkpoint": checkpoint,
         "next_step": checkpoint.get("summary"),
     }
+    if skipper_check is not None:
+        payload["skipper_self_check"] = skipper_check
     return {
         "payload": payload,
         "text": "\n".join(text_lines),
@@ -2132,12 +2168,26 @@ def cmd_confirm_resume(args) -> int:
     run_dir = resolve_run_dir(args)
     confirmation = None
     transitioned = False
+    pre_state = load_state(run_dir)
+    pre_status = pre_state.get("status")
+    pre_waiting = pre_state.get("waiting")
+    pre_resume = (
+        pre_status == "waiting_user"
+        and isinstance(pre_waiting, dict)
+        and pre_waiting.get("reason") == "resume_confirm"
+    )
+    if not pre_resume and pre_status != "running":
+        die(
+            f"confirm-resume exige run running (status atual: {pre_status}); "
+            "responda a espera atual com `resume --answer-file`"
+        )
+    skipper_check = _skipper_self_check(args)
     with notify_batch(), file_lock(run_dir):
         state = load_state(run_dir)
         status = state.get("status")
         waiting = state.get("waiting")
         if status == "waiting_user" and isinstance(waiting, dict) and waiting.get("reason") == "resume_confirm":
-            confirmation = resume_confirmation(state)
+            confirmation = resume_confirmation(state, skipper_check)
             confirmation["payload"]["status"] = status
             confirmation["payload"]["waiting"] = waiting
         else:
@@ -2146,7 +2196,7 @@ def cmd_confirm_resume(args) -> int:
                     f"confirm-resume exige run running (status atual: {status}); "
                     "responda a espera atual com `resume --answer-file`"
                 )
-            confirmation = resume_confirmation(state)
+            confirmation = resume_confirmation(state, skipper_check)
             confirmation["payload"]["status"] = "waiting_user"
             now = now_local()
             waiting = {
@@ -3805,6 +3855,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="confirma a retomada manual do run e grava waiting_user/resume_confirm (D5)",
     )
     p_confirm.add_argument("--run", required=True)
+    p_confirm.add_argument(
+        "--skipper-root",
+        help="raiz do clone do Skipper para o self-check (padrão: clone deste script)",
+    )
     p_confirm.set_defaults(func=cmd_confirm_resume)
 
     p_ask = sub.add_parser(
