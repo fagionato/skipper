@@ -573,7 +573,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   sem rede mostra `Skipper não verificado`. Fica **só como aviso**: não bloqueia e não faz
   `pull` automático (trocar o código no meio de um run sem o autor saber fica fora de
   escopo). A decisão do autor é aviso apenas (a pergunta "avisar ou bloquear?" foi
-  respondida com a recomendação de só avisar).
+  respondida com a recomendação de só avisar). **Paridade:** a base `ac-executar-fase` não
+  tem aviso equivalente — o pré-voo (§0) e a reconciliação fazem fetch só do checkout do
+  projeto; este aviso do clone do Skipper é uma adição específica do Skipper, registrada
+  aqui (D19).
 
 ## 14. Estado atual e backlog
 

@@ -20,10 +20,7 @@ LOCAL_GIT_TIMEOUT_S = 5
 
 
 def normalize_root(raw) -> Path:
-    path = Path(raw).expanduser()
-    if not path.is_absolute():
-        path = path.absolute()
-    return path
+    return Path(os.path.abspath(os.path.expanduser(str(raw))))
 
 
 def default_root() -> Path:
@@ -74,7 +71,7 @@ def _base(root: Path) -> dict:
     }
 
 
-def _unverified(root: Path, detail: str) -> dict:
+def unverified(root: Path, detail: str) -> dict:
     payload = _base(root)
     payload["detail"] = detail
     payload["message"] = f"Skipper não verificado ({detail})"
@@ -91,45 +88,52 @@ def _rev(root: Path, rev: str) -> str | None:
 
 def self_check(root=None, *, timeout: int | None = None) -> dict:
     """Faz `git fetch` no clone `root` e compara HEAD com origin/main."""
-    root_path = normalize_root(root) if root else default_root()
+    explicit = root is not None
+    root_path = normalize_root(root) if explicit else default_root()
+    if not explicit and Path(__file__).resolve().parent.name == "runtime":
+        return unverified(
+            root_path,
+            "cópia de runtime sem clone do Skipper informado "
+            "(use --skipper-root ou SKIPPER_SELF_CHECK_ROOT)",
+        )
     if not root_path.is_dir():
-        return _unverified(root_path, f"checkout não encontrado: {root_path}")
+        return unverified(root_path, f"checkout não encontrado: {root_path}")
 
     probe, error = _run_git(
         root_path, ["rev-parse", "--is-inside-work-tree"], LOCAL_GIT_TIMEOUT_S
     )
     if probe is None:
-        return _unverified(root_path, f"git indisponível: {error}")
+        return unverified(root_path, f"git indisponível: {error}")
     if probe.returncode != 0 or (probe.stdout or "").strip() != "true":
         detail = _tail(probe.stderr or probe.stdout) or "não é um checkout Git"
-        return _unverified(root_path, detail)
+        return unverified(root_path, detail)
 
     fetch_timeout = int(timeout) if timeout is not None else FETCH_TIMEOUT_S
     fetch, error = _run_git(
         root_path, ["fetch", "--prune", "origin", "main"], fetch_timeout
     )
     if fetch is None:
-        return _unverified(root_path, f"git fetch falhou: {error}")
+        return unverified(root_path, f"git fetch falhou: {error}")
     if fetch.returncode != 0:
         detail = _tail(fetch.stderr or fetch.stdout) or f"código {fetch.returncode}"
-        return _unverified(root_path, f"git fetch falhou: {detail}")
+        return unverified(root_path, f"git fetch falhou: {detail}")
 
     head = _rev(root_path, "HEAD")
     origin_main = _rev(root_path, "origin/main")
     if not head or not origin_main:
         missing = "HEAD" if not head else "origin/main"
-        return _unverified(root_path, f"{missing} indisponível após o fetch")
+        return unverified(root_path, f"{missing} indisponível após o fetch")
 
     behind_proc, error = _run_git(
         root_path, ["rev-list", "--count", "HEAD..origin/main"], LOCAL_GIT_TIMEOUT_S
     )
     if behind_proc is None or behind_proc.returncode != 0:
         detail = error or _tail(behind_proc.stderr or behind_proc.stdout)
-        return _unverified(root_path, f"contagem de commits falhou: {detail}")
+        return unverified(root_path, f"contagem de commits falhou: {detail}")
     try:
         behind = int((behind_proc.stdout or "").strip())
     except ValueError:
-        return _unverified(root_path, "contagem de commits inválida")
+        return unverified(root_path, "contagem de commits inválida")
 
     ahead_proc, _ = _run_git(
         root_path, ["rev-list", "--count", "origin/main..HEAD"], LOCAL_GIT_TIMEOUT_S
@@ -151,19 +155,21 @@ def self_check(root=None, *, timeout: int | None = None) -> dict:
     })
     if behind > 0:
         commits = "commit" if behind == 1 else "commits"
+        message = f"Skipper {behind} {commits} atrás — atualize: {pull_command}"
+        if ahead:
+            ahead_commits = "commit" if ahead == 1 else "commits"
+            message += f" (e {ahead} {ahead_commits} à frente; branch divergente)"
         payload.update({
             "status": "behind",
             "warning": True,
             "pull_command": pull_command,
-            "message": (
-                f"Skipper {behind} {commits} atrás — atualize: {pull_command}"
-            ),
+            "message": message,
         })
         return payload
 
     payload.update({
         "status": "up_to_date",
         "warning": False,
-        "message": "Skipper atualizado (sem commits atrás da origin/main)",
+        "message": "Skipper atualizado (origin/main sem commits novos)",
     })
     return payload

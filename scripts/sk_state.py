@@ -1984,22 +1984,7 @@ def _skipper_self_check(args=None) -> dict:
             else sk_selfcheck.default_root()
         )
         detail = str(exc) or exc.__class__.__name__
-        return {
-            "command": "self-check",
-            "schema": 1,
-            "root": str(root),
-            "status": "unverified",
-            "warning": True,
-            "behind": None,
-            "ahead": None,
-            "head": None,
-            "origin_main": None,
-            "pull_command": None,
-            "message": f"Skipper não verificado ({detail})",
-            "detail": detail,
-            "ok": True,
-            "exit_code": 0,
-        }
+        return sk_selfcheck.unverified(root, detail)
 
 
 def resume_confirmation(state: dict, skipper_check: dict | None = None) -> dict:

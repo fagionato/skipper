@@ -232,6 +232,45 @@ class SelfCheckCliTests(unittest.TestCase):
             self.assertIsNone(offline_payload["behind"])
 
 
+class SelfCheckEdgeCasesTests(unittest.TestCase):
+    def test_ahead_is_not_behind_and_diverged_mentions_extra_commits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _bare, _seed, clone = make_clone_case(tmp)
+            # Clone atrasado 2 e com 1 commit local: branch divergente.
+            commit_file(clone, "local.txt", "local\n", env)
+            diverged = run_script(
+                DOCTOR, "self-check", "--repo", clone, "--json", env=env
+            )
+            self.assertEqual(diverged.returncode, 0, diverged.stderr)
+            payload = json.loads(diverged.stdout)
+            self.assertEqual(payload["status"], "behind")
+            self.assertEqual((payload["behind"], payload["ahead"]), (2, 1))
+            self.assertIn("Skipper 2 commits atrás", payload["message"])
+            self.assertIn("divergente", payload["message"])
+            self.assertEqual(payload["pull_command"], f"git -C {clone} pull --ff-only origin main")
+
+            # Atualizado (origin/main ancestral) com commit local à frente: sem aviso.
+            git(
+                clone,
+                "reset",
+                "-q",
+                "--hard",
+                "origin/main",
+                env=env,
+            )
+            commit_file(clone, "local-only.txt", "local\n", env)
+            ahead = run_script(
+                DOCTOR, "self-check", "--repo", clone, "--json", env=env
+            )
+            self.assertEqual(ahead.returncode, 0, ahead.stderr)
+            ahead_payload = json.loads(ahead.stdout)
+            self.assertEqual(ahead_payload["status"], "up_to_date")
+            self.assertEqual((ahead_payload["behind"], ahead_payload["ahead"]), (0, 1))
+            self.assertFalse(ahead_payload["warning"])
+            self.assertNotIn("atrás", ahead_payload["message"])
+            self.assertIsNone(ahead_payload["pull_command"])
+
+
 class ConfirmResumeSelfCheckTests(unittest.TestCase):
     def test_confirmation_shows_behind_warning_with_absolute_pull(self):
         with tempfile.TemporaryDirectory() as tmp:
