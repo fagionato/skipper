@@ -55,6 +55,7 @@ class BuildShardsTests(unittest.TestCase):
 class ParseRanTests(unittest.TestCase):
     def test_extracts_count(self):
         self.assertEqual(rtp.parse_ran("...\nRan 42 tests in 3.1s\n\nOK\n"), 42)
+        self.assertEqual(rtp.parse_ran(".\nRan 1 test in 0.682s\n\nOK\n"), 1)
 
     def test_missing_line_returns_none(self):
         self.assertIsNone(rtp.parse_ran("sem contagem aqui\n"))

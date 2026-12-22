@@ -118,7 +118,7 @@ def select_ids(all_ids, targets):
     return sorted(set(wanted))
 
 
-_RAN_RE = re.compile(r"^Ran (\d+) tests", re.M)
+_RAN_RE = re.compile(r"^Ran (\d+) tests?", re.M)
 
 
 def parse_ran(output):
