@@ -67,9 +67,11 @@ diagnóstico e as perguntas na conversa (os subcomandos do motor não são inter
    canônicos e regra de divergência, CI e fluxo de git, e valida o adaptador existente. Devolve
    `questions` só do que não é dedutível; repo já configurado só
    revalida o inválido/mudou (nunca o questionário inteiro). A tabela de agentes e o tipo de code
-   review (com as opções) são mostrados, nunca perguntados: se quiser mudar, é só pedir.
+   review (com as opções) são mostrados, nunca perguntados: se quiser mudar, é só pedir. Trailer
+   com e-mail ou nome de harness fixo também não vira pergunta: sai em `auto_fixes` e o `apply`
+   migra para `{model} <{email}>` (modelo e e-mail resolvidos pelo runtime que commita, D26).
 3. **Perguntas:** uma por vez, com a recomendação do plano e as opções; nada não dedutível é
-   inventado sem confirmação.
+   inventado sem confirmação. Os `auto_fixes` são aplicados sem pergunta.
 4. **Aplicação:** `apply` monta o `.skipper.toml` final e o diff contra o existente, valida com
    `sk_config.py`, resolve a fila e faz o pré-voo em seco (sem criar run). Sem `--write` nada é
    gravado.

@@ -24,10 +24,14 @@ Fluxo do agente:
    divergência, CI e fluxo de git, valida o adaptador existente e devolve `questions` só do que
    não é dedutível. Repo já configurado só revalida e lista perguntas do que está inválido ou
    mudou, nunca o questionário inteiro; adaptador válido não devolve pergunta nenhuma.
-   **Exceção:** vem `commit_trailer` quando o trailer fixa o e-mail de um harness (ou o antigo
-   `noreply@example.test`) ou um nome de harness antes de `{model}`: a recomendação troca o e-mail
-   por `{email}` e tira o nome. Migre sem run ativo: a cópia de runtime antiga não conhece `{email}`.
-   Comandos de teste não são perguntados: vale o padrão do repositório em `[verify]`.
+   **Trailer automático (D26):** quando `commit.trailer_template` fixa o e-mail de um harness (ou o
+   antigo `noreply@example.test`) ou um nome de harness antes de `{model}`, o `plan` **não pergunta**:
+   devolve a migração em `auto_fixes` (`{id: "commit_trailer", field: "commit.trailer_template",
+   current, value, reason}`), com `value` já normalizado para `{model} <{email}>`. O `apply` aplica
+   essa migração sozinho quando não há resposta explícita para `commit_trailer`. O e-mail e o modelo
+   finais são resolvidos pelo runtime que de fato commita. Migre sem run ativo: a cópia de runtime
+   antiga não conhece `{email}`. Comandos de teste não são perguntados: vale o padrão do repositório
+   em `[verify]`.
 3. Informe, **sem perguntar** (D23), antes de qualquer pergunta:
    - **Tabela de agentes** (`agents.rows`: nível, papel, modelo, esforço, runner e origem; inclui o
      fallback do implementador) e que, se quiser ajuste no padrão, é só pedir ali mesmo. Se
@@ -36,9 +40,12 @@ Fluxo do agente:
      `.skipper.toml` ou do padrão, todas as `options` e que, se quiser mudar, é só pedir.
 4. Perguntas: faça **uma pergunta por vez** ao autor, com a `recommendation` do plano e as
    `options` (e `fields`/`field` para dizer o que a resposta preenche no `.skipper.toml`). Só
-   pergunte os itens de `questions`; não invente valores não deduzíveis sem confirmar. Sem
-   pergunta e sem pedido de ajuste, não há `apply` a fazer. Pedido de ajuste de agentes ou de
-   review entra nas respostas como `profile` ou `review_mode`.
+   pergunte os itens de `questions`; não invente valores não deduzíveis sem confirmar. Não pergunte
+   nada sobre `auto_fixes`: a migração do trailer é automática. Sem pergunta, sem `auto_fixes` e
+   sem pedido de ajuste, não há `apply` a fazer. Com `auto_fixes`, rode o `apply` com
+   `{"schema": 1, "answers": {}}` (ou com as demais respostas) para ver o diff e a validação; o
+   pedido de gravação continua sendo só com o OK do autor. Pedido de ajuste de agentes ou de review
+   entra nas respostas como `profile` ou `review_mode`.
 5. `apply`: monte `ANSWERS.json` (formato abaixo) e rode
    `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --json`
    (ou sem `--json` para ver o TOML final no stdout e o diff/checklist no stderr). Mostre o TOML
@@ -145,7 +152,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    - `guardrails`: `guardrails.source` e `guardrails.reviewer_checks` não podem ficar vazios.
    - `verify_map`: avisa (⚠) diretórios de código top-level sem cobertura em `verify.map`.
    - `commit_trailer`: avisa (⚠) quando `commit.trailer_template` fixa o e-mail de um harness (ou
-     `noreply@example.test`) em vez de `{email}`, ou o nome de um harness antes de `{model}`.
+     `noreply@example.test`) em vez de `{email}`, ou o nome de um harness antes de `{model}`; o
+     `apply` migra automaticamente para `{model} <{email}>` (D26), sem pergunta.
    - `handoff_golden`: todos os papéis do handoff renderizam pelo montador de handoff com `--repo`
      sem placeholder de configuração faltando.
 
@@ -192,6 +200,7 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
 
    ```bash
    python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --json
+   # sem perguntas e com auto_fixes: use {"schema": 1, "answers": {}} em answers.json
    python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --json
    python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --write --json
    python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --write --replace --json
@@ -199,9 +208,10 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
 
    O `plan` é somente leitura: devolve `detected` (stack/plataformas, fila/parser e fontes,
    comandos de verificação, docs canônicos/divergência/guardrails, CI, fluxo de git documentado),
-   `items` (validação do adaptador existente), `agents` e `review_mode` (informativos) e `questions`
-   (só o não dedutível; com adaptador válido, vazio, salvo `commit_trailer` com e-mail ou nome de harness fixo). O `apply` aplica as
-   respostas sobre a proposta do `init` (ou sobre o adaptador existente), calcula o diff contra o
+   `items` (validação do adaptador existente), `agents` e `review_mode` (informativos),
+   `questions` (só o não dedutível; com adaptador válido, vazio) e `auto_fixes` (migrações
+   determinísticas, hoje o trailer fixo de harness). O `apply` aplica as respostas e os `auto_fixes`
+   sobre a proposta do `init` (ou sobre o adaptador existente), calcula o diff contra o
    `.skipper.toml` existente, valida com `sk_config.py`, resolve a fila (`sk_queue.py`) e faz o
    pré-voo em seco (sem criar run). Só grava com `--write`: novo usa
    `O_CREAT|O_EXCL|O_NOFOLLOW`; existente exige `--replace` e grava por arquivo temporário + rename
@@ -237,19 +247,21 @@ Exit `0` sem `✗` e `1` com `✗`; um aviso nunca derruba o exit code.
 Formas adicionais estáveis (todas com `schema: 1`):
 
 - `plan` (`--json`): `{command, schema, repo, configured, adapter: {path, exists, valid, error},
-  detected: {stack, platforms, queue, verify, docs, ci, git, code_dirs}, items, questions, counts:
-  {ok, warn, fail, questions}, ok, exit_code, toml, agents: {harness, rows: [{harness, level, role,
-  model, effort, runner, source: "table"|"adapter"}], errors, message}, review_mode: {value, source:
-  "adapter"|"default", valid, options: [{value, name, label, in_use}], message}}`. Cada pergunta é
-  `{id, text, options: [{value, label}], recommendation, field, fields, reason, allow_custom,
-  current}`;
+  detected: {stack, platforms, queue, verify, docs, ci, git, code_dirs}, items, questions,
+  auto_fixes, counts: {ok, warn, fail, questions}, ok, exit_code, toml, agents: {harness, rows:
+  [{harness, level, role, model, effort, runner, source: "table"|"adapter"}], errors, message},
+  review_mode: {value, source: "adapter"|"default", valid, options: [{value, name, label, in_use}],
+  message}}`. Cada pergunta é `{id, text, options: [{value, label}], recommendation, field, fields,
+  reason, allow_custom, current}`; cada `auto_fix` é `{id, field, current, value, reason}`;
   `recommendation` é sempre um `value` de `options`. `toml` é a proposta do `init`
-  (repo novo) ou o adaptador existente. Saída humana imprime detecção, checklist e perguntas.
+  (repo novo) ou o adaptador existente. Saída humana imprime detecção, checklist, `auto_fixes` e
+  perguntas.
 - `apply` (`--json`): `{command, schema, repo, path, answers_path, configured_before, ok,
-  exit_code, changed, written, replaced, counts, answers: {provided, applied, changed}, toml, diff,
-  validation: {ok, items, queue}, preflight: {ok, dry_run: true, run_created: false, items},
+  exit_code, changed, written, replaced, counts, answers: {provided, applied, auto, changed}, toml,
+  diff, validation: {ok, items, queue}, preflight: {ok, dry_run: true, run_created: false, items},
   items}`. `diff` é `null` em repo novo e string unified diff quando já existe `.skipper.toml`;
-  `answers.applied` lista os ids aplicados. Sem `--write` o stdout humano recebe o TOML final e o
+  `answers.applied` lista os ids aplicados (`provided` ∪ `auto`) e `answers.auto` lista os
+  `auto_fixes` aplicados sem resposta. Sem `--write` o stdout humano recebe o TOML final e o
   stderr recebe diff + checklist; com `--write` imprime diff (quando houver) + checklist.
 - Erros de uso/entrada (argumento inválido, `--answers` ausente/JSON inválido, pergunta desconhecida,
   opção inválida, `--replace` sem `--write`, repo inexistente em `plan`/`apply`) devolvem

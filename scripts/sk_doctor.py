@@ -28,8 +28,11 @@ probes caros dos runners instalados).
 docs canônicos e regra de divergência, CI e fluxo de git, valida o adaptador existente
 e devolve a lista de perguntas que faltam (só o não dedutível; num repo já configurado
 só o inválido/mudado). A tabela de agentes (`agents`; `--harness` limita ao da sessão) e o
-tipo de code review com as opções (`review_mode`) são informativos e nunca viram pergunta. Cada pergunta traz `id`, `text`, `options`, `recommendation`,
-`field`, `fields` e `reason`. O agente faz as perguntas na conversa, uma por vez.
+tipo de code review com as opções (`review_mode`) são informativos e nunca viram pergunta.
+Trailer fixo de harness em repo configurado também não vira pergunta: sai em `auto_fixes` e o
+`apply` migra para `{model} <{email}>` sem resposta do autor. Cada pergunta traz `id`, `text`,
+`options`, `recommendation`, `field`, `fields` e `reason`. O agente faz as perguntas na conversa,
+uma por vez.
 
 `apply` aplica um JSON de respostas sobre a proposta do `init` (ou sobre o adaptador
 existente), mostra o TOML final e o diff contra o existente, valida com `sk_config`,
@@ -1475,14 +1478,36 @@ def _portable_trailer(template):
     )
 
 
+def _auto_trailer_fix(raw_dict):
+    """Migração determinística do trailer fixo de harness para `{email}` (D26)."""
+    if not isinstance(raw_dict, dict):
+        return None
+    template = _get_dotted(raw_dict, "commit.trailer_template")
+    if not isinstance(template, str) or not template.strip():
+        return None
+    portable = _portable_trailer(template)
+    if portable == template or "{model}" not in portable:
+        return None
+    return {
+        "id": "commit_trailer",
+        "field": "commit.trailer_template",
+        "current": template,
+        "value": portable,
+        "reason": (
+            "e-mail ou nome de harness fixo trocado por {email} para o trailer "
+            "seguir o runtime que de fato commitar"
+        ),
+    }
+
+
 def _check_commit_trailer(repo, config):
     template = str((config.get("commit") or {}).get("trailer_template") or "")
     portable = _portable_trailer(template)
     if portable != template:
         return _warn(
             "commit_trailer",
-            "commit.trailer_template fixa e-mail ou nome de harness; use "
-            f"{portable} para o trailer seguir quem de fato commitou",
+            "commit.trailer_template fixa e-mail ou nome de harness; o doctor migra "
+            f"automaticamente para {portable} no apply",
             fix=(
                 f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} plan "
                 f"--repo {shlex.quote(str(repo))}"
@@ -3439,13 +3464,7 @@ def _needed_from_error(message):
 
 def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_items, config_error):
     needed = set()
-    if isinstance(raw_dict, dict):
-        template = _get_dotted(raw_dict, "commit.trailer_template")
-        if isinstance(template, str) and _portable_trailer(template) != template:
-            needed.add("commit_trailer")
     for item in check_items:
-        if item.get("id") == "commit_trailer" and item.get("status") == "warn":
-            needed.add("commit_trailer")
         if item.get("status") != "fail":
             continue
         ident = item.get("id")
@@ -4436,6 +4455,7 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
 def _apply_answers(text, answers, repo, bundle, base_dict, configured):
     applied = []
     fields = []
+    auto_applied = []
     for ident in QUESTION_ORDER:
         if ident not in answers:
             continue
@@ -4449,11 +4469,28 @@ def _apply_answers(text, answers, repo, bundle, base_dict, configured):
         applied.append(ident)
         if text != before:
             fields.append(ident)
+    answered_trailer = False
+    if "commit_trailer" in answers:
+        answer = answers["commit_trailer"]
+        answered_trailer = isinstance(answer, str) or (
+            isinstance(answer, dict)
+            and ("trailer_template" in answer or "template" in answer)
+        )
+    if configured and not answered_trailer:
+        fix = _auto_trailer_fix(base_dict)
+        if fix is not None:
+            before = text
+            text = _toml_set(text, "commit.trailer_template", fix["value"])
+            if text != before:
+                auto_applied.append("commit_trailer")
+                if "commit_trailer" not in applied:
+                    applied.append("commit_trailer")
+                fields.append("commit_trailer")
     try:
         tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise InputError(f"respostas geraram TOML inválido: {exc}") from exc
-    return text, applied, fields
+    return text, applied, fields, auto_applied
 
 
 # ---------------------------------------------------------------- validação/pré-voo
@@ -4612,6 +4649,7 @@ def build_plan(repo, harness=None):
                     f"--repo {shlex.quote(str(repo))}"
                 ),
             )]
+    auto_fixes = []
     if configured:
         items = list(check_items)
         if config is not None:
@@ -4649,6 +4687,9 @@ def build_plan(repo, harness=None):
         questions = _questions_for_configured(
             repo, bundle, raw_text, raw_dict, config, items, raw_error
         )
+        fix = _auto_trailer_fix(raw_dict)
+        if fix is not None:
+            auto_fixes.append(fix)
         toml_text = raw_text
     else:
         items = [
@@ -4681,6 +4722,7 @@ def build_plan(repo, harness=None):
         "agents": _agents_info(harness, raw_dict if configured else bundle["proposal_dict"]),
         "review_mode": _review_mode_info(raw_dict if configured else bundle["proposal_dict"]),
         "questions": questions,
+        "auto_fixes": auto_fixes,
         "toml": toml_text,
     }
 
@@ -4733,6 +4775,11 @@ def cmd_plan(args):
     for option in review["options"]:
         mark = " — EM USO" if option["in_use"] else ""
         print(f"  · {option['value']} — {option['label']}{mark}")
+    for fix in payload["auto_fixes"]:
+        print(
+            f"correção automática · {fix['id']}: {fix['current']} -> {fix['value']} "
+            f"({fix['reason']})"
+        )
     print(f"perguntas: {len(payload['questions'])}")
     for question in payload["questions"]:
         print(f"- {question['id']}: {question['text']}")
@@ -4913,7 +4960,7 @@ def cmd_apply(args):
     base_text = existing_text if configured_before else bundle["proposal_text"]
     base_dict = existing_dict if configured_before else bundle["proposal_dict"]
     try:
-        final_text, applied, changed_fields = _apply_answers(
+        final_text, applied, changed_fields, auto_applied = _apply_answers(
             base_text, answers, repo, bundle, base_dict, configured_before
         )
     except InputError as exc:
@@ -5089,6 +5136,7 @@ def cmd_apply(args):
         "answers": {
             "provided": sorted(answers),
             "applied": applied,
+            "auto": auto_applied,
             "changed": changed_fields,
         },
         "toml": final_text,
