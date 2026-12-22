@@ -38,11 +38,16 @@ Descobriu algo não óbvio ao mexer no motor? Registre no documento da tabela ac
 ## Testes
 
 ```bash
-cd <worktree>/scripts && python3 -m unittest discover -s tests -t .
+# módulos afetados, durante a implementação:
+cd <worktree>/scripts && python3 -m unittest tests.test_<modulo> ...
+# suíte completa (2 workers; --list confere shards/contagem antes):
+cd <worktree>/scripts && python3 run_tests_parallel.py --workers 2
 ```
 
-- **A suíte completa roda uma vez por PR, como último passo** (leva ~27 min; resultado e SHA no
-  corpo do PR). Ordem obrigatória:
+- **A suíte completa roda uma vez por PR, como último passo** (sequencial levava ~27 min; pelo runner
+  paralelo, menos — resultado, tempo e SHA no corpo do PR). O runner é a mesma suíte do
+  `unittest discover`, fatiada em subprocessos por módulo/classe; `--durations` aceita o JSON de
+  uma rodada anterior para ordenar os shards do maior para o menor. Ordem obrigatória:
   1. implemente rodando **só os testes dos módulos afetados**
      (`python3 -m unittest tests.test_<modulo> ...`);
   2. faça a revisão/triagem e aplique todas as correções, conferindo de novo com os testes afetados;
