@@ -29,6 +29,15 @@ Descobriu algo não óbvio ao mexer no motor? Registre no documento da tabela ac
 - **Nunca na `main`.** Branch + worktree a partir da `origin/main` atualizada
   (`git -C <repo> worktree add -b <tipo>/<descricao> <caminho> origin/main`); PR com merge commit
   (nunca squash/rebase); merge só com autorização explícita do autor.
+- **Limpeza pós-merge (obrigatória, sem pedir autorização).** A autorização de merge inclui a
+  limpeza; a tarefa só termina depois dela. Logo após o merge:
+  1. arquive os agentes e workspaces criados para a tarefa;
+  2. atualize a `main` do checkout principal (`git pull --ff-only`);
+  3. remova a worktree da tarefa e apague a branch local e a remota;
+  4. remova também outras worktrees e branches já contidas na `origin/main`, se estiverem limpas,
+     sem processo em uso e sem PR aberto.
+  Nunca use `--force` nem `-D`. Worktree com alteração sem commit ou branch não mesclada: não
+  toque, só informe. No fim, diga o que foi removido e o que ficou.
 - **Somente biblioteca padrão do Python** nos scripts. CLIs externas (`gh`, `opencode`, `codex`,
   `dsh`, `muse`, `agy`) são dependências de runtime, nunca de import.
 - **Fail closed.** Estado/evidência inválidos → erro claro, nunca "conserto" silencioso.
