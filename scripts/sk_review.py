@@ -3594,6 +3594,9 @@ def record_final_triage(
     cycle = _cycle(entry)
     record = _find_round(cycle, round_no)
     if record is None:
+        # Um `--start` recusado antes desta triagem pode já ter importado a rodada como legada.
+        if int(cycle.get("legacy_rounds") or 0) >= round_no:
+            cycle["legacy_rounds"] = round_no - 1
         record = {
             "round": round_no,
             "cycle": cycle["cycle"],

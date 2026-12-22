@@ -2009,6 +2009,8 @@ def derived_review_agents(state, item, run_dir):
             entry = reviews.get(key)
             if not isinstance(entry, dict):
                 continue
+            if key == f"{unit_id}#final" and isinstance(item.get("delivery"), dict):
+                continue  # espelho de `delivery.reviews`, tratado abaixo
             for cycle in entry.get("cycles") or []:
                 if not isinstance(cycle, dict):
                     continue

@@ -243,6 +243,21 @@ class AndroidConvergenceTests(Base):
         self.assertNotEqual(code, 0)
         self.assertEqual(out["failed"]["check"], "review_breaker_open")
 
+    def test_start_recusado_antes_da_triagem_nao_conta_rodada_em_dobro(self):
+        self._set_mode("budget")
+        rid = self._budget_round(1, "a.kt", triage=False)
+        self._set_mode("convergence")
+        code, out = self._run_final("--start")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "triage_required")
+        code, out = self._triage(rid, [
+            {"severity": "major", "ref": "a.kt:1", "verdict": "aceito", "motivo": "real"},
+        ])
+        self.assertEqual(code, 0, out)
+        self._commit_new("a.kt", "fix1\n")
+        self.ok("review-final", "US-001", "--start", "--correction-round", "2")
+        self.assertEqual(self._legacy_cycle()["legacy_rounds"], 0)
+
     def test_troca_de_modo_com_revisao_em_andamento_conclui_como_budget(self):
         self._set_mode("budget")
         started = self.ok("review-final", "US-001", "--start")
@@ -307,6 +322,8 @@ class AndroidConvergenceTests(Base):
         state = sk_state.load_state(self.run_dir)
         rounds = sk_metrics.unit_rounds(state, state["queue"][0])
         self.assertEqual(rounds["review"], 2)
+        derived = sk_metrics.derived_review_agents(state, state["queue"][0], self.run_dir)
+        self.assertEqual(len(derived), 2)
 
     def test_finish_exige_bloco_estruturado_em_convergence(self):
         started = self.ok("review-final", "US-001", "--start")
