@@ -602,7 +602,31 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   nem tipo de code review: mostra a tabela de agentes que será usada e o modo de review (como
   funciona e as opções) e diz que, para mudar, é só pedir. Substitui, na D20, o "pergunta se mantém
   ou troca". Vale também para repo novo e para valor inválido (aparece como falha no `check`).
-- **D24 (pedida pelo autor, 2026-12-22)** — o e-mail do trailer acompanha quem commita:
+- **D24 (decidida, 2026-12-22)** — Runner OpenCode (`sk_opencode_runner.py`) recusa (`Usage`,
+  saída 2) qualquer chamada sob `sandbox-exec` que não passe `--standalone` e não seja uma das
+  quatro flags globais que a CLI resolve antes de falar com qualquer servidor
+  (`--version`/`-v`/`--help`/`-h`; confirmado em `opencode --help` na CLI 2.6.6 — nenhuma delas
+  aparece junto de `--standalone`/`--server` no `--help` de nenhum subcomando). Motivo: em
+  2026-12-22 o Paseo parou de falar com o provider `opencode` (`Transport: OpenCode /api/plugin
+  failed (HTTP 500)`) porque `resolved_rules()` chamava `opencode debug agents` sem `--standalone`;
+  sem a flag, a CLI decide sozinha falar com o serviço compartilhado
+  (`~/.local/state/opencode/service.json`) e autoiniciá-lo se não achar um vivo — nascido sob
+  `sandbox-exec` dentro de um run do implementador, o `opencode serve --service` persistiu fora do
+  runner negando leitura para si e para os filhos (git, MCPs, a ponte do Paseo) até ser reiniciado
+  manualmente fora do sandbox. As três variáveis de ambiente cogitadas inicialmente
+  (`OPENCODE_HOST`/`OPENCODE_SKIP_START`/`OPENCODE_SERVER_USERNAME`) não existem na CLI 2.6.6
+  (confirmado buscando por elas no binário instalado); não fazem parte da correção — eram
+  resíduo do ambiente externo, não algo que este runner define. Validação: `opencode debug agents
+  --standalone` corrigido no único ponto sem a flag; `Context.argv` passou a recusar qualquer argv
+  fora da allowlist, cobrindo chamadas futuras sem depender de lembrar a flag por comando; suíte
+  focada (`tests.test_sk_opencode_runner`, 75 testes) verde, incluindo os três testes de regressão
+  do incidente (`needs_standalone`, recusa sob sandbox real, `debug agents` com `--standalone` no
+  probe); `paseo provider ls` (`opencode available`) e `paseo provider models opencode`
+  reconferidos manualmente após a mudança, sem reiniciar o daemon do Paseo nem o serviço do
+  OpenCode. Rollback: reverter o commit restaura o comportamento anterior (chamada sem
+  `--standalone`, sem a recusa estrutural); não há migração de dado/estado a desfazer, e o perfil
+  de sandbox (`sandbox_profile`) não muda.
+- **D25 (pedida pelo autor, 2026-12-22)** — o e-mail do trailer acompanha quem commita:
   `commit.trailer_template` aceita `{email}`, resolvido pelo runtime (runner externo ou harness);
   runtime desconhecido falha fechado. O doctor gera esse formato e, em projeto já configurado com
   e-mail fixo de harness, avisa e propõe a troca (só grava com o OK do autor).
