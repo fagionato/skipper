@@ -598,6 +598,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   diretório da sessão, o hook sai em silêncio (adaptador inválido segue erro); o doctor exige o
   global, avisa quando só há hook no repo e aceita repo com hooks alheios. Os demais harnesses
   não pedem arquivo por repo.
+- **D23 (decidida pelo autor, 2026-12-22)** — o `/skipper doctor` **não pergunta** perfil de agentes
+  nem tipo de code review: mostra a tabela de agentes que será usada e o modo de review (como
+  funciona e as opções) e diz que, para mudar, é só pedir. Substitui, na D20, o "pergunta se mantém
+  ou troca". Vale também para repo novo e para valor inválido (aparece como falha no `check`).
 
 ## 14. Estado atual e backlog
 
@@ -713,5 +717,5 @@ por vez, cada uma com recomendação.
    worktree do próprio repo, valida (`sk_config.py`, fila resolvida, dry-run do pré-voo) e abre PR —
    merge só com OK do autor; lista o que falta no ambiente com comandos de caminho absoluto.
 5. **Reexecução:** repo já configurado → só revalida e pergunta o que mudou ou está inválido; nunca o
-   questionário inteiro. Exceção (D20): o tipo de code review em uso e as opções aparecem sempre.
+   questionário inteiro. A tabela de agentes e o tipo de code review com as opções aparecem sempre, sem pergunta (D23).
 
