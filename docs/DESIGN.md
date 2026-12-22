@@ -585,6 +585,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   tem aviso equivalente — o pré-voo (§0) e a reconciliação fazem fetch só do checkout do
   projeto; este aviso do clone do Skipper é uma adição específica do Skipper, registrada
   aqui (D19).
+- **D20 (decidida pelo autor, 2026-12-21)** — `/skipper doctor` em repo já configurado sempre diz o
+  tipo de code review em uso (`review_mode`, do `.skipper.toml` ou o padrão), mostra as opções e
+  pergunta se mantém ou troca. Comandos de teste não ganham pergunta: a skill usa o padrão de cada
+  repositório.
 
 ## 14. Estado atual e backlog
 
@@ -700,5 +704,5 @@ por vez, cada uma com recomendação.
    worktree do próprio repo, valida (`sk_config.py`, fila resolvida, dry-run do pré-voo) e abre PR —
    merge só com OK do autor; lista o que falta no ambiente com comandos de caminho absoluto.
 5. **Reexecução:** repo já configurado → só revalida e pergunta o que mudou ou está inválido; nunca o
-   questionário inteiro.
+   questionário inteiro. Exceção (D20): o tipo de code review em uso e as opções aparecem sempre.
 
