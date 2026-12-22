@@ -601,11 +601,12 @@ class ArbiterProfileTests(unittest.TestCase):
             "reviewer": {"model": "claude-sonnet-5-5", "effort": "high"},
             "reviewer_risk": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max", "runner": "opencode"},
             "arbiter": {"model": "opencode-go/glm-5.3", "effort": "medium", "runner": "opencode"},
+            "arbiter_risk": {"model": "opencode-go/glm-5.3", "effort": "high", "runner": "opencode"},
         }
         sk_state.validate_profile({"harness": "claude", "roles": roles})
         tmp = Path(tempfile.mkdtemp())
         (tmp / "state.json").write_text(json.dumps({"profile": {"harness": "claude", "roles": roles}}))
-        for role in ("reviewer_risk", "arbiter"):
+        for role in ("reviewer_risk", "arbiter", "arbiter_risk"):
             self.assertEqual(sk_claude_profile.expected_for(role, tmp)["runner"], "opencode")
         # Implementador de risco e orquestrador continuam fora do OpenCode no Claude Code.
         for role in ("implementer_risk", "orchestrator"):
@@ -660,10 +661,76 @@ class ArbiterProfileTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 sk_state.validate_profile(profile("opencode", **bad))
-        # No OpenCode o runner Codex continua só no arbiter.
+        # No OpenCode o runner Codex vale para arbiter/arbiter_risk, não para revisor.
+        base = profile("opencode", **sol)
+        sk_state.validate_profile({**base, "roles": {**base["roles"], "arbiter_risk": sol}})
         with self.assertRaises(ValueError):
             sk_state.validate_profile(profile("opencode", **sol) | {"roles": {
                 **profile("opencode", **sol)["roles"], "reviewer_risk": sol}})
+
+    def test_arbiter_roles_runner_matrix_by_harness(self):
+        def profile(harness, role, spec):
+            roles = {
+                "orchestrator": {"model": "gemini-helium", "effort": "e"},
+                "implementer": {"model": "deepseek-v4.1-flash", "effort": "e"},
+                "reviewer": {"model": "glm-5.3", "effort": "e"},
+            }
+            roles[role] = spec
+            return {"harness": harness, "roles": roles}
+
+        all_harnesses = ("claude", "codex", "opencode", "dsh", "muse", "antigravity")
+        sol = {"model": "gpt-6.1-sol", "effort": "high", "runner": "codex"}
+        claude = {"model": "claude-sonnet-5-5", "effort": "high", "runner": "claude"}
+        opencode = {"model": "opencode-go/glm-5.3", "effort": "high", "runner": "opencode"}
+        antigravity = {"model": "gemini-4-hydrogen", "effort": "high", "runner": "antigravity"}
+        dsh = {"model": "opencode-go/glm-5.3", "effort": "high", "runner": "dsh"}
+        muse = {"model": "muse-ember-1.1", "effort": "max", "runner": "muse"}
+        valid = (
+            (sol, ("claude", "opencode", "dsh", "muse", "antigravity")),
+            (claude, ("opencode",)),
+            (opencode, ("claude", "dsh", "muse", "antigravity")),
+            (antigravity, all_harnesses),
+            (dsh, all_harnesses),
+        )
+        for spec, harnesses in valid:
+            for role in ("arbiter", "arbiter_risk"):
+                for harness in harnesses:
+                    with self.subTest(runner=spec["runner"], role=role, harness=harness):
+                        sk_state.validate_profile(profile(harness, role, spec))
+        invalid = (
+            (sol, "codex"),
+            (claude, "claude"),
+            (claude, "codex"),
+            (claude, "dsh"),
+            (opencode, "opencode"),
+            (opencode, "codex"),
+            *((muse, harness) for harness in all_harnesses),
+        )
+        for spec, harness in invalid:
+            for role in ("arbiter", "arbiter_risk"):
+                with self.subTest(runner=spec["runner"], role=role, harness=harness,
+                                  invalid=True):
+                    with self.assertRaises(ValueError) as caught:
+                        sk_state.validate_profile(profile(harness, role, spec))
+                    message = str(caught.exception)
+                    self.assertIn("runner", message)
+                    if spec["runner"] != "muse":
+                        self.assertIn("arbiter", message)
+
+    def test_risk_arbiter_codex_runner_on_opencode_harness_message(self):
+        sol = {"model": "gpt-6.1-sol", "effort": "high", "runner": "codex"}
+        opencode = {r: {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"}
+                    for r in ("orchestrator", "implementer", "reviewer")}
+        sk_state.validate_profile(
+            {"harness": "opencode", "roles": {**opencode, "arbiter_risk": sol}})
+        with self.assertRaises(ValueError) as caught:
+            sk_state.validate_profile({"harness": "opencode", "roles": {
+                **opencode, "arbiter_risk": {**sol, "model": "openai/gpt-6.1-sol"}}})
+        self.assertIn("arbiter/arbiter_risk", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            sk_state.validate_profile(
+                {"harness": "codex", "roles": {**opencode, "arbiter_risk": sol}})
+        self.assertIn("arbiter/arbiter_risk", str(caught.exception))
 
 
 if __name__ == "__main__":

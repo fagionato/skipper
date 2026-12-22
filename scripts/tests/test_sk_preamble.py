@@ -132,6 +132,15 @@ class PreambleTests(unittest.TestCase):
             allowed, sk_preamble.build(config, "arbiter", "codex", "Modelo Exemplo")
         )
 
+    def test_arbiter_risk_and_structural_use_arbiter_preamble(self):
+        config = load_fixture()
+        base = sk_preamble.build(config, "arbiter", "codex", "Modelo Exemplo")
+        for role in ("arbiter_risk", "arbiter_triage", "arbiter_structural"):
+            with self.subTest(role=role):
+                text = sk_preamble.build(config, role, "codex", "Modelo Exemplo")
+                self.assertIn("Você é o árbitro", text)
+                self.assertEqual(text, base)
+
     def test_fail_closed_lists_missing_keys_for_implementer_and_fixer(self):
         config = load_fixture()
         config["docs"]["stories"] = ""

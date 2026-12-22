@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -729,6 +730,207 @@ class CodexImplementer(CodexRunnerBase):
         self.assertEqual(code, 2)
         self.assertIn("já tem resultado", result["error"])
 
+    def set_unit_profile(self, harness, risk):
+        roles = {
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "medium"},
+            "orchestrator_risk": {"model": "claude-opus-5-5", "effort": "high"},
+            "implementer": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
+            "implementer_risk": {"model": "gemini-helium", "effort": "xhigh"},
+            "reviewer": {"model": "opencode-go/glm-5.3", "effort": "high"},
+            "reviewer_risk": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
+            "arbiter": {"model": MODEL, "effort": "high", "runner": "codex"},
+            "arbiter_risk": {"model": MODEL, "effort": "high", "runner": "codex"},
+        }
+        (self.run_dir / "state.json").write_text(json.dumps({
+            "profile": {"harness": harness, "roles": roles},
+            "orchestrator": {"harness": harness, "session_id": "sess",
+                             "model": "m", "effort": "e"},
+            "queue": [{"id": "US-999", "risk": risk, "platform": "ios",
+                       "opus": False, "foundation": False, "opus_marker": False}],
+            "reviews": reserved_reviews(),
+        }), encoding="utf-8")
+
+    def test_dsh_muse_antigravity_roles_follow_unit_level(self):
+        self.spec(scenario="ok", text="## Decisão\nmanter")
+        for harness in ("dsh", "muse", "antigravity"):
+            with self.subTest(harness=harness, level="normal"):
+                self.set_unit_profile(harness, "normal")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter",
+                    "--call", f"n-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result["role"], "arbiter")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter_risk",
+                    "--call", f"rn-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é arbiter, recebido arbiter_risk",
+                              result["error"])
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "reviewer_risk",
+                    "--review-round", "1", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é reviewer, recebido reviewer_risk",
+                              result["error"])
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "implementer_risk",
+                    "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é implementer, recebido implementer_risk",
+                              result["error"])
+            with self.subTest(harness=harness, level="complexo"):
+                self.set_unit_profile(harness, "alto")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter_risk",
+                    "--call", f"c-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result["role"], "arbiter_risk")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter",
+                    "--call", f"rc-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é arbiter_risk, recebido arbiter",
+                              result["error"])
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "reviewer",
+                    "--review-round", "1", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é reviewer_risk, recebido reviewer",
+                              result["error"])
+
+    def test_unit_role_check_without_orchestrator_risk(self):
+        self.spec(scenario="ok", text="## Decisão\nmanter")
+        for harness in ("dsh", "muse", "antigravity"):
+            with self.subTest(harness=harness):
+                self.set_unit_profile(harness, "normal")
+                state_path = self.run_dir / "state.json"
+                state = json.loads(state_path.read_text())
+                state["profile"]["roles"].pop("orchestrator_risk")
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter",
+                    "--call", f"n-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 0, result)
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter_risk",
+                    "--call", f"rn-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é arbiter, recebido arbiter_risk",
+                              result["error"])
+                state["queue"][0]["risk"] = "alto"
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter",
+                    "--call", f"c-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é arbiter_risk, recebido arbiter",
+                              result["error"])
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter_risk",
+                    "--call", f"cr-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result["role"], "arbiter_risk")
+
+    def test_unit_role_check_uses_base_role_when_risk_role_absent(self):
+        self.spec(scenario="ok", text="## Decisão\nmanter")
+        self.set_unit_profile("dsh", "alto")
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state["profile"]["roles"].pop("orchestrator_risk", None)
+        state["profile"]["roles"].pop("arbiter_risk")
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        code, result = self.call(
+            "run", "--run", self.run_dir, "--worktree", self.repo,
+            "--unit", "US-999", "--role", "arbiter",
+            "--call", "base", "--prompt-file", self.prompt,
+        )
+        self.assertEqual(code, 0, result)
+        code, result = self.call(
+            "run", "--run", self.run_dir, "--worktree", self.repo,
+            "--unit", "US-999", "--role", "arbiter_risk",
+            "--call", "risk", "--prompt-file", self.prompt,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("papel esperado é arbiter, recebido arbiter_risk",
+                      result["error"])
+
+    def test_fallback_role_is_accepted_only_on_normal_unit(self):
+        for harness in ("dsh", "muse", "antigravity"):
+            with self.subTest(harness=harness):
+                self.set_unit_profile(harness, "normal")
+                state_path = self.run_dir / "state.json"
+                state = json.loads(state_path.read_text())
+                state["profile"]["roles"].pop("orchestrator_risk")
+                state["profile"]["roles"]["implementer_fallback"] = {
+                    "model": MODEL, "effort": "high", "runner": "codex",
+                }
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                args = SimpleNamespace(run=self.run_dir, model=None, unit="US-999",
+                                       role="implementer_fallback")
+                self.assertEqual(runner.resolve_profile(args), (MODEL, "high"))
+                state["queue"][0]["risk"] = "alto"
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                with self.assertRaises(runner.Usage) as caught:
+                    runner.resolve_profile(args)
+                self.assertIn(
+                    "papel esperado é implementer_risk, recebido implementer_fallback",
+                    str(caught.exception),
+                )
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "implementer_fallback",
+                    "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn(
+                    "papel esperado é implementer_risk, recebido implementer_fallback",
+                    result["error"],
+                )
+
+    def test_opencode_profile_runs_risk_arbiter_without_unit_role_gate(self):
+        roles = {
+            "orchestrator": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
+            "implementer": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
+            "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "max"},
+            "arbiter": {"model": MODEL, "effort": "high", "runner": "codex"},
+            "arbiter_risk": {"model": MODEL, "effort": "high", "runner": "codex"},
+        }
+        (self.run_dir / "state.json").write_text(json.dumps({
+            "profile": {"harness": "opencode", "roles": roles, "source": "Teste"},
+            "orchestrator": {"harness": "opencode"},
+            "reviews": reserved_reviews(),
+        }), encoding="utf-8")
+        self.spec(scenario="ok", effort="high", text="## Decisão\nmanter")
+        code, result = self.call(
+            "run", "--run", self.run_dir, "--worktree", self.repo,
+            "--unit", "US-999", "--role", "arbiter_risk",
+            "--call", "criterios", "--prompt-file", self.prompt,
+        )
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["role"], "arbiter_risk")
+
     def test_read_only_roles_refuse_session_and_extra_access(self):
         self.set_role("reviewer", "gpt-6.1-sol")
         for extra in (["--session", SESSION], ["--allow-rw", str(self.base)]):
@@ -789,9 +991,16 @@ class CodexProfileValidation(unittest.TestCase):
                     for role in ("orchestrator", "implementer", "reviewer")}
         sk_state.validate_profile(
             {"harness": "opencode", "roles": {**opencode, "arbiter": sol}})
+        sk_state.validate_profile(
+            {"harness": "opencode", "roles": {**opencode, "arbiter_risk": sol}})
         sk_state.validate_profile(self.profile(arbiter=sol))
-        with self.assertRaises(ValueError):
+        sk_state.validate_profile(self.profile(arbiter_risk=sol))
+        with self.assertRaises(ValueError) as caught:
             sk_state.validate_profile(self.profile("codex", arbiter=sol))
+        self.assertIn("arbiter/arbiter_risk", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            sk_state.validate_profile(self.profile("codex", arbiter_risk=sol))
+        self.assertIn("arbiter/arbiter_risk", str(caught.exception))
 
     def test_quota_sources_include_codex_arbiter_on_opencode(self):
         state = {"orchestrator": {"harness": "opencode"},
