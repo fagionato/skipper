@@ -24,6 +24,26 @@ não troca modelos.
 | `runner: dsh` | [`runner-dsh.md`](runner-dsh.md) |
 | sem `runner` | subagente nativo do harness (definição do agente ou `spawn`/ferramenta nativa) |
 
+## E-mail do trailer de commit
+
+`[commit].trailer_template` aceita `{email}` além de `{model}` (obrigatório). O e-mail é o do
+**runtime que escreve o commit**: o `runner` do papel ou, sem runner, o harness do orquestrador.
+
+| Runtime | E-mail |
+|---|---|
+| `claude` | `noreply@anthropic.com` |
+| `codex` | `noreply@openai.com` |
+| `opencode` | `noreply@opencode.ai` |
+| `muse` | `noreply@meta.com` |
+| `dsh` | `noreply@deepseek.com` |
+| `antigravity` | `noreply@google.com` |
+
+No handoff (`sk_handoff.py render`), o runtime vem de `--var runner=<r>` e, na falta dele, de
+`--harness`; com `--var model=` e sem nenhum dos dois, um template com `{email}` falha (saída `2`).
+No preâmbulo (`sk_preamble.py show`) vale o `--harness`: passe o runtime que roda o agente. Na
+marcação documental (`sk_done.py`) vale o harness do orquestrador.
+Template com e-mail fixo continua valendo como está; o doctor avisa quando é o de um harness.
+
 O desenho dos níveis, da tabela e de D1/D2 está em `docs/DESIGN.md` §6.1–§6.2. A tabela
 machine-readable é `profiles/agents.toml`; os arquivos de definição dos agentes nativos estão em
 `agents/` (`claude/` e `opencode/`).

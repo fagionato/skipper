@@ -116,6 +116,7 @@ PROBE_TIMEOUT_S = 600
 DEFAULT_DIVERGENCE_RULE = (
     "em divergência entre a unidade e a especificação, a especificação vence"
 )
+DEFAULT_TRAILER = "Co-Authored-By: {model} <{email}>"
 QUESTION_ORDER = (
     "project",
     "git_flow",
@@ -821,9 +822,7 @@ def build_init(repo):
         _line("lang", "pt-BR", confirm=True, note="confirme o idioma dos commits"),
         _line(
             "trailer_template",
-            "Co-Authored-By: {model} <noreply@example.test>",
-            confirm=True,
-            note="troque o e-mail do trailer",
+            DEFAULT_TRAILER,
         ),
         "",
     ])
@@ -1437,6 +1436,36 @@ def _check_handoff(repo, config):
     return _ok("handoff_golden", f"handoff renderizou {len(roles)} papel(is) sem placeholder faltando")
 
 
+def _fixed_trailer_email(template):
+    """E-mail fixo de um harness (ou o placeholder antigo) num template sem `{email}`."""
+    import sk_handoff
+
+    text = str(template or "")
+    if "{email}" in text:
+        return None
+    known = [*sk_handoff.TRAILER_EMAILS.values(), "noreply@example.test"]
+    for email in known:
+        match = re.search(r"(?<![\w.+-])" + re.escape(email) + r"(?![\w.-])", text, re.I)
+        if match:
+            return match.group(0)
+    return None
+
+
+def _check_commit_trailer(repo, config):
+    fixed = _fixed_trailer_email((config.get("commit") or {}).get("trailer_template"))
+    if fixed:
+        return _warn(
+            "commit_trailer",
+            f"commit.trailer_template fixa o e-mail {fixed}; use {{email}} para o trailer "
+            "levar o e-mail de quem de fato commitou",
+            fix=(
+                f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} plan "
+                f"--repo {shlex.quote(str(repo))}"
+            ),
+        )
+    return _ok("commit_trailer", "trailer sem e-mail fixo de harness")
+
+
 def run_check(repo):
     repo = Path(repo).resolve()
     items = []
@@ -1486,6 +1515,7 @@ def run_check(repo):
     items.append(_check_guardrails(repo, config))
     items.append(_check_verify_map(repo, config))
     items.append(_check_handoff(repo, config))
+    items.append(_check_commit_trailer(repo, config))
     return items
 
 
@@ -3207,19 +3237,29 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
     if ident == "commit_trailer":
         template = _get_dotted(current_source, "commit.trailer_template")
         if not isinstance(template, str) or "{model}" not in template:
-            template = "Co-Authored-By: {model} <noreply@example.test>"
+            template = DEFAULT_TRAILER
         options = [
-            {
-                "value": template,
-                "label": f"Trailer com {{model}}: {template} (troque o e-mail se necessário)",
-            },
+            {"value": template, "label": f"Manter o trailer: {template}"},
         ]
+        recommended = template
+        reason = "idioma e trailer do projeto precisam ser confirmados"
+        fixed = _fixed_trailer_email(template)
+        if fixed:
+            recommended = template.replace(fixed, "{email}")
+            options.insert(0, {
+                "value": recommended,
+                "label": f"E-mail conforme quem commita: {recommended}",
+            })
+            reason = (
+                f"o e-mail fixo {fixed} atribui errado o commit dos outros harnesses; "
+                "{email} usa o do runtime que commitou"
+            )
         return _question(
             "commit_trailer",
             "Qual é o trailer de commit (com {model}) e o idioma dos commits?",
-            options, template, "commit.trailer_template",
+            options, recommended, "commit.trailer_template",
             ["commit.lang", "commit.trailer_template"],
-            "trailer/e-mail do projeto não é dedutível",
+            reason,
             current=_get_dotted(current_source, "commit.trailer_template"),
             allow_custom=True,
         )
@@ -3414,6 +3454,8 @@ def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_it
     if isinstance(raw_dict, dict):
         needed.add("review_mode")  # sempre: mostra o modo em uso e as opções
     for item in check_items:
+        if item.get("id") == "commit_trailer" and item.get("status") == "warn":
+            needed.add("commit_trailer")
         if item.get("status") != "fail":
             continue
         ident = item.get("id")

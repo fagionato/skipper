@@ -258,7 +258,7 @@ schema = 1
 [sandbox]          # extra_ro[], extra_rw[], env[]
 [locks]            # merge_lock_legacy[]
 [notify]           # project_label, telegram_thread_id (opcional)
-[commit]           # lang, trailer_template ("Co-Authored-By: {model} <noreply@…>")
+[commit]           # lang, trailer_template ("Co-Authored-By: {model} <{email}>")
 ```
 
 ### 4.3 Os 4 adaptadores
@@ -598,6 +598,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   diretório da sessão, o hook sai em silêncio (adaptador inválido segue erro); o doctor exige o
   global, avisa quando só há hook no repo e aceita repo com hooks alheios. Os demais harnesses
   não pedem arquivo por repo.
+- **D23 (pedida pelo autor, 2026-12-22)** — o e-mail do trailer acompanha quem commita:
+  `commit.trailer_template` aceita `{email}`, resolvido pelo runtime (runner externo ou harness);
+  runtime desconhecido falha fechado. O doctor gera esse formato e, em projeto já configurado com
+  e-mail fixo de harness, avisa e propõe a troca (só grava com o OK do autor).
 
 ## 14. Estado atual e backlog
 

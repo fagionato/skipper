@@ -1079,6 +1079,19 @@ class SyncDocsTests(unittest.TestCase):
         self.assertEqual(caught.exception.check, "merge_not_confirmed")
 
 
+class CommitMessageTests(unittest.TestCase):
+    CONFIG = {"commit": {"trailer_template": "Co-Authored-By: {model} <{email}>"}}
+
+    def test_email_do_trailer_segue_o_harness_do_orquestrador(self):
+        state = {"orchestrator": {"harness": "codex", "model": "M"}}
+        args = sk_done._commit_message(self.CONFIG, state, "US-001")
+        self.assertEqual(args[-1], "Co-Authored-By: M <noreply@openai.com>")
+
+    def test_harness_desconhecido_falha_fechado(self):
+        with self.assertRaises(sk_done.DoneError):
+            sk_done._commit_message(self.CONFIG, {}, "US-001")
+
+
 class ProfileHookTests(Base):
     def setUp(self):
         super().setUp()

@@ -9,7 +9,8 @@ Modelos prontos para os subagentes, PR e relatório. Substitua `<...>` pelos val
 entregue ao subagente deve ser **autossuficiente** (sessão fria). `<trailer>` é o `Co-Authored-By:` do
 harness e do modelo real do papel (tabela de perfis do Skipper), ex.: o template declarado em
 `[commit].trailer_template` no adaptador do projeto. O implementador externo commita com o trailer do
-runtime e do modelo que de fato escreveram, não com o do orquestrador.
+runtime e do modelo que de fato escreveram, não com o do orquestrador. Se o template usa `{email}`,
+troque-o pelo e-mail desse runtime (tabela em `harness-e-modelos.md`).
 
 ## 0. Qualidade do prompt (leia antes de montar qualquer handoff)
 
@@ -126,7 +127,8 @@ do run. Nesse caso troque o item 4 por "Não faça push: o orquestrador publica 
 relatório" (o agente não tem `git push`) e mantenha o resto. A última mensagem do agente é o relatório
 pedido no fim do prompt, encabeçado por `## Relatório final`; o runner trata a seção ausente como
 entrega incompleta. No runner Codex valem as mesmas trocas,
-com o trailer de `[commit].trailer_template` (trocando `{model}` pelo modelo real do papel).
+com o trailer de `[commit].trailer_template` (trocando `{model}` pelo modelo real do papel e
+`{email}` pelo e-mail do runner).
 
 <!-- role: implementer -->
 ```text

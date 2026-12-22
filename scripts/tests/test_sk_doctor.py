@@ -132,7 +132,7 @@ reviewer_checks = ["sem dados pessoais"]
 
 [commit]
 lang = "pt-BR"
-trailer_template = "Co-Authored-By: {{model}} <noreply@example.test>"
+trailer_template = "Co-Authored-By: {{model}} <{{email}}>"
 
 [queue]
 parser = "{parser}"
@@ -432,6 +432,27 @@ class InitTests(unittest.TestCase):
 
 
 class CheckTests(unittest.TestCase):
+    def test_check_avisa_email_fixo_no_trailer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            repo = make_good_repo(root, "stories_md", home=home)
+            adapter = repo / ".skipper.toml"
+            good = adapter.read_text(encoding="utf-8")
+            for email, status in (
+                ("{email}", "ok"),
+                ("noreply@deepseek.com", "warn"),
+                ("noreply@example.test", "warn"),
+                ("equipe@exemplo.test", "ok"),
+            ):
+                with self.subTest(email=email):
+                    adapter.write_text(good.replace("<{email}>", f"<{email}>"), encoding="utf-8")
+                    result = run_doctor(["check", "--repo", str(repo), "--json"], home=home)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    item = items_by_id(json.loads(result.stdout))["commit_trailer"]
+                    self.assertEqual(item["status"], status)
+
     def test_check_good_adapters_for_all_queue_formats(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -479,7 +500,7 @@ class CheckTests(unittest.TestCase):
             ).replace(
                 '"src/**" = ["CheckTests"]', '"lib/**" = ["Tests"]'
             ).replace(
-                'trailer_template = "Co-Authored-By: {model} <noreply@example.test>"',
+                'trailer_template = "Co-Authored-By: {model} <{email}>"',
                 'trailer_template = ""',
             )
             (repo / ".skipper.toml").write_text(bad, encoding="utf-8")

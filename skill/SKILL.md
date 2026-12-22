@@ -265,7 +265,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    "$CANONICAL/.skipper.toml" --role implementer|implementer_bug [--harness <h>]
    [--unit-json "$RUN_DIR/queue-origin-main.json"] --var ... --repo "$CANONICAL"` a partir de
    `handoff-templates.md` §1, com o briefing dos campos 1–8, restrições do run e trecho do
-   `CONTEXTO.md`; em Android cole o brief no prompt. Aplique `handoff-templates.md` §0 sem
+   `CONTEXTO.md`; no trailer, papel com runner externo leva `--var runner=<runner>` e papel nativo
+   `--harness <harness>` (e-mail de `{email}`, `harness-e-modelos.md`); em Android cole o brief no prompt. Aplique `handoff-templates.md` §0 sem
    atalhos (aponte seção, não despeje documento inteiro; tetos de tamanho).
 5. Ao voltar: leia o relatório (`## Relatório final`), registre o agente em
    `queue[i].agents` e o relatório com `sk_unit.py artifacts --report`; rode

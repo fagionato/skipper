@@ -101,7 +101,7 @@ def build(config: dict, role: str, harness: str, model: str | None = None) -> st
             missing.append("model")
         if missing:
             raise _missing_error(missing)
-        trailer = sk_handoff.format_trailer(config, model_text)
+        trailer = sk_handoff.format_trailer(config, model_text, harness_text)
         intro = (
             "Você é o corretor (continuação da sessão do implementador)"
             if family == "fixer"

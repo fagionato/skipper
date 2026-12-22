@@ -454,7 +454,13 @@ def _commit_message(config, state, unit_id: str) -> list[str]:
     args = ["git", "commit", "-m", message]
     if template:
         model = str(((state.get("orchestrator") or {}).get("model") or "Skipper"))
-        trailer = template.replace("{model}", model)
+        harness = str((state.get("orchestrator") or {}).get("harness") or "")
+        import sk_handoff
+
+        try:
+            trailer = sk_handoff.format_trailer(config, model, harness)
+        except sk_handoff.HandoffError as exc:
+            raise DoneError("sync_commit", str(exc)) from exc
         if trailer.strip():
             args += ["-m", trailer.strip()]
     return args

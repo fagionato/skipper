@@ -98,8 +98,8 @@ python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role implementer --unit <ID
 - O runner não injeta preâmbulo nem altera o prompt: monte o prompt do template do papel
   (Coder/Fixer em `handoff-templates.md`) com o preâmbulo/trailer do adaptador quando o harness
   exigir. O trailer de commit do implementador no DSH é
-  `Co-Authored-By: DSH <modelo> <noreply@deepseek.com>` (modelo real do papel; o
-  `commit.trailer_template` do adaptador manda). Exija árvore limpa e `## Relatório final` no
+  o do `commit.trailer_template` do adaptador, com o modelo real do papel e, se houver `{email}`,
+  `noreply@deepseek.com`. Exija árvore limpa e `## Relatório final` no
   texto final antes de abrir revisão ou publicar (a checagem de entrega é do orquestrador).
 - Registre em `queue[i].agents` `role`, `runner: "dsh"`, `session` (= `sessionId`), `model`,
   `effort`, `started_at`, `ended_at` e `result_file` (evidência `.json`), como nas métricas do
