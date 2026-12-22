@@ -40,8 +40,8 @@ não troca modelos.
 
 No handoff (`sk_handoff.py render`), o runtime vem de `--var runner=<r>` e, na falta dele, de
 `--harness`; com `--var model=` e sem nenhum dos dois, um template com `{email}` falha (saída `2`).
-No preâmbulo (`sk_preamble.py show`) vale o `--harness`: passe o runtime que roda o agente. Na
-marcação documental (`sk_done.py`) vale o harness do orquestrador.
+No preâmbulo (`sk_preamble.py show`) vale `--runner` (papel com runner externo) e, sem ele, o
+`--harness`. Na marcação documental (`sk_done.py`) vale o harness do orquestrador.
 Template com e-mail fixo continua valendo como está; o doctor avisa quando é o de um harness.
 
 O desenho dos níveis, da tabela e de D1/D2 está em `docs/DESIGN.md` §6.1–§6.2. A tabela

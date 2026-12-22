@@ -101,7 +101,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   stack/plataformas, fila/parser, comandos de verificação, docs canônicos/regra de divergência,
   CI e fluxo de git + perguntas só do não dedutível; repo já configurado só revalida e pergunta
   o inválido/mudou, **mais o tipo de code review**: `review_mode` vem sempre, e você diz ao
-  autor o modo em uso (`in_use`), as opções e pergunta se mantém ou troca). Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
+  autor o modo em uso (`in_use`), as opções e pergunta se mantém ou troca; trailer com e-mail ou
+  nome de harness fixo também vira pergunta, para migrar a `{email}`). Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
   respostas e mostre o `.skipper.toml` final e o diff contra o existente com
   `sk_doctor.py apply --repo "$CANONICAL" --answers <arquivo> [--write] [--replace] --json`.
   Com o OK do autor, crie branch + worktree no próprio repo, rode `apply --write` (adaptador
@@ -265,8 +266,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    "$CANONICAL/.skipper.toml" --role implementer|implementer_bug [--harness <h>]
    [--unit-json "$RUN_DIR/queue-origin-main.json"] --var ... --repo "$CANONICAL"` a partir de
    `handoff-templates.md` §1, com o briefing dos campos 1–8, restrições do run e trecho do
-   `CONTEXTO.md`; no trailer, papel com runner externo leva `--var runner=<runner>` e papel nativo
-   `--harness <harness>` (e-mail de `{email}`, `harness-e-modelos.md`); em Android cole o brief no prompt. Aplique `handoff-templates.md` §0 sem
+   `CONTEXTO.md`; no trailer, passe `--var model=<modelo>`, e `--var runner=<runner>` se o papel
+   tem runner externo ou `--harness <harness>` se é nativo (e-mail de `{email}`, `harness-e-modelos.md`); em Android cole o brief no prompt. Aplique `handoff-templates.md` §0 sem
    atalhos (aponte seção, não despeje documento inteiro; tetos de tamanho).
 5. Ao voltar: leia o relatório (`## Relatório final`), registre o agente em
    `queue[i].agents` e o relatório com `sk_unit.py artifacts --report`; rode

@@ -1436,34 +1436,37 @@ def _check_handoff(repo, config):
     return _ok("handoff_golden", f"handoff renderizou {len(roles)} papel(is) sem placeholder faltando")
 
 
-def _fixed_trailer_email(template):
-    """E-mail fixo de um harness (ou o placeholder antigo) num template sem `{email}`."""
+def _portable_trailer(template):
+    """Template sem e-mail nem nome de harness fixos; devolve o próprio texto se já serve."""
     import sk_handoff
 
     text = str(template or "")
-    if "{email}" in text:
-        return None
-    known = [*sk_handoff.TRAILER_EMAILS.values(), "noreply@example.test"]
-    for email in known:
-        match = re.search(r"(?<![\w.+-])" + re.escape(email) + r"(?![\w.-])", text, re.I)
-        if match:
-            return match.group(0)
-    return None
+    for email in (*sk_handoff.TRAILER_EMAILS.values(), "noreply@example.test"):
+        pattern = r"(?<![\w.+-])" + re.escape(email) + r"(?![\w-]|\.\w)"
+        text = re.sub(pattern, "{email}", text, flags=re.I)
+    return re.sub(
+        r"(Co-Authored-By:\s*)(?:(?:claude code|claude|codex|opencode|muse|dsh|antigravity)\s+)+"
+        r"(?=\{model\})",
+        r"\1",
+        text,
+        flags=re.I,
+    )
 
 
 def _check_commit_trailer(repo, config):
-    fixed = _fixed_trailer_email((config.get("commit") or {}).get("trailer_template"))
-    if fixed:
+    template = str((config.get("commit") or {}).get("trailer_template") or "")
+    portable = _portable_trailer(template)
+    if portable != template:
         return _warn(
             "commit_trailer",
-            f"commit.trailer_template fixa o e-mail {fixed}; use {{email}} para o trailer "
-            "levar o e-mail de quem de fato commitou",
+            "commit.trailer_template fixa e-mail ou nome de harness; use "
+            f"{portable} para o trailer seguir quem de fato commitou",
             fix=(
                 f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} plan "
                 f"--repo {shlex.quote(str(repo))}"
             ),
         )
-    return _ok("commit_trailer", "trailer sem e-mail fixo de harness")
+    return _ok("commit_trailer", "trailer sem e-mail nem nome de harness fixos")
 
 
 def run_check(repo):
@@ -3243,15 +3246,15 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
         ]
         recommended = template
         reason = "idioma e trailer do projeto precisam ser confirmados"
-        fixed = _fixed_trailer_email(template)
-        if fixed:
-            recommended = template.replace(fixed, "{email}")
+        portable = _portable_trailer(template)
+        if portable != template:
+            recommended = portable
             options.insert(0, {
-                "value": recommended,
-                "label": f"E-mail conforme quem commita: {recommended}",
+                "value": portable,
+                "label": f"E-mail conforme quem commita: {portable}",
             })
             reason = (
-                f"o e-mail fixo {fixed} atribui errado o commit dos outros harnesses; "
+                "e-mail ou nome de harness fixo atribui errado o commit dos outros; "
                 "{email} usa o do runtime que commitou"
             )
         return _question(
@@ -3453,6 +3456,9 @@ def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_it
     needed = set()
     if isinstance(raw_dict, dict):
         needed.add("review_mode")  # sempre: mostra o modo em uso e as opções
+        template = _get_dotted(raw_dict, "commit.trailer_template")
+        if isinstance(template, str) and _portable_trailer(template) != template:
+            needed.add("commit_trailer")
     for item in check_items:
         if item.get("id") == "commit_trailer" and item.get("status") == "warn":
             needed.add("commit_trailer")

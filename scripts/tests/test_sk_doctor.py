@@ -431,6 +431,24 @@ class InitTests(unittest.TestCase):
             self.assertEqual(items_by_id(json.loads(result.stdout))["arquivo"]["status"], "fail")
 
 
+class PortableTrailerTests(unittest.TestCase):
+    def test_tira_email_e_nome_de_harness_fixos(self):
+        sys.path.insert(0, str(DOCTOR.parent))
+        import sk_doctor
+
+        standard = "Co-Authored-By: {model} <{email}>"
+        for template in (
+            "Co-Authored-By: {model} <noreply@deepseek.com>",
+            "Co-Authored-By: DSH {model} <noreply@deepseek.com>",
+            "Co-Authored-By: Claude Code {model} <{email}>",
+            standard,
+        ):
+            with self.subTest(template=template):
+                self.assertEqual(sk_doctor._portable_trailer(template), standard)
+        custom = "Co-Authored-By: {model} <equipe@exemplo.test>"
+        self.assertEqual(sk_doctor._portable_trailer(custom), custom)
+
+
 class CheckTests(unittest.TestCase):
     def test_check_avisa_email_fixo_no_trailer(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -2,7 +2,7 @@
 """Preâmbulo comum do Skipper, montado do adaptador `.skipper.toml`.
 
 Uso:
-  sk_preamble.py show --config <toml> --role <papel> --harness <nome> [--model <modelo>]
+  sk_preamble.py show --config <toml> --role <papel> --harness <nome> [--model <modelo>] [--runner <runner>]
 
 É a camada injetada pelos runners que não têm definição própria de agente (Codex e Muse).
 Reusa a constante do heading do relatório e o formatador de trailer de `sk_handoff`; chave
@@ -79,7 +79,9 @@ def _missing_error(missing: list[str]) -> sk_handoff.HandoffError:
     )
 
 
-def build(config: dict, role: str, harness: str, model: str | None = None) -> str:
+def build(
+    config: dict, role: str, harness: str, model: str | None = None, runner: str | None = None
+) -> str:
     """Monta o preâmbulo do papel a partir do adaptador; falha fechado se faltar chave."""
     role_text = str(role or "").strip()
     family = _role_family(role_text)
@@ -101,7 +103,7 @@ def build(config: dict, role: str, harness: str, model: str | None = None) -> st
             missing.append("model")
         if missing:
             raise _missing_error(missing)
-        trailer = sk_handoff.format_trailer(config, model_text, harness_text)
+        trailer = sk_handoff.format_trailer(config, model_text, runner or harness_text)
         intro = (
             "Você é o corretor (continuação da sessão do implementador)"
             if family == "fixer"
@@ -222,6 +224,7 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("--role", required=True, help="implementer, fixer, reviewer ou arbiter")
     show.add_argument("--harness", required=True, help="harness do papel")
     show.add_argument("--model", help="modelo real do papel (para o trailer)")
+    show.add_argument("--runner", help="runner externo do papel (e-mail de {email} no trailer)")
     return parser
 
 
@@ -229,7 +232,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         config = sk_config.load_config(config=args.config)
-        rendered = build(config, args.role, args.harness, args.model)
+        rendered = build(config, args.role, args.harness, args.model, args.runner)
     except (sk_config.ConfigError, sk_handoff.HandoffError) as exc:
         print(f"sk_preamble: {exc}", file=sys.stderr)
         return 2

@@ -25,7 +25,8 @@ Fluxo do agente:
    mudou, nunca o questionário inteiro. **Exceção:** `review_mode` vem sempre, com `in_use`
    (`{value, source: "adapter"|"default", valid}`); adaptador válido devolve só essa pergunta.
    **Também** vem `commit_trailer` quando o trailer fixa o e-mail de um harness (ou o antigo
-   `noreply@example.test`): a recomendação troca o e-mail por `{email}`.
+   `noreply@example.test`) ou um nome de harness antes de `{model}`: a recomendação troca o e-mail
+   por `{email}` e tira o nome. Migre sem run ativo: a cópia de runtime antiga não conhece `{email}`.
    Comandos de teste não são perguntados: vale o padrão do repositório em `[verify]`.
 3. Perguntas: faça **uma pergunta por vez** ao autor, com a `recommendation` do plano e as
    `options` (e `fields`/`field` para dizer o que a resposta preenche no `.skipper.toml`). Só
@@ -139,7 +140,7 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    - `guardrails`: `guardrails.source` e `guardrails.reviewer_checks` não podem ficar vazios.
    - `verify_map`: avisa (⚠) diretórios de código top-level sem cobertura em `verify.map`.
    - `commit_trailer`: avisa (⚠) quando `commit.trailer_template` fixa o e-mail de um harness (ou
-     `noreply@example.test`) em vez de `{email}`.
+     `noreply@example.test`) em vez de `{email}`, ou o nome de um harness antes de `{model}`.
    - `handoff_golden`: todos os papéis do handoff renderizam pelo montador de handoff com `--repo`
      sem placeholder de configuração faltando.
 

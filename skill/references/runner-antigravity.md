@@ -44,7 +44,7 @@ python3 "$SKIPPER_DIR/scripts/sk_antigravity_runner.py" run --run "$RUN_DIR" --r
   (resposta vazia + `denied_actions`). Ação negada é falha da execução.
 - `--add-dir` recebe automaticamente o `git-common-dir` (commits em worktree).
 - O runner não injeta preâmbulo: o prompt deve começar pelo preâmbulo de
-  `sk_preamble.py show --config <toml> --role <papel> --harness <h> --model <modelo>` quando o
+  `sk_preamble.py show --config <toml> --role <papel> --harness <h> --model <modelo> --runner antigravity` quando o
   adaptador exigir trailer/limites. O trailer de commit vem de `[commit].trailer_template` do
   adaptador, com o modelo real do papel; o runner não fixa um trailer próprio.
 - **Revisão final Android:** passe `--delivery-file <json>` com `{review_id, candidate}` da

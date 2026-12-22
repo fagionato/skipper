@@ -635,6 +635,14 @@ class HandoffRenderTests(unittest.TestCase):
         self.assertIn("Co-Authored-By: M <noreply@anthropic.com>", native)
         self.assertIn("<trailer>", sk_handoff.render_handoff(config, "implementer"))
 
+    def test_preamble_runner_prevails_over_harness_in_trailer(self):
+        import sk_preamble
+
+        config = load_fixture(STANDARD_CONFIG)
+        config["commit"]["trailer_template"] = "Co-Authored-By: {model} <{email}>"
+        text = sk_preamble.build(config, "implementer", "dsh", "M", "antigravity")
+        self.assertIn("Co-Authored-By: M <noreply@google.com>", text)
+
     def test_unit_json_envelope_fills_unit_placeholders(self):
         envelope = sk_queue.resolve_queue(
             str(FIXTURES / "queues" / "stories_md"),

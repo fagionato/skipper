@@ -384,7 +384,8 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   python3 "$S/sk_handoff.py" render --config "$CANONICAL/.skipper.toml" \
     --role implementer|implementer_bug [--harness "<harness>"] \
     [--unit-json "$RUN_DIR/queue-origin-main.json"] \
-    --var unit.id=<ID> --var run.worktree="$WT" ... --repo "$CANONICAL"
+    --var unit.id=<ID> --var run.worktree="$WT" --var model="<modelo do papel>" \
+    [--var runner="<runner do papel>"] ... --repo "$CANONICAL"
   ```
 
   `--unit-json` aceita o envelope `schema: 1` (escolha a unidade com `--var unit.id=<ID>`
@@ -392,7 +393,7 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   confere a existência de caminhos de docs do adaptador. O render falha fechado (saída 2)
   listando placeholder obrigatório ausente ou desconhecido — nunca inventa texto.
   `sk_preamble.py show --config <toml> --role implementer|fixer|reviewer|arbiter --harness
-  <nome> [--model <modelo>]` é a camada de preâmbulo dos runners que não têm definição
+  <nome> [--model <modelo>] [--runner <runner>]` é a camada de preâmbulo dos runners que não têm definição
   própria de agente (S6d).
 - O prompt precisa ser autossuficiente: caminho absoluto da worktree/branch, bloco da
   unidade, briefing dos campos 1–8, riscos/restrições literais do run, trecho pertinente do
