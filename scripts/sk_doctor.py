@@ -27,7 +27,8 @@ probes caros dos runners instalados).
 `plan` não altera nada: detecta stack/plataformas, fila/parser, comandos de verificação,
 docs canônicos e regra de divergência, CI e fluxo de git, valida o adaptador existente
 e devolve a lista de perguntas que faltam (só o não dedutível; num repo já configurado
-só o inválido/mudado). Cada pergunta traz `id`, `text`, `options`, `recommendation`,
+só o inválido/mudado, mais `review_mode`, que sempre mostra o tipo de code review em uso
+e as opções). Cada pergunta traz `id`, `text`, `options`, `recommendation`,
 `field`, `fields` e `reason`. O agente faz as perguntas na conversa, uma por vez.
 
 `apply` aplica um JSON de respostas sobre a proposta do `init` (ou sobre o adaptador
@@ -131,6 +132,7 @@ QUESTION_ORDER = (
     "paths",
 )
 QUESTION_IDS = frozenset(QUESTION_ORDER)
+REVIEW_MODES = ("convergence", "budget", "shadow")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -2863,6 +2865,52 @@ def _question(
     }
 
 
+def _review_mode_in_use(raw_dict):
+    """Modo de code review em uso no adaptador: `{value, source, valid}`."""
+    raw = _get_dotted(raw_dict, "delivery.review_mode")
+    if raw is None:
+        return {"value": sk_config.DEFAULT_DELIVERY_REVIEW_MODE, "source": "default", "valid": True}
+    return {"value": raw, "source": "adapter", "valid": raw in REVIEW_MODES}
+
+
+def _configured_review_mode_question(question, raw_dict):
+    """Repo já configurado: diz o modo em uso e pergunta se mantém ou troca."""
+    in_use = _review_mode_in_use(raw_dict)
+    question["options"].append({
+        "value": "shadow",
+        "label": (
+            "Observação (opcional): segue as regras do review fixo e só registra o que o review "
+            "inteligente teria feito, sem bloquear"
+        ),
+    })
+    question["in_use"] = in_use
+    if not in_use["valid"]:
+        question["text"] = (
+            f"O tipo de code review em .skipper.toml é inválido ({in_use['value']!r}). "
+            "Qual usar: convergence (review inteligente, padrão), budget (fixo) ou shadow (observação)?"
+        )
+        return question
+    origin = (
+        "definido em .skipper.toml" if in_use["source"] == "adapter"
+        else "padrão do Skipper; .skipper.toml não define"
+    )
+    names = {"convergence": "review inteligente", "budget": "review fixo", "shadow": "observação"}
+    for option in question["options"]:
+        if option["value"] == in_use["value"]:
+            option["label"] += " — EM USO"
+    question["recommendation"] = in_use["value"]
+    question["text"] = (
+        f"Tipo de code review em uso: {in_use['value']} ({names[in_use['value']]}; {origin}). "
+        "Quer manter ou trocar? Opções: convergence (review inteligente, padrão), budget (fixo) "
+        "ou shadow (observação)."
+    )
+    question["reason"] = (
+        "o doctor sempre mostra o tipo de code review em uso; para manter, não inclua "
+        "review_mode nas respostas"
+    )
+    return question
+
+
 def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
     detected = bundle["detected"]
     proposal = bundle["proposal_dict"] or {}
@@ -3363,6 +3411,8 @@ def _needed_from_error(message):
 
 def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_items, config_error):
     needed = set()
+    if isinstance(raw_dict, dict):
+        needed.add("review_mode")  # sempre: mostra o modo em uso e as opções
     for item in check_items:
         if item.get("status") != "fail":
             continue
@@ -3454,16 +3504,14 @@ def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_it
                 needed.add("paths")
             if "delivery" in raw_dict and not isinstance(raw_dict.get("delivery"), dict):
                 needed.add("delivery")
-            elif isinstance(raw_dict.get("delivery"), dict) and "review_mode" in raw_dict["delivery"]:
-                raw_mode = raw_dict["delivery"].get("review_mode")
-                if raw_mode not in ("convergence", "budget", "shadow"):
-                    needed.add("review_mode")
             if "agents" in raw_dict and not isinstance(raw_dict.get("agents"), dict):
                 needed.add("profile")
     order = {ident: index for index, ident in enumerate(QUESTION_ORDER)}
     questions = []
     for ident in sorted(needed, key=lambda value: order.get(value, 99)):
         question = _build_question(ident, repo, bundle, raw_dict or bundle["proposal_dict"], raw_dict)
+        if question and ident == "review_mode" and isinstance(raw_dict, dict):
+            question = _configured_review_mode_question(question, raw_dict)
         if question:
             questions.append(question)
     return questions
@@ -3960,7 +4008,7 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
         return text
 
     if ident == "review_mode":
-        allowed_modes = ("convergence", "budget", "shadow")
+        allowed_modes = REVIEW_MODES
         if isinstance(answer, str):
             if answer not in allowed_modes:
                 raise InputError(

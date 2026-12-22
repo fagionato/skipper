@@ -22,10 +22,15 @@ Fluxo do agente:
    Ele detecta stack/plataformas, fila/parser, comandos de verificação, docs canônicos e regra de
    divergência, CI e fluxo de git, valida o adaptador existente e devolve `questions` só do que
    não é dedutível. Repo já configurado só revalida e lista perguntas do que está inválido ou
-   mudou: adaptador válido devolve `questions: []` (nunca o questionário inteiro).
+   mudou, nunca o questionário inteiro. **Exceção:** `review_mode` vem sempre, com `in_use`
+   (`{value, source: "adapter"|"default", valid}`); adaptador válido devolve só essa pergunta.
+   Comandos de teste não são perguntados: vale o padrão do repositório em `[verify]`.
 3. Perguntas: faça **uma pergunta por vez** ao autor, com a `recommendation` do plano e as
    `options` (e `fields`/`field` para dizer o que a resposta preenche no `.skipper.toml`). Só
-   pergunte os itens de `questions`; não invente valores não deduzíveis sem confirmar.
+   pergunte os itens de `questions`; não invente valores não deduzíveis sem confirmar. Em
+   `review_mode` de repo já configurado, diga o tipo de code review em uso, se vem do
+   `.skipper.toml` ou do padrão, e todas as opções. Se o autor mantiver, deixe `review_mode` fora
+   das respostas; sem outra resposta, não há `apply` a fazer.
 4. `apply`: monte `ANSWERS.json` (formato abaixo) e rode
    `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --json`
    (ou sem `--json` para ver o TOML final no stdout e o diff/checklist no stderr). Mostre o TOML
@@ -185,7 +190,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    O `plan` é somente leitura: devolve `detected` (stack/plataformas, fila/parser e fontes,
    comandos de verificação, docs canônicos/divergência/guardrails, CI, fluxo de git documentado),
    `items` (validação do adaptador existente) e `questions` (só o não dedutível; com adaptador
-   válido, lista vazia; com adaptador inválido/parcial, só o inválido/mudado). O `apply` aplica as
+   válido, só `review_mode`; com adaptador inválido/parcial, `review_mode` e o
+   inválido/mudado). O `apply` aplica as
    respostas sobre a proposta do `init` (ou sobre o adaptador existente), calcula o diff contra o
    `.skipper.toml` existente, valida com `sk_config.py`, resolve a fila (`sk_queue.py`) e faz o
    pré-voo em seco (sem criar run). Só grava com `--write`: novo usa
@@ -225,7 +231,8 @@ Formas adicionais estáveis (todas com `schema: 1`):
   detected: {stack, platforms, queue, verify, docs, ci, git, code_dirs}, items, questions, counts:
   {ok, warn, fail, questions}, ok, exit_code, toml}`. Cada pergunta é
   `{id, text, options: [{value, label}], recommendation, field, fields, reason, allow_custom,
-  current}`; `recommendation` é sempre um `value` de `options`. `toml` é a proposta do `init`
+  current}` (`review_mode` de repo configurado traz também `in_use`, e recomenda o modo em uso);
+  `recommendation` é sempre um `value` de `options`. `toml` é a proposta do `init`
   (repo novo) ou o adaptador existente. Saída humana imprime detecção, checklist e perguntas.
 - `apply` (`--json`): `{command, schema, repo, path, answers_path, configured_before, ok,
   exit_code, changed, written, replaced, counts, answers: {provided, applied, changed}, toml, diff,

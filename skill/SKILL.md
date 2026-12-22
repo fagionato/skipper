@@ -100,7 +100,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --json` (detecção de
   stack/plataformas, fila/parser, comandos de verificação, docs canônicos/regra de divergência,
   CI e fluxo de git + perguntas só do não dedutível; repo já configurado só revalida e pergunta
-  o inválido/mudou). Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
+  o inválido/mudou, **mais o tipo de code review**: `review_mode` vem sempre, e você diz ao
+  autor o modo em uso (`in_use`), as opções e pergunta se mantém ou troca). Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
   respostas e mostre o `.skipper.toml` final e o diff contra o existente com
   `sk_doctor.py apply --repo "$CANONICAL" --answers <arquivo> [--write] [--replace] --json`.
   Com o OK do autor, crie branch + worktree no próprio repo, rode `apply --write` (adaptador

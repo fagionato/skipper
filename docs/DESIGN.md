@@ -451,7 +451,7 @@ MCP.
 2. **Validação do adaptador:** schema, caminhos, o parser resolve a fila de `origin/main`, comandos
    existem, guardrails não vazios, `verify.map` cobre os diretórios de código, golden test do prompt.
 3. **Ambiente:** symlinks da skill em cada harness, CLIs (`gh` autenticado, `opencode`, `codex`,
-   `muse`, `paseo`), hook `Stop` global do Codex (D20), Telegram (`notify.sh test`), leitores de cota por
+   `muse`, `paseo`), hook `Stop` global do Codex (D21), Telegram (`notify.sh test`), leitores de cota por
    provider, probes de sandbox e de modelo.
 
 Saída: checklist com o comando de correção de cada item, sempre com caminho absoluto.
@@ -585,7 +585,11 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   tem aviso equivalente — o pré-voo (§0) e a reconciliação fazem fetch só do checkout do
   projeto; este aviso do clone do Skipper é uma adição específica do Skipper, registrada
   aqui (D19).
-- **D20 (decidida, 2026-12-21)** — Hook `Stop` do Codex é **do usuário, não do repositório**:
+- **D20 (decidida pelo autor, 2026-12-21)** — `/skipper doctor` em repo já configurado sempre diz o
+  tipo de code review em uso (`review_mode`, do `.skipper.toml` ou o padrão), mostra as opções e
+  pergunta se mantém ou troca. Comandos de teste não ganham pergunta: a skill usa o padrão de cada
+  repositório.
+- **D21 (decidida, 2026-12-21)** — Hook `Stop` do Codex é **do usuário, não do repositório**:
   uma entrada em `~/.codex/hooks.json` (`$CODEX_HOME`) vale para todos os projetos, porque o
   script é do motor e o que é do projeto já está no `.skipper.toml`. Sem adaptador a partir do
   diretório da sessão, o hook sai em silêncio (adaptador inválido segue erro); o doctor exige o
@@ -706,5 +710,5 @@ por vez, cada uma com recomendação.
    worktree do próprio repo, valida (`sk_config.py`, fila resolvida, dry-run do pré-voo) e abre PR —
    merge só com OK do autor; lista o que falta no ambiente com comandos de caminho absoluto.
 5. **Reexecução:** repo já configurado → só revalida e pergunta o que mudou ou está inválido; nunca o
-   questionário inteiro.
+   questionário inteiro. Exceção (D20): o tipo de code review em uso e as opções aparecem sempre.
 
