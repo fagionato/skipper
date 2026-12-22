@@ -174,6 +174,10 @@ def main():
     else:
         try:
             root = sk_state.default_root()
+        except sk_config.ConfigNotFoundError:
+            # O hook é global: fora de um projeto Skipper não há o que fazer.
+            print("{}")
+            return 0
         except sk_config.ConfigError as exc:
             print(f"sk_codex_quota: {exc}", file=sys.stderr)
             return 1

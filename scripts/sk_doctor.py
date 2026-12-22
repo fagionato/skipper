@@ -1774,52 +1774,66 @@ def _stop_hook_fix(target):
     return f"python3 -c {shlex.quote(code)}"
 
 
+def _codex_home():
+    raw = os.environ.get("CODEX_HOME", "").strip()
+    return Path(raw).expanduser() if raw else _home_dir() / ".codex"
+
+
+def _read_skipper_stop_hooks(path):
+    """Comandos `Stop` do Skipper em `path` e o erro de leitura, se houver."""
+    if not path.is_file():
+        return [], None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [], f"hooks.json inválido em {path}: {exc}"
+    return [
+        command for command in _stop_hook_commands(data)
+        if "sk_codex_quota.py" in command and re.search(r"(?:^|\s)hook(?:\s|$)", command)
+    ], None
+
+
 def _check_stop_hook(repo):
-    home = _home_dir()
-    candidates = []
-    if repo is not None:
-        candidates.append(repo / ".codex" / "hooks.json")
-    home_hooks = home / ".codex" / "hooks.json"
-    if home_hooks not in candidates:
-        candidates.append(home_hooks)
-    target = candidates[0]
-    existing = [path for path in candidates if path.is_file()]
-    if not existing:
+    """O hook é do usuário (vale para todos os projetos); o do repo só é tolerado."""
+    target = _codex_home() / "hooks.json"
+    commands, error = _read_skipper_stop_hooks(target)
+    if error:
+        return _fail(
+            "codex_hook_stop", error,
+            fix=f"python3 -m json.tool {shlex.quote(str(target))}",
+        )
+    local = repo / ".codex" / "hooks.json" if repo is not None else None
+    if local == target:
+        local = None
+    local_commands, local_error = (
+        _read_skipper_stop_hooks(local) if local is not None else ([], None)
+    )
+    if not commands:
+        if local_commands:
+            return _warn(
+                "codex_hook_stop",
+                f"hook Stop só no projeto ({local}); instale o global em {target}",
+                fix=_stop_hook_fix(target),
+            )
+        detail = f"; {local_error}" if local_error else ""
         return _fail(
             "codex_hook_stop",
-            f"hook Stop do Codex não configurado (esperado {target})",
+            f"hook Stop do Codex não configurado em {target}{detail}",
             fix=_stop_hook_fix(target),
         )
-    chosen = next((path for path in existing if path == target), existing[0])
-    try:
-        data = json.loads(chosen.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return _fail(
+    literal = re.search(r"(/[^\s\"']*)sk_codex_quota\.py", commands[0])
+    if not literal or "$" in literal.group(1) or "(" in literal.group(1):
+        return _warn(
             "codex_hook_stop",
-            f"hooks.json inválido em {chosen}: {exc}",
-            fix=f"python3 -m json.tool {shlex.quote(str(chosen))}",
+            f"hook Stop presente em {target}, mas o caminho do script não é absoluto literal",
+            fix=_stop_hook_fix(target),
         )
-    commands = _stop_hook_commands(data)
-    matching = [
-        command for command in commands
-        if "sk_codex_quota.py" in command and re.search(r"(?:^|\s)hook(?:\s|$)", command)
-    ]
-    if not matching:
-        return _fail(
-            "codex_hook_stop",
-            f"hook Stop do Codex ausente em {chosen}",
-            fix=_stop_hook_fix(chosen),
+    if local_error:
+        return _warn(
+            "codex_hook_stop", local_error,
+            fix=f"python3 -m json.tool {shlex.quote(str(local))}",
         )
-    command = matching[0]
-    literal = re.search(r"(/[^\s\"']*)sk_codex_quota\.py", command)
-    if literal and "$" not in literal.group(1) and "(" not in literal.group(1):
-        return _ok("codex_hook_stop", f"hook Stop configurado em {chosen}")
-    script_path = str(SCRIPTS_DIR / "sk_codex_quota.py")
-    return _warn(
-        "codex_hook_stop",
-        f"hook Stop presente em {chosen}, mas o caminho do script não é absoluto literal",
-        fix=f"ls -l {shlex.quote(script_path)}",
-    )
+    return _ok("codex_hook_stop", f"hook Stop global configurado em {target}")
 
 
 def _check_telegram():

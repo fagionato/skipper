@@ -29,7 +29,7 @@ def clean_env(home, **extra):
     env = {
         key: value
         for key, value in os.environ.items()
-        if key not in ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL")
+        if key not in ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "CODEX_HOME")
         and not key.startswith(("SKIPPER_", "ACHEI_", "MUSE_", "DSH_"))
     }
     env["HOME"] = str(home)
@@ -632,8 +632,8 @@ def setup_env(root, *, auth_rc=0, telegram=True, hook=True, install=True):
     (repo / "README.md").write_text("# projeto sintético\n", encoding="utf-8")
     git_repo(repo, home)
     if hook:
-        hooks = repo / ".codex" / "hooks.json"
-        hooks.parent.mkdir(parents=True)
+        hooks = home / ".codex" / "hooks.json"
+        hooks.parent.mkdir(parents=True, exist_ok=True)
         script = REPO / "scripts" / "sk_codex_quota.py"
         hooks.write_text(
             json.dumps({
@@ -981,7 +981,8 @@ class EnvTests(unittest.TestCase):
             item = items_by_id(payload)["codex_hook_stop"]
             self.assertEqual(item["status"], "fail")
             self.assertIn(str(REPO / "scripts" / "sk_codex_quota.py"), item["fix"])
-            self.assertIn(str(repo / ".codex" / "hooks.json"), item["fix"])
+            self.assertIn(str(home / ".codex" / "hooks.json"), item["fix"])
+            self.assertNotIn(str(repo / ".codex"), item["fix"])
 
     def test_env_human_output_has_symbols_and_absolute_fixes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1052,8 +1053,8 @@ class EnvTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home, _, path, _, repo = setup_env(root, hook=False)
-            hooks = repo / ".codex" / "hooks.json"
-            hooks.parent.mkdir(parents=True)
+            hooks = home / ".codex" / "hooks.json"
+            hooks.parent.mkdir(parents=True, exist_ok=True)
             hooks.write_text(
                 json.dumps({
                     "hooks": {
@@ -1104,6 +1105,44 @@ class EnvTests(unittest.TestCase):
             self.assertEqual(
                 items_by_id(json.loads(after.stdout))["codex_hook_stop"]["status"], "ok"
             )
+
+    def test_env_stop_hook_only_in_project_warns_and_installs_global(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root)
+            local = repo / ".codex" / "hooks.json"
+            local.parent.mkdir(parents=True)
+            (home / ".codex" / "hooks.json").rename(local)
+            args = ["env", "--repo", str(repo), "--json"]
+            env = {"PATH": path, "XDG_CONFIG_HOME": home / ".config"}
+            result = run_doctor(args, home=home, **env)
+            item = items_by_id(json.loads(result.stdout))["codex_hook_stop"]
+            self.assertEqual(item["status"], "warn")
+            subprocess.run(
+                ["/bin/sh", "-c", item["fix"]], env=clean_env(home, **env), check=True,
+            )
+            after = run_doctor(args, home=home, **env)
+            item = items_by_id(json.loads(after.stdout))["codex_hook_stop"]
+            self.assertEqual(item["status"], "ok")
+
+    def test_env_global_stop_hook_accepts_project_with_unrelated_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, _, path, _, repo = setup_env(root)
+            local = repo / ".codex" / "hooks.json"
+            local.parent.mkdir(parents=True)
+            local.write_text(
+                json.dumps({"hooks": {"Stop": [{"hooks": [
+                    {"type": "command", "command": "echo outro-hook"},
+                ]}]}}),
+                encoding="utf-8",
+            )
+            result = run_doctor(
+                ["env", "--repo", str(repo), "--json"],
+                home=home, PATH=path, XDG_CONFIG_HOME=home / ".config",
+            )
+            item = items_by_id(json.loads(result.stdout))["codex_hook_stop"]
+            self.assertEqual(item["status"], "ok")
 
 
 if __name__ == "__main__":

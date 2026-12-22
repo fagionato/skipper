@@ -227,7 +227,13 @@ iniciar o modelo e saem 10
 
 ### Preparação do hook Stop
 
-O projeto precisa registrar o hook síncrono `Stop` com o caminho **absoluto literal** do script na
+O hook síncrono `Stop` é registrado **uma vez, no arquivo do usuário**
+(`~/.codex/hooks.json`, ou `$CODEX_HOME/hooks.json`) e vale para todos os projetos; **não** crie
+`.codex/hooks.json` em cada repositório. Fora de um projeto com `.skipper.toml` o script sai em
+silêncio; adaptador inválido continua sendo erro. O Codex roda o hook no diretório da sessão. O
+`/skipper doctor` confere o arquivo do usuário e oferece o comando que o grava preservando os outros
+hooks. Um hook antigo do Skipper no repo pode ser removido (os dois rodam juntos e a trava por run
+impede espera duplicada). Use o caminho **absoluto literal** do script na
 instalação do Skipper (não copie variável não expandida para o `hooks.json`: o hook roda em shell
 novo, sem as variáveis de ambiente da sessão, e falharia em silêncio). Obtenha o diretório real a
 partir do `SKILL.md` instalado (o symlink leva ao repositório clonado):
@@ -238,7 +244,7 @@ SKIPPER_DIR="$(dirname "$SKILL_DIR")"
 printf '%s\n' "$SKIPPER_DIR/scripts/sk_codex_quota.py"
 ```
 
-Copie o caminho absoluto impresso para a entrada do hook no projeto; exemplo (troque
+Copie o caminho absoluto impresso para a entrada do hook no arquivo do usuário; exemplo (troque
 `/caminho/absoluto/do/skipper` pelo caminho real impresso):
 
 ```json
@@ -262,7 +268,7 @@ Copie o caminho absoluto impresso para a entrada do hook no projeto; exemplo (tr
 
 `--wait-seconds` e `timeout` são em **segundos**: `690000` s de espera máxima (~8 dias) e
 `timeout: 691200` s (8 dias) para o processo do hook não ser morto antes da espera. O Codex só
-executa hooks de projeto habilitados e revisados: confirme que ele aparece ativo em Configurações →
+executa hooks habilitados e revisados (confiança pedida uma vez por hook): confirme que ele aparece ativo em Configurações →
 Hooks no app (ou `/hooks` no CLI). Informe no pré-voo se a retomada automática por cota está
 disponível; conversa já aberta precisa carregar o hook e o autor deve atualizar o prompt do
 heartbeat ao migrar.

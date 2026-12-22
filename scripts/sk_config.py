@@ -284,6 +284,10 @@ class ConfigError(Exception):
     """Adaptador ausente, ilegível ou inválido."""
 
 
+class ConfigNotFoundError(ConfigError):
+    """Nenhum `.skipper.toml` a partir do diretório informado."""
+
+
 def _example_config() -> str:
     return (
         f"{CONFIG_FILENAME} na raiz do checkout canônico com, por exemplo:\n"
@@ -371,7 +375,7 @@ def find_config(repo=None, config=None) -> Path:
         candidate = directory / CONFIG_FILENAME
         if candidate.is_file():
             return candidate
-    raise ConfigError(
+    raise ConfigNotFoundError(
         f"{CONFIG_FILENAME} não encontrado a partir de {start}. Crie {_example_config()}"
     )
 

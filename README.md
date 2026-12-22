@@ -60,7 +60,7 @@ checkout canônico do projeto. Ele é um modo próprio da skill: **nunca cria ru
 diagnóstico e as perguntas na conversa (os subcomandos do motor não são interativos):
 
 1. **Ambiente:** `env` sem perguntas — symlinks da skill e agentes globais, CLIs dos runners,
-   hook `Stop`/retomada, Telegram (se configurado), disco, `origin/HEAD` e branch principal. Probes
+   hook `Stop` global do Codex/retomada, Telegram (se configurado), disco, `origin/HEAD` e branch principal. Probes
    caros dos runners instalados só com `--probe`. Cada item faltante traz o comando de correção com
    caminho absoluto.
 2. **Detecção:** `plan` detecta stack/plataformas, fila/parser, comandos de verificação, docs
