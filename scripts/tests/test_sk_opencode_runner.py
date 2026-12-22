@@ -26,6 +26,7 @@ import sk_handoff
 import sk_opencode_runner as runner
 import sandbox_probe
 import sk_state
+import sk_profiles
 import sk_quota
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -797,11 +798,127 @@ class Runner(unittest.TestCase):
         self.assertTrue(runner.policy_failures(
             rules + [{"action": "edit", "resource": "*", "effect": "allow"}],
             runner.ARBITER_AGENT, config=self.config))
-        args = runner.parser().parse_args(["run", "--role", "arbiter", "--worktree", str(self.repo),
-                                           "--unit", "US-999", "--prompt-file", str(self.prompt),
-                                           "--model", MODEL, "--no-sandbox"])
-        with self.assertRaises(runner.Usage):
-            runner.make_context(args)
+        for role in ("arbiter", "arbiter_risk"):
+            with self.subTest(role=role):
+                args = runner.parser().parse_args([
+                    "run", "--role", role, "--worktree", str(self.repo),
+                    "--unit", "US-999", "--prompt-file", str(self.prompt),
+                    "--model", MODEL, "--no-sandbox",
+                ])
+                with self.assertRaises(runner.Usage):
+                    runner.make_context(args)
+
+    def write_arbiter_agent(self):
+        (self.repo / ".opencode/agents/skipper-arbitro.md").write_text(
+            AGENT_FILE.with_name("skipper-arbitro.md").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        self.git("add", ".opencode/agents/skipper-arbitro.md")
+        self.git("commit", "-qm", "agente arbitro")
+        return runner.parse_agent_rules(
+            AGENT_FILE.with_name("skipper-arbitro.md").read_text(encoding="utf-8")
+        )
+
+    def test_arbiter_risk_is_treated_as_arbiter_everywhere(self):
+        self.assertIn("arbiter_risk", runner.EXTERNAL_ROLES)
+        self.assertIn("arbiter_risk", runner.READ_ONLY_ROLES)
+        self.assertEqual(runner.agent_for("arbiter_risk", self.config), "skipper-arbitro")
+        self.assertEqual(
+            runner.session_title(self.config, "arbiter_risk", "US-999"),
+            "skipper-arbiter_risk-US-999",
+        )
+        self.write_arbiter_agent()
+        self.assertEqual(
+            runner.agent_file_check(self.repo, role="arbiter_risk", config=self.config), []
+        )
+
+    def test_risk_arbiter_runs_by_call_on_muse_and_antigravity_profiles(self):
+        rules = self.write_arbiter_agent()
+        self.spec(agent="skipper-arbitro", text=VERDICT, rules=rules,
+                  export={"provider": "opencode-go", "model": "glm-5.3",
+                          "variant": "high", "agent": "skipper-arbitro"})
+        for harness in ("muse", "antigravity"):
+            with self.subTest(harness=harness):
+                profile = sk_profiles.resolve(harness)
+                (self.run_dir / "state.json").write_text(json.dumps({
+                    "profile": profile,
+                    "orchestrator": {"harness": harness, "model": "m", "effort": "e"},
+                    "queue": [{"id": "US-999", "risk": "alto", "platform": "ios",
+                               "opus": False, "foundation": False, "opus_marker": False}],
+                }), encoding="utf-8")
+                call = f"criterios-{harness}"
+                with mock.patch.object(
+                    runner, "make_context",
+                    side_effect=lambda args: runner.Context(
+                        self.repo, sandbox=False, role=args.role
+                    ),
+                ):
+                    code, result = self.run_unit("--role", "arbiter_risk", "--call", call)
+                    self.assertEqual(code, 0, result)
+                    self.assertEqual(
+                        (result["agent"], result["role"]),
+                        ("skipper-arbitro", "arbiter_risk"),
+                    )
+                    self.assertTrue(result["verification"]["match"], result["verification"])
+                    args = [c for c in self.calls() if c["args"][:1] == ["run"]][-1]["args"]
+                    self.assertEqual(args[args.index("--agent") + 1], "skipper-arbitro")
+                    self.assertEqual(
+                        args[args.index("--title") + 1],
+                        "skipper-arbiter_risk-US-999",
+                    )
+                    self.assertNotIn("--session", args)
+                    path = runner.record_path(
+                        self.run_dir, "US-999", "arbiter_risk", call=call
+                    )
+                    self.assertTrue(path.is_file())
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        (record["role"], record["call"]),
+                        ("arbiter_risk", call),
+                    )
+                    self.assertEqual(
+                        runner.record_kind(path.name, "US-999", record), "arbiter"
+                    )
+                    self.assertEqual(
+                        self.run_unit("--role", "arbiter_risk", "--call", call)[0], 2
+                    )
+                    code, result = self.run_unit(
+                        "--role", "arbiter", "--call", f"errado-{harness}"
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn("papel esperado é arbiter_risk", result["error"])
+                state = json.loads((self.run_dir / "state.json").read_text())
+                state["queue"][0]["risk"] = "normal"
+                (self.run_dir / "state.json").write_text(json.dumps(state))
+                code, result = self.run_unit(
+                    "--role", "arbiter_risk", "--call", f"normal-{harness}"
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é arbiter", result["error"])
+
+    def test_claude_profile_arbiter_risk_runs_on_opencode_runner(self):
+        rules = self.write_arbiter_agent()
+        state = json.loads((self.run_dir / "state.json").read_text())
+        state["profile"]["roles"]["arbiter_risk"] = {
+            "model": "opencode-go/glm-5.3", "effort": "high", "runner": "opencode",
+        }
+        (self.run_dir / "state.json").write_text(json.dumps(state))
+        self.spec(agent="skipper-arbitro", text=VERDICT, rules=rules,
+                  export={"provider": "opencode-go", "model": "glm-5.3",
+                          "variant": "high", "agent": "skipper-arbitro"})
+        with mock.patch.object(
+            runner, "make_context",
+            side_effect=lambda args: runner.Context(
+                self.repo, sandbox=False, role=args.role
+            ),
+        ):
+            code, result = self.run_unit("--role", "arbiter_risk", "--call", "criterios")
+        self.assertEqual(code, 0, result)
+        self.assertEqual((result["agent"], result["role"]),
+                         ("skipper-arbitro", "arbiter_risk"))
+        self.assertTrue(result["verification"]["match"], result["verification"])
+        path = self.run_dir / "external-agents/US-999-arbiter_risk-criterios.json"
+        self.assertTrue(path.is_file())
 
     def test_normal_codex_reviewer_uses_glm_and_separate_read_only_role(self):
         state_file = self.run_dir / "state.json"

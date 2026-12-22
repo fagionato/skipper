@@ -146,8 +146,60 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("c-0", ev["argv"])
 
     def test_reviewer_rejects_conversation(self):
-        code, out = self.run_cli("--role", "arbiter", "--conversation", "c-0")
-        self.assertEqual(code, 2)
+        for role in ("arbiter", "arbiter_risk"):
+            with self.subTest(role=role):
+                code, out = self.run_cli("--role", role, "--conversation", "c-0")
+                self.assertEqual(code, 2)
+
+    def test_run_profile_arbiter_and_arbiter_risk(self):
+        run = self.tmp / "run"
+        run.mkdir()
+        roles = {
+            "orchestrator": {"model": "gemini-helium", "effort": "high"},
+            "implementer": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max",
+                            "runner": "opencode"},
+            "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "max",
+                         "runner": "opencode"},
+            "arbiter": {"model": "claude-opus-5-5", "effort": "medium",
+                        "runner": "antigravity"},
+            "arbiter_risk": {"model": "claude-opus-5-5", "effort": "medium",
+                             "runner": "antigravity"},
+        }
+        state = {
+            "profile": {"harness": "antigravity", "roles": roles},
+            "orchestrator": {"harness": "antigravity", "model": "gemini-helium",
+                             "effort": "high"},
+        }
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+        def run_role(role):
+            out = StringIO()
+            with redirect_stdout(out):
+                code = ag.main([
+                    "run", "--run", str(run), "--role", role, "--unit", "U-1",
+                    "--worktree", str(self.wt), "--prompt-file", str(self.prompt),
+                    "--out-dir", str(self.tmp / f"ev-{role}"),
+                ])
+            return code, json.loads(out.getvalue())
+
+        for role in ("arbiter", "arbiter_risk"):
+            with self.subTest(role=role):
+                code, result = run_role(role)
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result["status"], "completed")
+                evidence = json.loads(Path(result["evidence"]).read_text(encoding="utf-8"))
+                self.assertEqual(evidence["role"], role)
+                self.assertEqual(evidence["mode"], "plan")
+                self.assertEqual(evidence["model_requested"], "claude-opus-5-5")
+                self.assertEqual(evidence["effort_requested"], "medium")
+        # Perfil legado sem arbiter_risk cai no arbiter pelo state_role_spec.
+        del roles["arbiter_risk"]
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        code, result = run_role("arbiter_risk")
+        self.assertEqual(code, 0, result)
+        evidence = json.loads(Path(result["evidence"]).read_text(encoding="utf-8"))
+        self.assertEqual(evidence["role"], "arbiter_risk")
+        self.assertEqual(evidence["model_requested"], "claude-opus-5-5")
 
     def test_quota_error_exits_4_with_limit_evidence(self):
         from datetime import datetime

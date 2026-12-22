@@ -48,6 +48,8 @@ class RunnerOverrideTests(unittest.TestCase):
             ("antigravity", "claude", "reviewer", "gemini-4-hydrogen", "xhigh", "antigravity"),
             ("antigravity", "dsh", "arbiter", "claude-opus-5-5", "medium", "antigravity"),
             ("dsh", "claude", "reviewer", "opencode-go/glm-5.3", "high", "dsh"),
+            ("codex", "opencode", "arbiter_risk", "gpt-6.2-sol", "high", "codex"),
+            ("opencode", "claude", "arbiter_risk", "opencode-go/glm-5.3", "high", "opencode"),
         )
         for label, harness, role, model, effort, runner in cases:
             with self.subTest(runner=label):

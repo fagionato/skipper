@@ -27,6 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import sk_profiles
 from sk_opencode_runner import Usage, git, now
 
 RUNNER = "antigravity"
@@ -69,9 +70,9 @@ def resolve_profile(args):
     if args.run:
         try:
             state = json.loads((Path(args.run) / "state.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise Usage(f"state.json ilegível: {exc}")
-        spec = ((state.get("profile") or {}).get("roles") or {}).get(args.role) or {}
+            spec = sk_profiles.state_role_spec(state, args.role)
+        except (OSError, ValueError, KeyError, TypeError, sk_profiles.ProfileError) as exc:
+            raise Usage(f"perfil do run ilegível: {exc}") from exc
         if spec.get("runner") != RUNNER:
             raise Usage(f"o papel {args.role} do perfil do run não usa runner: {RUNNER}")
         model, effort = spec.get("model"), spec.get("effort")

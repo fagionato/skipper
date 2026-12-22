@@ -13,7 +13,7 @@ O validador do perfil aceita `runner: codex` em papéis externos cujo modelo nã
 - Claude Code: qualquer papel menos o orquestrador (`implementer`, `implementer_risk`,
   `implementer_fallback`, `reviewer`, `reviewer_risk`, `arbiter`, `arbiter_risk`); o default do `reviewer_risk` é
   este runner;
-- OpenCode: somente `arbiter` (alternativa ao runner Claude);
+- OpenCode: `arbiter` e `arbiter_risk` (alternativa ao runner Claude);
 - DSH, Muse e Antigravity: qualquer papel que não seja orquestrador (defaults do DSH:
   `implementer_risk` e `arbiter`; defaults do Antigravity: `implementer_risk` e `arbiter`);
 - no próprio harness Codex o runner Codex não é usado (papéis sem runner são nativos).
@@ -22,7 +22,12 @@ O modelo vai sem `provider/`: por exemplo `gpt-6.1-sol`, `gpt-6.2-sol`; modelo C
 neste runner. O orquestrador nunca roda por ele. Com `--run`, `resolve_profile` lê o papel do
 perfil gravado no estado para qualquer harness (Claude Code, OpenCode, DSH, Muse, Antigravity),
 revalidando o
-perfil com a política de família e exigindo `runner: codex` no papel. Pré-requisitos: `codex` no
+perfil com a política de família e exigindo `runner: codex` no papel. Com `--run` e `--unit` em
+DSH, Muse ou Antigravity, confere também o papel esperado pelo nível da unidade
+(`sk_codex_profile.selected_roles`) e recusa com saída 2 um `--role` diferente (ex.: `--role
+arbiter` em unidade complexa cujo árbitro é `arbiter_risk`, ou `--role implementer_risk` em unidade
+normal). Em Claude Code, Codex e OpenCode essa checagem de nível não é aplicada por este runner.
+Pré-requisitos: `codex` no
 `PATH` com login feito
 (`codex login status`), transcrições em `$CODEX_HOME/sessions` (padrão `$HOME/.codex/sessions`) e,
 para papéis de escrita, macOS com `sandbox-exec` (sem ele o implementador Codex não roda). O

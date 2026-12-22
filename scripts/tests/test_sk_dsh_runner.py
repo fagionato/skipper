@@ -527,6 +527,7 @@ class DeliveryAndProfileTests(RunnerTestBase):
                 "implementer": {"model": MODEL, "effort": "max", "runner": "dsh"},
                 "reviewer": {"model": REVIEW_MODEL, "effort": "high", "runner": "dsh"},
                 "arbiter": {"model": "claude-opus-5-5", "effort": "high"},
+                "arbiter_risk": {"model": REVIEW_MODEL, "effort": "high", "runner": "dsh"},
             },
         }
         sk_state.validate_profile(profile)
@@ -550,6 +551,13 @@ class DeliveryAndProfileTests(RunnerTestBase):
                                   "--run", str(run))
         self.assertEqual(code, 2)
         self.assertEqual(out["status"], "usage")
+        code, out = self.run_args("arbiter_risk", self.tmp / "ev", None, None,
+                                  "--run", str(run))
+        self.assertEqual(code, 0, out)
+        ev = json.loads(Path(out["evidence"]).read_text(encoding="utf-8"))
+        self.assertEqual((ev["role"], ev["model_requested"], ev["effort_requested"]),
+                         ("arbiter_risk", REVIEW_MODEL, "high"))
+        self.assertEqual(ev["mode"], "read-only")
         code, out = self.run_args("implementer", self.tmp / "ev", MODEL, "max",
                                   "--run", str(run))
         self.assertEqual(code, 2)

@@ -92,8 +92,10 @@ def expected_for_run(run, role):
         raise Usage(f"perfil do run ilegível: {exc}")
 
 
-def arbiter_expected(run):
-    spec = expected_for_run(run, ARBITER)
+def arbiter_expected(run, role=ARBITER):
+    if role not in oc.ARBITER_ROLES:
+        raise Usage("papel informado não é árbitro")
+    spec = expected_for_run(run, role)
     if spec.get("runner") != RUNNER:
         raise Usage("o árbitro deste run não usa o runner Codex")
     return spec
@@ -109,6 +111,32 @@ def resolve_profile(args):
     if bool(args.run) == bool(args.model):
         raise Usage("informe --run (perfil confirmado do run) ou --model (explícito), não os dois")
     if args.run:
+        unit = getattr(args, "unit", None)
+        if unit:
+            try:
+                state = json.loads((Path(args.run) / "state.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise Usage(f"perfil do run ilegível: {exc}") from exc
+            profile = state.get("profile") if isinstance(state, dict) else None
+            if isinstance(profile, dict):
+                roles = profile.get("roles") if isinstance(profile.get("roles"), dict) else {}
+                if (
+                    profile.get("harness") in ("dsh", "muse", "antigravity")
+                    and "orchestrator_risk" in roles
+                ):
+                    try:
+                        selection = sk_codex_profile.selected_roles(args.run, unit)
+                    except (KeyError, LookupError, OSError, ValueError, TypeError) as exc:
+                        raise Usage(f"perfil do run ilegível: {exc}") from exc
+                    key = (
+                        "review_role" if role in oc.REVIEW_ROLES
+                        else "arbiter_role" if role in oc.ARBITER_ROLES
+                        else "implementation_role"
+                    )
+                    if key in selection and role != selection[key]:
+                        raise Usage(
+                            f"{unit}: papel esperado é {selection[key]}, recebido {role}"
+                        )
         expected = expected_for_run(args.run, role)
         if expected.get("runner") != RUNNER:
             raise Usage(f"o papel {role} deste run não usa o runner Codex")

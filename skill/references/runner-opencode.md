@@ -9,15 +9,20 @@ orquestrador ([`harness-claude.md`](harness-claude.md), [`harness-codex.md`](har
 ## Papéis aceitos e pré-requisitos
 
 Este runner atende os papéis externos que o validador do perfil aceitar como `runner: opencode`:
-no Claude Code, `implementer`, `reviewer`, `reviewer_risk` e `arbiter` (implementador complexo é
-nativo); no Codex, `implementer` e `reviewer_risk` sempre, mais `implementer_risk` e `reviewer`
-somente quando o perfil tem `orchestrator_risk` (perfil por risco; `implementer_fallback` não é
-aceito); no DSH/Muse/Antigravity, qualquer papel que não seja orquestrador (nos defaults do Muse
-e do Antigravity,
-`implementer`, `reviewer`, `reviewer_risk` e `arbiter_risk`). Com `--run`, `resolve_profile` lê o
-papel do perfil gravado no estado para qualquer harness (Claude Code, Codex, OpenCode, DSH, Muse,
-Antigravity),
-revalidando o perfil com a política de família e exigindo `runner: opencode` no papel. O
+no Claude Code, `implementer`, `reviewer`, `reviewer_risk`, `arbiter` e `arbiter_risk`
+(implementador complexo é nativo); no Codex, `implementer` e `reviewer_risk` sempre, mais
+`implementer_risk` e `reviewer` somente quando o perfil tem `orchestrator_risk` (perfil por risco;
+`implementer_fallback` não é aceito); no DSH/Muse/Antigravity, qualquer papel que não seja
+orquestrador (nos defaults do Muse e do Antigravity, `implementer`, `reviewer`, `reviewer_risk` e
+`arbiter_risk`). `arbiter_risk` é tratado como árbitro em todo o runner: mesmo agente
+`<prefixo>-arbitro`, sandbox somente leitura, sessão nova por chamada (`--call`), título
+`<prefixo>-arbiter_risk-<unit>` e registro próprio em `external-agents/`. Com `--run`,
+`resolve_profile` lê o papel do perfil gravado no estado para qualquer harness (Claude Code, Codex,
+OpenCode, DSH, Muse, Antigravity),
+revalidando o perfil com a política de família e exigindo `runner: opencode` no papel. Em
+DSH/Muse/Antigravity, com `--run` e `--unit`, confere ainda o papel esperado pelo nível da unidade
+(`sk_codex_profile.selected_roles`) e recusa (saída 2) o papel trocado (ex.: `--role arbiter` em
+unidade complexa cujo árbitro é `arbiter_risk`). O
 `sk_profiles.py resolve`/`sk_state.py init` recusa o runner
 em papel/harness/modelo fora dessa lista, citando a chave; modelo da OpenAI nunca vai pelo runner
 OpenCode (use `runner-codex.md`). O perfil confirmado manda no modelo/variante; o runner nunca
@@ -153,12 +158,18 @@ Sessão nova por chamada, somente leitura; `--session`, `--review-round`, `--fin
 roda de novo, use outro rótulo:
 
 ```bash
+# risco normal: roles.arbiter
 python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
   --role arbiter --call triagem-r1 --prompt-file "$RUN_DIR/prompts/<ID>-arbiter.md"
+# risco alto/[Opus]/fundação Android: roles.arbiter_risk
+python3 "$S/sk_opencode_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
+  --role arbiter_risk --call criterios --prompt-file "$RUN_DIR/prompts/<ID>-arbiter.md"
 ```
 
 O prompt vem do template §4 de `handoff-templates.md`. O resultado traz `final_text` com a resposta
-para o orquestrador decidir; a `verification` é a prova do perfil efetivo.
+para o orquestrador decidir; a `verification` é a prova do perfil efetivo. Em DSH/Muse/Antigravity,
+`--role arbiter` e `--role arbiter_risk` precisam bater com o nível da unidade selecionado por
+`sk_codex_profile.selected_roles`; o papel trocado é recusado com saída 2.
 
 ### Saída, entrega incompleta, verificação e limites
 
@@ -214,7 +225,7 @@ Os quatro runners compartilham `$RUN_DIR/external-agents/` (um JSON por agente/r
 - revisor: `external-agents/<ID>-<role>-r<rodada>.json` (ex.:
   `<ID>-reviewer-r1.json`/`<ID>-reviewer_risk-r1.json`); revisão final acrescenta
   `-final-<review_id>`;
-- árbitro: `external-agents/<ID>-arbiter-<rótulo>.json`.
+- árbitro: `external-agents/<ID>-<arbiter|arbiter_risk>-<rótulo>.json`.
 
 O registro guarda `unit`, `role`, `runner` (quando houver), `pid`, `status`
 (`running`/`completed`/`failed`/`incomplete`/...), `started_at`, `ended_at`, `model`, `variant`,

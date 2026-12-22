@@ -35,6 +35,7 @@ ARBITER_ROLES = (
     "arbiter_triage",
     "arbiter_criteria",
     "arbiter_briefing",
+    "arbiter_structural",
 )
 ROLES = ("implementer", "fixer", "reviewer", "arbiter")
 
