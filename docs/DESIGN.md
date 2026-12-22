@@ -636,6 +636,9 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   (o autor continua decidindo só a gravação/PR; o trailer em si segue o runtime que commita). Vale
   para e-mail de harness, `noreply@example.test` e nome de harness antes de `{model}`; template
   inválido/ausente continua sendo pergunta. Substitui a parte de D25 que pedia confirmação da troca.
+- **D27 (pedida pelo autor, 2026-12-22)** — o runner Codex aceita `arbiter_risk` no Claude Code (e
+  roda o papel nos harnesses cujo validador já o aceitava): mesmo modo do `arbiter` (somente leitura,
+  `--call`), com registro próprio em `external-agents/`. A regra de família não muda.
 
 ## 14. Estado atual e backlog
 

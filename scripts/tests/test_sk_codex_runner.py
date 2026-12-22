@@ -714,6 +714,21 @@ class CodexImplementer(CodexRunnerBase):
         code, result = self.implement("--call", "triagem-r1", role="arbiter")
         self.assertEqual(code, 0, result)
 
+    def test_risk_arbiter_runs_read_only_and_records_as_arbiter(self):
+        self.set_role("arbiter_risk", "gpt-6.1-sol")
+        self.spec(scenario="ok", text="## Decisão\nmanter")
+        self.assertEqual(self.implement(role="arbiter_risk")[0], 2)  # exige --call
+        code, result = self.implement("--call", "criterios", role="arbiter_risk")
+        self.assertEqual((code, result["role"]), (0, "arbiter_risk"), result)
+        args = self.calls()[-1]["args"]
+        self.assertEqual(args[args.index("-s") + 1], "read-only")
+        path = self.run_dir / "external-agents/US-999-arbiter_risk-criterios.json"
+        record = json.loads(path.read_text())
+        self.assertEqual(sk_opencode_runner.record_kind(path.name, "US-999", record), "arbiter")
+        code, result = self.implement("--call", "criterios", role="arbiter_risk")
+        self.assertEqual(code, 2)
+        self.assertIn("já tem resultado", result["error"])
+
     def test_read_only_roles_refuse_session_and_extra_access(self):
         self.set_role("reviewer", "gpt-6.1-sol")
         for extra in (["--session", SESSION], ["--allow-rw", str(self.base)]):
@@ -736,6 +751,7 @@ class CodexProfileValidation(unittest.TestCase):
 
     def test_codex_runner_for_every_claude_role_but_the_orchestrator(self):
         sol = {"model": "gpt-6.1-sol", "effort": "high", "runner": "codex"}
+        self.assertIn("arbiter_risk", sk_state.CLAUDE_CODEX_ROLES)
         for role in sk_state.CLAUDE_CODEX_ROLES:
             with self.subTest(role=role):
                 sk_state.validate_profile(self.profile(**{role: sol}))

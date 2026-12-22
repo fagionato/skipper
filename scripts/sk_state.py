@@ -1084,7 +1084,7 @@ CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ARBITER_ROLES = ("arbiter", "arbiter_risk")
 # Papéis que o Codex pode assumir num run do Claude Code: todos, menos o orquestrador.
 CLAUDE_CODEX_ROLES = ("implementer", "implementer_risk", "implementer_fallback",
-                      "reviewer", "reviewer_risk", "arbiter")
+                      "reviewer", "reviewer_risk", "arbiter", "arbiter_risk")
 # Papéis que o OpenCode pode assumir num run do Claude Code (somente leitura, exceto o implementador).
 CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
 # Runner Antigravity (`agy`): modelos Gemini e Claude (Opus/Sonnet) em forma base, sem

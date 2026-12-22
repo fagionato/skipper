@@ -12,7 +12,7 @@ evidência e confere a transcrição real em `$CODEX_HOME/sessions`. `--role` es
   rodada reservada em `state["reviews"]` (`sk_state review-begin`) e aprovação derivada de
   `delivery.review_budget`/`review_extra_with_author` (o `--final-review` Android segue no
   `sk_delivery`).
-- `arbiter`: somente leitura, com `--call <rótulo>`; sem `--run`, `--model`/`--effort`/`--out-dir`
+- `arbiter`, `arbiter_risk`: somente leitura, com `--call <rótulo>`; sem `--run`, `--model`/`--effort`/`--out-dir`
   explícitos atendem o pré-voo, antes do `init`.
 
 `verify` repete a conferência, `probe` valida a cadeia antes do `init`. O registro dos agentes
@@ -46,7 +46,7 @@ from sk_opencode_runner import Usage, git, now, terminate
 ROLE = "reviewer_risk"
 ARBITER = "arbiter"
 IMPLEMENTER_ROLES = ("implementer", "implementer_risk", "implementer_fallback")
-ROLES = (*IMPLEMENTER_ROLES, *oc.REVIEW_ROLES, ARBITER)
+ROLES = (*IMPLEMENTER_ROLES, *oc.REVIEW_ROLES, *oc.ARBITER_ROLES)
 CALL_LABEL = re.compile(r"[a-z0-9-]{1,32}")
 SESSION_ID = re.compile(r"[0-9a-f-]{36}")
 RUNNER = "codex"
@@ -507,7 +507,7 @@ def make_context(args):
 
 
 def cmd_run(args):
-    arbiter = args.role == ARBITER
+    arbiter = args.role in oc.ARBITER_ROLES
     implementer = args.role in IMPLEMENTER_ROLES
     review = args.role in oc.REVIEW_ROLES
     oc.validate_final_mode(args, review)
@@ -594,7 +594,7 @@ def cmd_run(args):
                     "env": sorted(ctx.env),
                     "sandbox_profile": ctx.profile.read_text() if ctx.profile else None}
         if arbiter:
-            label = "-".join(part for part in (ARBITER, args.unit, args.call) if part)
+            label = "-".join(part for part in (args.role, args.unit, args.call) if part)
         elif review:
             label = f"{args.role}-{args.unit}-r{args.review_round}"
         else:
