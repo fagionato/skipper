@@ -215,7 +215,10 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
 5. **Confirmação única com o autor:** numa só mensagem, apresente a fila resolvida (ordem,
    fase/título, estado de cada unidade, dependências e gates), a tabela de modelo/esforço
    por papel para o nível normal e o complexo (e o fallback do implementador, quando houver),
-   a classificação de risco, as decisões do pré-voo, as restrições do run ("algo que não
+   a classificação de risco, o **tipo de code review** (D21: uma linha informativa, ex.: `Code review:
+   convergence (review inteligente; padrão)`; valor e origem vêm de `questions[].in_use` da pergunta
+   `review_mode` em `sk_doctor.py plan --repo "$CANONICAL" --json`; não vira pergunta extra e a troca
+   é pelo `/skipper doctor`), as decisões do pré-voo, as restrições do run ("algo que não
    pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. Inclua o aviso do
    clone do Skipper do item 1 quando houver (`Skipper N commits atrás` com o comando de
    `pull` de caminho absoluto, ou `Skipper não verificado`). Cada papel com

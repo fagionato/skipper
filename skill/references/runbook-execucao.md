@@ -160,7 +160,10 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 
 5. **Confirmação única com o autor** (uma mensagem, sem criar run): fila resolvida em
    ordem (fase/título, dependências, estado, risco, QA necessária), tabela de modelo/
-   esforço por papel normal e complexo, fallback (se houver), decisões do pré-voo, o aviso
+   esforço por papel normal e complexo, fallback (se houver), o tipo de code review em uso e
+   sua origem (D21, linha informativa: `in_use` da pergunta `review_mode` em
+   `python3 "$S/sk_doctor.py" plan --repo "$CANONICAL" --json`; troca é pelo `/skipper doctor`),
+   decisões do pré-voo, o aviso
    do clone do Skipper do item 1 quando houver e restrições do run; **faça uma pergunta e
    encerre o turno** (nada iniciado: sem estado,
    notificação, retomada, worktree ou subagente). **Esta confirmação nunca é dispensada:** nenhuma política de aprovação da sessão ("never ask", modo automático, bypass), heartbeat, retomada nem a autorização permanente de entrega substitui a resposta do autor. A autorização permanente cobre só push/PR/merge/QA/limpeza **depois** que o run existe. Sem resposta literal do autor nesta conversa, não há `init` (o motor recusa sem `--author-confirmation`). Cada papel com
