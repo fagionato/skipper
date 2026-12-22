@@ -589,6 +589,9 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   tipo de code review em uso (`review_mode`, do `.skipper.toml` ou o padrão), mostra as opções e
   pergunta se mantém ou troca. Comandos de teste não ganham pergunta: a skill usa o padrão de cada
   repositório.
+- **D21 (decidida pelo autor, 2026-12-21)** — a confirmação única do pré-voo informa o tipo de code
+  review em uso e sua origem (`.skipper.toml` ou padrão), sem pergunta adicional; a troca continua
+  no `/skipper doctor`.
 
 ## 14. Estado atual e backlog
 
