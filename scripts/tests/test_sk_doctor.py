@@ -6,7 +6,9 @@ try:
 except ImportError:
     import _failsafe  # noqa: F401
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -17,6 +19,8 @@ import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import sk_doctor
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
@@ -38,13 +42,43 @@ def clean_env(home, **extra):
     return env
 
 
-def run_doctor(args, *, home, cwd=None, **extra):
-    return subprocess.run(
-        [sys.executable, "-B", str(DOCTOR), *args],
-        env=clean_env(home, **extra),
-        cwd=str(cwd) if cwd is not None else None,
-        capture_output=True,
-        text=True,
+def run_doctor(args, *, home, cwd=None, live=False, **extra):
+    """Roda o doctor em processo (rápido); live=True usa o subprocesso real.
+
+    Em processo: environ limpo via patch.dict, cwd restaurado no finally e
+    SystemExit (argparse) normalizado para returncode, como o subprocesso faria.
+    Os testes de fumaça com live=True cobrem o entrypoint CLI de verdade.
+    """
+    if live:
+        return subprocess.run(
+            [sys.executable, "-B", str(DOCTOR), *args],
+            env=clean_env(home, **extra),
+            cwd=str(cwd) if cwd is not None else None,
+            capture_output=True,
+            text=True,
+        )
+    stdout, stderr = io.StringIO(), io.StringIO()
+    code = 1
+    previous_cwd = os.getcwd()
+    try:
+        with mock.patch.dict(os.environ, clean_env(home, **extra), clear=True):
+            if cwd is not None:
+                os.chdir(cwd)
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                try:
+                    code = sk_doctor.main(list(args))
+                except SystemExit as exc:
+                    if exc.code is None:
+                        code = 0
+                    elif isinstance(exc.code, int):
+                        code = exc.code
+                    else:
+                        code = 1
+    finally:
+        if cwd is not None:
+            os.chdir(previous_cwd)
+    return subprocess.CompletedProcess(
+        list(args), code, stdout.getvalue(), stderr.getvalue()
     )
 
 
@@ -235,7 +269,9 @@ class InitTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (repo / "AGENTS.md").write_text("# Regras\n", encoding="utf-8")
-            result = run_doctor(["init", "--repo", str(repo), "--json"], home=root / "home")
+            result = run_doctor(
+                ["init", "--repo", str(repo), "--json"], home=root / "home", live=True
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
             payload = json.loads(result.stdout)
             self.assertEqual(payload["detected"]["queue"], "backlog_dir")
@@ -688,6 +724,7 @@ class EnvTests(unittest.TestCase):
                 home=home,
                 PATH=path,
                 XDG_CONFIG_HOME=home / ".config",
+                live=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             payload = json.loads(result.stdout)
