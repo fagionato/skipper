@@ -40,8 +40,8 @@ RUNNER_COMMAND_MARKERS = (
 NOTIFY_TIERS = (0, 2 * 3600, 6 * 3600, 24 * 3600)
 FINAL_TIER = NOTIFY_TIERS[-1]
 REASONS = {
-    "stalled": "o run está parado",
-    "cron_missed": "o cron da sessão não executou o claim em 2× a cadência",
+    "stalled": "o trabalho não avança",
+    "cron_missed": "a retomada agendada não disparou",
     "quota_wake_missed": "a espera de cota acabou e a sessão não acordou",
     "limit_wake_missed": "a espera por limite/cota acabou e a sessão não acordou",
 }
@@ -305,18 +305,10 @@ def human(seconds):
     return f"{minutes // 60} h {minutes % 60:02d} min"
 
 
-def message(run_dir, state, reason, age):
-    if reason == "cron_missed":
-        return (
-            f"Run {state.get('run_id') or run_dir.name}: {REASONS[reason]} ({reason}), "
-            f"sem sinal de vida há {human(age)} e sem primeiro claim desde o arm. "
-            "Confira a sessão/cron e diga `/skipper continuar` "
-            "(degradação: sentinela externa + aviso ao autor)."
-        )
+def message(reason, age):
     return (
-        f"Run {state.get('run_id') or run_dir.name}: {REASONS[reason]} ({reason}), "
-        f"sem sinal de vida há {human(age)}. "
-        "Abra a sessão do orquestrador e diga `/skipper continuar`."
+        f"{REASONS[reason]}, sem atividade há {human(age)} "
+        "→ abra a sessão do run e diga `/skipper continuar`"
     )
 
 
@@ -365,12 +357,12 @@ def step(run_dir, episode, now, stall, dry_run, notifier):
     if tier is None:
         return "continue"
     episode.sent.update(t for t in NOTIFY_TIERS if t <= tier)
-    text = message(run_dir, state, reason, age)
+    text = message(reason, age)
     if dry_run:
-        log(run_dir, f"DRY-RUN notificaria: {text}")
+        log(run_dir, f"DRY-RUN notificaria ({reason}): {text}")
     else:
-        log(run_dir, f"notificando: {text}")
-        notifier(run_dir, "sentinela", text)
+        log(run_dir, f"notificando ({reason}): {text}")
+        notifier(run_dir, "RUN PARADO", text)
     if tier == FINAL_TIER:
         log(run_dir, "24 h de estagnação contínua; encerrando")
         return "exit"

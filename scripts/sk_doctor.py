@@ -1939,7 +1939,7 @@ def _check_telegram():
     notify = SCRIPTS_DIR / "notify.sh"
     proc = _run(
         [
-            "bash", str(notify), "--project", "Skipper", "--tag", "doctor",
+            "bash", str(notify), "--project", "Skipper", "--tag", "TESTE",
             "--message", "verificacao", "--dry-run",
         ],
         timeout=15,

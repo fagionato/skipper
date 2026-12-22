@@ -253,15 +253,10 @@ PY
 
 run_notify() {
   local run_dir="$1" tag="$2" message="$3" dry="$4" no_local="$5"
-  local prefix="[$PROJECT_NAME · skipper]" header full tg_status local_status err_file thread
-  header="$prefix"
-  [ -n "$tag" ] && header="$prefix $tag"
+  local prefix="[$PROJECT_NAME]" header full tg_status local_status err_file thread
+  header="$prefix ${tag:-AVISO}"
   TG_FAILED=0
-  if [ -n "$tag" ]; then
-    full="$header"$'\n'"$message"
-  else
-    full="$prefix $message"
-  fi
+  full="$header: $message"
 
   if [ "$dry" = 1 ]; then
     thread="$(thread_id_for_project)"
@@ -401,7 +396,7 @@ case "$MODE" in
   setup) setup_telegram ;;
   discover) discover_chat ;;
   test)
-    run_notify "-" "teste" "Teste do canal de notificação da skill skipper. Se você está lendo isto no Telegram, está funcionando ✅" 0 0
+    run_notify "-" "TESTE" "o canal de avisos do Skipper está funcionando ✅" 0 0
     [ "$TG_FAILED" = 1 ] && die "Telegram NÃO operacional — confira setup-telegram/discover-chat (detalhes acima)"
     echo "✅ Telegram operacional"
     ;;
