@@ -373,10 +373,17 @@ começa em 1). Rodadas concluídas sem revisor em `queue[i].agents` ganham entra
   `#final`/`#final@...` (rodada volta a 1, reiniciando o orçamento do ciclo em `convergence`)
   e registram `correction_extensions` via `grant_extension(..., force=True)` no delivery alvo
   (externo ou `integration.validation`) para auditoria e compatibilidade.
-  Sem árbitro em `convergence` (ou em `review_mode = "budget"`), rodadas extras seguem D7:
+  Sem árbitro em `convergence`, rodadas extras seguem D7:
   `sk_state.py ask-extra-round --run "$RUN_DIR" --unit "<ID>#final" --round <N>` (perguntas
   legadas sob `<ID>` continuam aceitas para `#final`/`#final@...`) e `--author-approved` igual
-  à resposta gravada. O contador de correção da entrega continua sendo
+  à resposta gravada. Em `review_mode = "budget"` a pergunta usa `--unit <ID>`, sem `#final`.
+  **Troca `budget` → `convergence` no meio da unidade:** se `#final`/`#final@...` ainda não
+  existe, as rodadas já consumidas em `delivery.reviews` entram como `legacy_rounds` do ciclo 1;
+  o orçamento e os tetos não reiniciam. Sem achados estruturados anteriores, `converge` responde
+  `insufficient_rounds` e a rodada além do orçamento passa por `arbiter_structural` (ou D7 sem
+  árbitro). Tentativa iniciada em `budget` é concluída pelo contrato de `budget`
+  (`reviews[].review_mode`). Rodadas feitas em `budget` depois de a chave existir (ida e volta
+  de modo) não são importadas: não alterne o modo numa unidade em andamento. O contador de correção da entrega continua sendo
   `delivery.correction_round`; `rounds.review` é apresentação/legado importado uma vez. A
   rodada 1 regular em unidade Android usa `sk_state.py review-begin/bind/complete` com chave
   `<ID>`. A revisão final e a rodada 1 no mesmo SHA vão a uma **triagem única** por SHA

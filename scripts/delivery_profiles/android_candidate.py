@@ -1105,6 +1105,7 @@ def _cmd_review_final(ctx, args):
                         triage_now,
                         key=rkey,
                         paired=bool(args.paired_round1),
+                        review_id=args.triage,
                     )
                 except sk_review.ReviewError as exc:
                     raise sk_unit_core.Fail(exc.check, exc.detail) from exc
@@ -1281,6 +1282,15 @@ def _cmd_review_final(ctx, args):
     effective_mode = sk_review.review_mode(
         sk_review.apply_state_mode(ctx.config, ctx.state)
     )
+    started_review = next(
+        (r for r in state.get("reviews") or [] if r.get("id") == args.finish), {}
+    )
+    if (started_review.get("review_mode") or "budget") == "budget" and not started_review.get(
+        "cycle_round"
+    ):
+        # Tentativa aberta em `budget` (ou por versão sem o campo): o revisor recebeu o prompt
+        # sem bloco estruturado; o relatório é julgado pelo contrato com que foi pedido.
+        effective_mode = "budget"
     outer_finish = ctx.unit.get("delivery") or sk_delivery.initial()
     is_inner_finish = outer_finish.get("phase") == "merged_pending_validation"
     rkey_finish = _final_review_key(ctx.unit_id, is_inner_finish, state)

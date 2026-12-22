@@ -24,6 +24,7 @@ from pathlib import Path
 
 import sk_config
 import sk_queue
+import sk_review
 
 REPORT_HEADING = "## Relatório final"
 # Caminho apenas calculado no import; o template é lido sob demanda em render_handoff/CLI.
@@ -1339,6 +1340,27 @@ def _format_previous_findings(round_record, round_no):
     return "\n".join(lines) if lines else "nenhum"
 
 
+def _format_legacy_final_findings(delivery):
+    """Achados da última revisão final feita em `budget`, que não tem ids estruturados."""
+    previous = next(
+        (
+            r for r in reversed(delivery.get("reviews") or [])
+            if isinstance(r, dict) and r.get("status") == "completed"
+            and isinstance(r.get("triage"), dict)
+        ),
+        None,
+    )
+    findings = ((previous or {}).get("triage") or {}).get("findings") or []
+    if not findings:
+        return "nenhum"
+    return (
+        "rodada anterior em modo budget, sem ids estruturados: o que seguir aberto entra com a "
+        "tag `novo` e `parent: null`\n"
+        f"Aceitos:\n{_format_findings(findings, True)}\n"
+        f"Rejeitados:\n{_format_findings(findings, False)}"
+    )
+
+
 def sk_review_findings(record):
     if not isinstance(record, dict):
         return []
@@ -1808,10 +1830,14 @@ def state_handoff_data(
                     else None
                 )
                 completed_final = [r for r in final_rounds if r.get("status") == "completed"]
+                if isinstance(review_entry, dict) and review_entry.get("cycles"):
+                    legacy_final = int(review_entry["cycles"][-1].get("legacy_rounds") or 0)
+                else:
+                    legacy_final = sk_review.final_rounds_consumed(delivery)
                 numeric_round = (
                     round_no
                     if round_no is not None
-                    else (active_cycle_round if active_cycle_round is not None else (len(completed_final) + 1))
+                    else (active_cycle_round if active_cycle_round is not None else (legacy_final + len(completed_final) + 1))
                 )
                 values["run.round"] = str(numeric_round)
                 if numeric_round >= 2:
@@ -1822,9 +1848,12 @@ def state_handoff_data(
                         ),
                         None,
                     )
-                    values["run.previous_findings"] = _format_previous_findings(
-                        prev_final, numeric_round - 1
-                    )
+                    if prev_final is None and legacy_final:
+                        values["run.previous_findings"] = _format_legacy_final_findings(delivery)
+                    else:
+                        values["run.previous_findings"] = _format_previous_findings(
+                            prev_final, numeric_round - 1
+                        )
             else:
                 values["run.round"] = f"revisão final (SHA {head_short})"
             values["run.head_short"] = head_short

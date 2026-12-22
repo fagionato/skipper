@@ -1253,6 +1253,41 @@ def _is_android(unit: dict) -> bool:
     return str(unit.get("platform") or "").strip().lower() == "android"
 
 
+def final_rounds_consumed(delivery, *, before: str | None = None) -> int:
+    """Rodadas de correção que a revisão final já consumiu em `delivery.reviews`.
+
+    Mede como o modo `budget`: tentativa cancelada/falha ou reavaliação da mesma rodada não
+    soma. `before` ignora a revisão indicada e as posteriores (ela vira rodada estruturada).
+    """
+    if not isinstance(delivery, dict):
+        return 0
+    imported = delivery.get("budget_import") or {}
+    current = 1
+    if imported.get("source") == "legacy":
+        current = max(1, int(imported.get("legacy_review_round") or 0))
+    consumed = 0
+    for review in delivery.get("reviews") or []:
+        if not isinstance(review, dict):
+            continue
+        if before and review.get("id") == before:
+            break
+        current = max(current, int(review.get("correction_round") or 0))
+        if review.get("status") == "completed":
+            consumed = current
+    return consumed
+
+
+def _final_delivery(unit: dict, review_key: str):
+    """Delivery que guarda as revisões da chave `<ID>#final[@<integração>]` (ou None)."""
+    base = f"{unit.get('id')}#final"
+    delivery = unit.get("delivery") if isinstance(unit.get("delivery"), dict) else {}
+    if review_key == base:
+        return delivery
+    if review_key.startswith(base + "@"):
+        return (delivery.get("integration") or {}).get("validation")
+    return None
+
+
 def _entry(
     state: dict,
     unit_id: str,
@@ -1261,6 +1296,7 @@ def _entry(
     key: str | None = None,
     legacy_rounds: int | None = None,
     meta: dict | None = None,
+    before_review: str | None = None,
 ):
     unit = _unit(state, unit_id)
     review_key = key or unit_id
@@ -1270,7 +1306,11 @@ def _entry(
     entry = reviews.get(review_key)
     if not isinstance(entry, dict):
         if legacy_rounds is None:
-            if _is_android(unit) or review_key != unit_id:
+            final_delivery = _final_delivery(unit, review_key)
+            if final_delivery is not None:
+                # Revisões feitas antes de a chave existir (ex.: em `budget`) contam no teto.
+                legacy = final_rounds_consumed(final_delivery, before=before_review)
+            elif _is_android(unit) or review_key != unit_id:
                 legacy = 0
             else:
                 legacy = (unit.get("rounds") or {}).get("review", 0)
@@ -3444,7 +3484,7 @@ def record_final_review(
 ) -> dict:
     """Registra uma revisão final Android concluída em `state['reviews'][key]`."""
     review_key = key or f"{unit_id}#final"
-    _, entry = _entry(state, unit_id, now, key=review_key)
+    _, entry = _entry(state, unit_id, now, key=review_key, before_review=review_id)
     cycle = _cycle(entry)
     record = _find_round(cycle, round_no)
     if record is not None:
@@ -3546,10 +3586,11 @@ def record_final_triage(
     *,
     key: str | None = None,
     paired: bool = False,
+    review_id: str | None = None,
 ) -> dict:
     """Espelha a triagem única Android (final + rodada 1 + test-gate) deduplicada em `key`."""
     review_key = key or f"{unit_id}#final"
-    _, entry = _entry(state, unit_id, now, key=review_key)
+    _, entry = _entry(state, unit_id, now, key=review_key, before_review=review_id)
     cycle = _cycle(entry)
     record = _find_round(cycle, round_no)
     if record is None:

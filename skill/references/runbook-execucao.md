@@ -696,7 +696,7 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   `arbiter_structural` (`LOCAL|ESTRUTURAL|AUTOR`); atingir `review_hard_cap`/`review_total_cap`
   em `review-final --start` grava `status = error` (`error.step = "review_limit"`, `error.unit =
   "<ID>#final"` ou `#final@...`) para `resume --diagnosis-file` abrir novo ciclo. Sem árbitro
-  em `convergence` (ou em `review_mode = "budget"`), rodadas extras seguem D7:
+  em `convergence`, rodadas extras seguem D7 (em `review_mode = "budget"`, use `--unit <ID>`):
   `ask-extra-round --unit <ID>#final --round <N>` (perguntas legadas em `<ID>` aceitas só no
   sentido legado → `#final`) e `--author-approved` igual à resposta gravada. O contador legado
   `queue[i].rounds.review` é importado uma única vez para `delivery.correction_round` antes da
@@ -870,7 +870,8 @@ regra já decide nem para desempatar com o autor. Registre cada chamada em
 
    **Rodadas rev/fix (regra do estado real):** rodada de revisão é a concluída —
    `state.reviews` (`cycles[].rounds` com `status: completed` nas chaves `<ID>`/`<ID>#etapa`,
-   mais `legacy_rounds` importados) e `delivery.reviews` (`status: completed`). Tentativa
+   mais `legacy_rounds` importados) e `delivery.reviews` (`status: completed`; `<ID>#final` é o
+   espelho dela e não soma de novo). Tentativa
    reservada/em andamento, cancelada ou falha não conta. Rodada de correção é a revisão
    concluída que pediu mudanças e teve correção posterior: em `state.reviews`, rodada regular
    não aprovada (`result != approved`) com rodada posterior; em `delivery.reviews`, revisão

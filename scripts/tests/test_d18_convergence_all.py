@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sk_config
 import sk_delivery
 import sk_handoff
+import sk_metrics
 import sk_review
 import sk_state
 import sk_unit
@@ -150,6 +151,162 @@ class AndroidConvergenceTests(Base):
         self.assertEqual(code, 0, out)
         self._commit_new("c.kt", "fix2\n")
         return s1, s2
+
+    # ------------------------------------------------ troca de modo no meio da unidade
+
+    def _set_mode(self, mode):
+        cfg = self.can / ".skipper.toml"
+        text = cfg.read_text(encoding="utf-8")
+        for old in ("budget", "convergence"):
+            text = text.replace(f'review_mode = "{old}"', f'review_mode = "{mode}"')
+        cfg.write_text(text, encoding="utf-8")
+
+    def _budget_round(self, number, filename, triage=True):
+        extra = ("--correction-round", str(number)) if number > 1 else ()
+        started = self.ok("review-final", "US-001", "--start", *extra)
+        code, out = self._finish_text(
+            started["review_id"], "## Veredito\nMUDANÇAS NECESSÁRIAS\n"
+        )
+        self.assertEqual(code, 0, out)
+        if triage:
+            code, out = self._triage(started["review_id"], [
+                {"severity": "major", "ref": f"{filename}:1", "verdict": "aceito", "motivo": "real"},
+            ])
+            self.assertEqual(code, 0, out)
+            self._commit_new(filename, f"fix{number}\n")
+        return started["review_id"]
+
+    def _legacy_cycle(self):
+        state = sk_state.load_state(self.run_dir)
+        return state["reviews"]["US-001#final"]["cycles"][-1]
+
+    def test_troca_budget_convergence_preserva_orcamento_com_arbitro(self):
+        self._set_mode("budget")
+        self._budget_round(1, "a.kt")
+        self._budget_round(2, "c.kt")
+        self.assertNotIn("US-001#final", sk_state.load_state(self.run_dir).get("reviews") or {})
+        # Estado de versão anterior: as tentativas não gravavam `review_mode`.
+        state = sk_state.load_state(self.run_dir)
+        for review in state["queue"][0]["delivery"]["reviews"]:
+            review.pop("review_mode")
+        sk_state.save_state(self.run_dir, state)
+        self._set_mode("convergence")
+        code, out = self._run_final("--start", "--correction-round", "3")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "review_breaker_open")
+        self.assertEqual(self._legacy_cycle()["legacy_rounds"], 2)
+        _call_state([
+            "review-structural-verdict", "--run", str(self.run_dir),
+            "--unit", "US-001#final", "--verdict", "LOCAL", "--evidence", "ok",
+        ])
+        s3 = self.ok("review-final", "US-001", "--start", "--correction-round", "3")
+        review = self.state()["delivery"]["reviews"][-1]
+        self.assertEqual((review["cycle_round"], review["review_mode"]), (3, "convergence"))
+        code, out = self._finish_text(
+            s3["review_id"],
+            structured_report("MUDANÇAS NECESSÁRIAS", [f_item("R3-1", "major", "d.kt", 1, tags=["novo"])]),
+        )
+        self.assertEqual(code, 0, out)
+        code, out = self._triage(s3["review_id"], [
+            {"severity": "major", "ref": "d.kt:1", "verdict": "aceito", "motivo": "real"},
+        ])
+        self.assertEqual(code, 0, out)
+        self._commit_new("d.kt", "fix3\n")
+        code, out = self._run_final("--start", "--correction-round", "4")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "review_breaker_open")
+
+    def test_troca_budget_convergence_sem_arbitro_exige_autor(self):
+        self._set_profile(with_arbiter=False)
+        self._set_mode("budget")
+        self._budget_round(1, "a.kt")
+        self._budget_round(2, "c.kt")
+        self._set_mode("convergence")
+        code, out = self._run_final("--start", "--correction-round", "3")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "review_approval_required")
+
+    def test_troca_de_modo_antes_da_triagem_nao_conta_duas_vezes(self):
+        self._set_mode("budget")
+        self._budget_round(1, "a.kt")
+        rid = self._budget_round(2, "c.kt", triage=False)
+        self._set_mode("convergence")
+        code, out = self._triage(rid, [
+            {"severity": "major", "ref": "c.kt:1", "verdict": "aceito", "motivo": "real"},
+        ])
+        self.assertEqual(code, 0, out)
+        cycle = self._legacy_cycle()
+        self.assertEqual(cycle["legacy_rounds"], 1)
+        self.assertEqual([r["round"] for r in cycle["rounds"]], [2])
+        self._commit_new("c.kt", "fix2\n")
+        code, out = self._run_final("--start", "--correction-round", "3")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["failed"]["check"], "review_breaker_open")
+
+    def test_troca_de_modo_com_revisao_em_andamento_conclui_como_budget(self):
+        self._set_mode("budget")
+        started = self.ok("review-final", "US-001", "--start")
+        self._set_mode("convergence")
+        code, out = self._finish_text(started["review_id"], "## Veredito\nAPROVAR\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.state()["delivery"]["reviews"][-1]["verdict"], "APROVAR")
+
+    def test_tentativa_cancelada_em_budget_nao_consome_rodada(self):
+        self._set_mode("budget")
+        started = self.ok("review-final", "US-001", "--start")
+        code, out = self._run_final("--cancel", started["review_id"], "--reason", "queda")
+        self.assertEqual(code, 0, out)
+        self._set_mode("convergence")
+        self.ok("review-final", "US-001", "--start")
+        self.assertEqual(self.state()["delivery"]["reviews"][-1]["cycle_round"], 1)
+
+    def test_handoff_apos_troca_pede_rodada_certa_e_leva_achados(self):
+        self._set_mode("budget")
+        self._budget_round(1, "a.kt")
+        self._set_mode("convergence")
+        fixture = Path(__file__).resolve().parent / "fixtures" / "handoff-exemplo-android.skipper.toml"
+        cfg = sk_config.load_config(config=fixture)
+        cfg["delivery"]["review_mode"] = "convergence"
+        for _ in range(2):  # antes e depois do --start
+            text = sk_handoff.render_handoff(
+                cfg, "final_review", run_dir=self.run_dir, unit_id="US-001",
+                vars={"run.brief_excerpt": "Brief sintético"},
+            )
+            self.assertIn("R2-<k>", text)
+            self.assertIn("a.kt:1", text)
+            if (self.state()["delivery"]["reviews"][-1]["status"]) != "running":
+                self.ok("review-final", "US-001", "--start", "--correction-round", "2")
+
+    def test_status_da_unidade_acompanha_a_revisao_final(self):
+        started = self.ok("review-final", "US-001", "--start")
+        self.assertEqual(self.state()["status"], "review")
+        code, out = self._finish_text(
+            started["review_id"],
+            structured_report("MUDANÇAS NECESSÁRIAS", [f_item("R1-1", "major", "a.kt", 1)]),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.state()["status"], "fixing")
+
+    def test_rodada_extra_em_budget_usa_a_chave_da_unidade(self):
+        self._set_mode("budget")
+        self._budget_round(1, "a.kt")
+        self._budget_round(2, "c.kt")
+        _call_state([
+            "ask-extra-round", "--run", str(self.run_dir), "--unit", "US-001", "--round", "3",
+        ])
+        ans = self.root / "ans-budget.txt"
+        ans.write_text("autorizo rodada 3", encoding="utf-8")
+        _call_state(["resume", "--run", str(self.run_dir), "--answer-file", str(ans)])
+        self.ok(
+            "review-final", "US-001", "--start",
+            "--correction-round", "3", "--author-approved", "autorizo rodada 3",
+        )
+
+    def test_metricas_nao_contam_revisao_final_em_dobro(self):
+        self._two_rounds()
+        state = sk_state.load_state(self.run_dir)
+        rounds = sk_metrics.unit_rounds(state, state["queue"][0])
+        self.assertEqual(rounds["review"], 2)
 
     def test_finish_exige_bloco_estruturado_em_convergence(self):
         started = self.ok("review-final", "US-001", "--start")

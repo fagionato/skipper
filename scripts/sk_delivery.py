@@ -178,6 +178,18 @@ def begin_review(
         settings = sk_review.review_settings(config or {})
         review_key = approval_key or f"{approval_unit}#final"
         entry = (approval_state.get("reviews") or {}).get(review_key)
+        if not isinstance(entry, dict) and sk_review.final_rounds_consumed(state):
+            # Troca budget -> convergence no meio da unidade: importa o que já foi consumido.
+            try:
+                _, entry = sk_review._entry(
+                    approval_state,
+                    approval_unit,
+                    now,
+                    key=review_key,
+                    legacy_rounds=sk_review.final_rounds_consumed(state),
+                )
+            except sk_review.ReviewError as exc:
+                raise DeliveryError(exc.check, exc.detail) from exc
         cycle = (entry.get("cycles") or [None])[-1] if isinstance(entry, dict) else None
         cycle_no = (
             cycle.get("cycle", 1) if isinstance(cycle, dict) else 1
@@ -353,7 +365,8 @@ def begin_review(
         raise DeliveryError("review_scope", "sincronização/tentativa final não autoriza nem consome correção")
     review = {"id": identifier(), "candidate_id": candidate_id(state),
               "head_sha": state["candidate"]["identity"]["head_sha"], "status": "running",
-              "started_at": now, "verified": False, "verdict": None}
+              "started_at": now, "verified": False, "verdict": None,
+              "review_mode": review_mode}
     if cycle_round is not None:
         review["cycle_round"] = cycle_round
     if pending:

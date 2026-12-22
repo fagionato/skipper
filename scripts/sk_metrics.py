@@ -1362,7 +1362,8 @@ def unit_rounds(state, item):
     """Rodadas de revisão/correção da unidade a partir do estado real.
 
     Revisão: rodadas concluídas em `state.reviews` (chaves `<ID>` e `<ID>#<etapa>`, incluindo
-    `legacy_rounds` importados) mais revisões finais concluídas em `delivery.reviews`
+    `legacy_rounds` importados) mais revisões finais concluídas em `delivery.reviews`; a chave
+    `<ID>#final` espelha `delivery.reviews` e não soma de novo
     (`status: completed`). Tentativas canceladas/em andamento/falhas não contam como rodada.
     Correção: rodada de revisão concluída que pediu mudanças e foi seguida de correção — em
     `state.reviews`, uma rodada regular não aprovada com rodada posterior; em `delivery.reviews`,
@@ -1385,6 +1386,8 @@ def unit_rounds(state, item):
                 continue
             if not isinstance(entry, dict):
                 continue
+            if key == f"{unit_id}#final" and isinstance(item.get("delivery"), dict):
+                continue  # espelho de `delivery.reviews`, contado abaixo
             found = True
             ordered = []
             for cycle in entry.get("cycles") or []:
