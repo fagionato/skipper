@@ -76,6 +76,16 @@ STATE_MACHINE_FILES = ("state.json", "RUN_LOG.md", "CONTEXTO.md")
 XCCONFIG = "OTHER_SWIFT_FLAGS = $(inherited) -disable-sandbox\n"
 PROBE_PROMPT = "Responda apenas com a palavra OK. Não use ferramentas."
 FINAL_TEXT_LIMIT = 60000
+# Único prefixo que o `--help` da CLI do OpenCode 2.6.6 nunca lista ao lado de --standalone/--server:
+# resolvido pelo parser antes de qualquer despacho a servidor. Qualquer outra chamada sem --standalone
+# deixa a CLI escolher o serviço compartilhado (~/.local/state/opencode/service.json) e autoiniciá-lo
+# via `opencode serve --service` se não achar um vivo — sob sandbox-exec esse processo nasce confinado
+# e persiste negando leitura para si e para os filhos (causa do incidente de 2026-12-22 com o Paseo).
+NO_SERVER_ARGS = (("--version",), ("-v",), ("--help",), ("-h",))
+
+
+def needs_standalone(args):
+    return tuple(args[:1]) not in NO_SERVER_ARGS and "--standalone" not in args
 
 
 def report_heading_regex(heading=None):
@@ -797,6 +807,12 @@ class Context:
             self.env["XCODE_XCCONFIG_FILE"] = str(xcconfig)
 
     def argv(self, *args):
+        if self.profile and needs_standalone(args):
+            raise Usage(
+                f"opencode {' '.join(map(str, args[:2]))} sob sandbox sem --standalone: "
+                "a CLI falaria com o serviço compartilhado e, se ausente, autoiniciaria "
+                "opencode serve --service confinado ao perfil deste run"
+            )
         base = [self.executable, *args]
         return (
             ["sandbox-exec", "-f", str(self.profile), *base] if self.profile else base
@@ -968,7 +984,9 @@ def verify_session(ctx, session, model, variant):
 
 
 def resolved_rules(ctx):
-    code, out, err = ctx.capture(["debug", "agents"])
+    # `debug agents` fala com o serviço (seu próprio --help lista --standalone/--server): sem a flag,
+    # a CLI autoiniciaria o serviço compartilhado confinado ao sandbox deste run.
+    code, out, err = ctx.capture(["debug", "agents", "--standalone"])
     if code:
         raise Usage(f"debug agents saiu com {code}: {err.strip()[:200]}")
     for agent in json.loads(out):
