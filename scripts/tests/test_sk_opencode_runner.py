@@ -1145,6 +1145,22 @@ class Runner(unittest.TestCase):
             record = runner.read_record(runner.record_path(self.run_dir, "US-999", "reviewer_risk", 1))
             self.assertNotIn("author_approval", record)
 
+    def test_rodada_liberada_pelo_motor_em_convergence_dispensa_autor(self):
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state["reviews"] = reserved_reviews("US-999", (3, 4, 5, 6))
+        rounds = state["reviews"]["US-999"]["cycles"][0]["rounds"]
+        rounds[0].update(review_mode="convergence", released_by_local=True)
+        rounds[1].update(review_mode="convergence", released_by_convergence=True)
+        rounds[2].update(review_mode="convergence", released_by_local=False)
+        rounds[3].update(review_mode="budget", released_by_local=True)
+        state_path.write_text(json.dumps(state))
+        with self.risk_reviewer():
+            for number, expected in ((3, 0), (4, 0), (5, 2), (6, 2)):
+                code, result = self.run_unit("--role", "reviewer_risk", "--review-round", str(number))
+                self.assertEqual(code, expected, result)
+                self.assertNotIn("author_approval", result)
+
     def test_reviewer_exige_rodada_reservada_antes_de_lancar(self):
         state_path = self.run_dir / "state.json"
         state = json.loads(state_path.read_text())

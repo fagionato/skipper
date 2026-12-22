@@ -24,6 +24,14 @@ class DeliveryPolicyTests(unittest.TestCase):
             with self.assertRaises(runner.Usage):
                 runner.check_author_approval(round_, approval)
 
+    def test_final_review_delegates_to_engine_only_in_convergence(self):
+        convergence = {"delivery": {"review_mode": "convergence"}}
+        self.assertIsNone(runner.check_delivery_approval(3, None, convergence))
+        self.assertEqual(runner.check_delivery_approval(3, " autorizo ", convergence), "autorizo")
+        for mode in ("budget", "shadow"):
+            with self.assertRaises(runner.Usage):
+                runner.check_delivery_approval(3, None, {"delivery": {"review_mode": mode}})
+
     def test_legacy_import_never_restores_spent_budget_or_consumes_twice(self):
         for existing, legacy, expected in ((None, 3, 3), (3, 1, 3), (1, 2, 2)):
             state = delivery.initial()

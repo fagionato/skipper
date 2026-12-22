@@ -238,6 +238,26 @@ def allowed_rounds(config) -> tuple[int, ...]:
     return tuple(range(1, budget + (1 if extra else 0) + 1))
 
 
+def engine_released_round(state, unit_id, review_round) -> bool:
+    """A rodada foi reservada pelo motor em `convergence`, por `LOCAL` ou ticket válido?
+
+    Só o `review-begin` grava essas marcas; quem lança o revisor ainda confere a reserva com
+    `require_reserved`. Sem reserva, sem marca ou noutro modo devolve `False` (fail closed).
+    """
+    reviews = state.get("reviews") if isinstance(state, dict) else None
+    entry = reviews.get(unit_id) if isinstance(reviews, dict) else None
+    cycles = entry.get("cycles") if isinstance(entry, dict) else None
+    if not isinstance(cycles, list) or not cycles or not isinstance(cycles[-1], dict):
+        return False
+    record = _find_round(cycles[-1], review_round)
+    if not isinstance(record, dict) or record.get("status") != "reserved":
+        return False
+    return record.get("review_mode") == "convergence" and (
+        record.get("released_by_local") is True
+        or record.get("released_by_convergence") is True
+    )
+
+
 def check_round_approval(review_round, approval, config=None):
     """Valida aprovação da rodada conforme o orçamento do adaptador.
 

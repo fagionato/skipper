@@ -153,6 +153,11 @@ aprovação fica registrada no resultado e no registro da rodada. Em Android, a 
 exigir autorização (rodada ≥3/extensão exige a pergunta dedicada `review_extra` respondida via
 `resume`, D7), e importa a prova pelo mesmo contrato de `sk_unit.py` (`entrega.md`).
 
+**Modo `convergence`:** rodada além do orçamento que o `review-begin` já liberou (`released_by_local`
+ou `released_by_convergence` na reserva) roda **sem** `--author-approved`, que é recusado nela. Na
+revisão final quem decide é o motor (`review-final --start`, chamado pelo runner antes do modelo).
+Sem essa liberação, vale a regra acima.
+
 ### Árbitro
 
 Sessão nova por chamada, somente leitura; `--session`, `--review-round`, `--final-review` e

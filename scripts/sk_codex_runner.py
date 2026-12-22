@@ -546,10 +546,11 @@ def cmd_run(args):
             raise Usage("--review-round só é usado pelo revisor")
     config = oc.adapter_config(args.worktree)
     if args.final_review:
-        approval = oc.check_delivery_approval(args.correction_round, args.author_approved)
+        approval = oc.check_delivery_approval(args.correction_round, args.author_approved, config)
     else:
         approval = oc.check_author_approval(
-            args.review_round, args.author_approved, config
+            args.review_round, args.author_approved, config,
+            run=args.run, unit=args.unit,
         )
     if args.unit is None:
         # Pré-voo (template 4.3): árbitro sem run nem unidade, em checkout de leitura.

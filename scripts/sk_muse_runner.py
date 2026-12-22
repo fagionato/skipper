@@ -651,7 +651,8 @@ def cmd_run(args):
         raise Usage("--review-round só é usado pelo revisor")
     config = oc.adapter_config(args.worktree)
     approval = oc.check_author_approval(
-        args.review_round, args.author_approved, config
+        args.review_round, args.author_approved, config,
+            run=args.run, unit=args.unit,
     )
     model, effort = resolve_profile(args)
     branch = git(args.worktree, "branch", "--show-current")

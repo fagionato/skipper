@@ -201,16 +201,38 @@ def nfc(value):
     return unicodedata.normalize("NFC", str(value))
 
 
-def check_delivery_approval(review_round, approval):
-    """Aprovação do caminho Android `--final-review` (sk_delivery, inalterado)."""
+def check_delivery_approval(review_round, approval, config=None):
+    """Aprovação do caminho Android `--final-review`.
+
+    Em `convergence` quem decide é `sk_delivery.begin_review`, chamado por
+    `final_review_ticket` antes do modelo: LOCAL/ticket dispensam o autor e os demais casos
+    são recusados lá. Nos outros modos vale `sk_delivery.round_approval`.
+    """
+    try:
+        if sk_review.review_settings(config)["mode"] == "convergence":
+            return (approval or "").strip() or None
+    except sk_review.ReviewError as exc:
+        raise Usage(exc.detail) from exc
     try:
         return sk_delivery.round_approval(review_round, approval)
     except sk_delivery.DeliveryError as exc:
         raise Usage(exc.detail) from exc
 
 
-def check_author_approval(review_round, approval, config=None):
-    """Aprovação do revisor externo derivada de `delivery.review_budget`."""
+def check_author_approval(review_round, approval, config=None, *, run=None, unit=None):
+    """Aprovação do revisor externo derivada de `delivery.review_budget`.
+
+    Rodada que o motor já liberou em `convergence` (LOCAL ou ticket) não usa aprovação.
+    """
+    if run and unit and review_round is not None:
+        try:
+            state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = None  # a conferência da reserva recusa o estado ilegível
+        if sk_review.engine_released_round(state, unit, review_round):
+            if (approval or "").strip():
+                raise Usage("rodada liberada pelo motor em convergence não usa --author-approved")
+            return None
     try:
         return sk_review.check_round_approval(review_round, approval, config)
     except sk_review.ReviewError as exc:
@@ -1438,7 +1460,6 @@ def validate_final_mode(args, review):
     if args.final_review:
         if not review or not args.run or args.review_round is not None or getattr(args, "session", None):
             raise Usage("--final-review exige revisor Android, --run, sessão nova e dispensa --review-round")
-        check_delivery_approval(args.correction_round, args.author_approved)
     elif args.correction_round is not None:
         raise Usage("--correction-round só existe em --final-review após achados que pedem correção")
 
@@ -1468,10 +1489,11 @@ def cmd_run(args):
         raise Usage("--review-round só é usado pelo revisor")
     config = adapter_config(args.worktree)
     if args.final_review:
-        approval = check_delivery_approval(args.correction_round, args.author_approved)
+        approval = check_delivery_approval(args.correction_round, args.author_approved, config)
     else:
         approval = check_author_approval(
-            args.review_round, args.author_approved, config
+            args.review_round, args.author_approved, config,
+            run=args.run, unit=args.unit,
         )
     model, variant = resolve_profile(args)
     agent = agent_for(args.role, config)
