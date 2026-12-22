@@ -41,11 +41,22 @@ Descobriu algo não óbvio ao mexer no motor? Registre no documento da tabela ac
 cd <worktree>/scripts && python3 -m unittest discover -s tests -t .
 ```
 
-- Suíte completa leva ~13 min; rode-a antes de todo PR (resultado no corpo do PR).
+- **A suíte completa roda uma vez por PR, como último passo** (leva ~27 min; resultado e SHA no
+  corpo do PR). Ordem obrigatória:
+  1. implemente rodando **só os testes dos módulos afetados**
+     (`python3 -m unittest tests.test_<modulo> ...`);
+  2. faça a revisão/triagem e aplique todas as correções, conferindo de novo com os testes afetados;
+  3. faça `git fetch` e traga a `origin/main` para a branch com **merge** (nunca rebase),
+     resolvendo conflitos e números de decisão repetidos na `docs/DESIGN.md` §13;
+  4. só então rode a suíte completa e abra o PR.
+- **Não rode a suíte completa** logo após implementar, antes ou durante a revisão, nem "para
+  adiantar": qualquer correção ou merge posterior invalida o resultado. Se o autor ainda não pediu
+  revisão, faça a sua própria leitura do diff antes dela.
+- Se o código ou os testes da branch mudarem depois da suíte (achado novo, falha, merge da
+  `origin/main` com mudança em `scripts/`, `skill/`, `agents/`, `profiles/` ou `install.sh`), rode-a
+  de novo no SHA final.
 - **Nunca rode a suíte numa worktree que está sendo editada** (implementador ou correção em
-  andamento): o resultado não vale nem para o SHA antigo. Rode só com a árvore parada — depois da
-  triagem (revisão aprovou) ou depois das correções; se rodar em paralelo à revisão, espere a suíte
-  terminar antes de mandar corrigir. Anote no PR o SHA em que ela rodou.
+  andamento): o resultado não vale nem para o SHA antigo. Rode só com a árvore parada.
 - Todo arquivo `tests/test_*.py` importa o fail-safe no topo (há teste que exige):
   `try: from . import _failsafe` / `except ImportError: import _failsafe`.
 - CLIs externas são simuladas por binários falsos (ex.: `SKIPPER_AGY`); teste real de modelo é
