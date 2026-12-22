@@ -630,6 +630,12 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   `commit.trailer_template` aceita `{email}`, resolvido pelo runtime (runner externo ou harness);
   runtime desconhecido falha fechado. O doctor gera esse formato e, em projeto já configurado com
   e-mail fixo de harness, avisa e propõe a troca (só grava com o OK do autor).
+- **D26 (pedida pelo autor, 2026-12-22)** — trocar o trailer fixo de harness é **automático, sem
+  pergunta**: o `plan` não emite `commit_trailer` para esse caso; devolve `auto_fixes` com o template
+  normalizado para `{model} <{email}>`, e o `apply` aplica a migração mesmo sem resposta explícita
+  (o autor continua decidindo só a gravação/PR; o trailer em si segue o runtime que commita). Vale
+  para e-mail de harness, `noreply@example.test` e nome de harness antes de `{model}`; template
+  inválido/ausente continua sendo pergunta. Substitui a parte de D25 que pedia confirmação da troca.
 
 ## 14. Estado atual e backlog
 

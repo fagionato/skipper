@@ -413,6 +413,7 @@ class PlanConfiguredTests(unittest.TestCase):
             self.assertTrue(payload["adapter"]["valid"])
             self.assertIsNone(payload["adapter"]["error"])
             self.assertEqual(payload["questions"], [])
+            self.assertEqual(payload["auto_fixes"], [])
             self.assertEqual(payload["counts"]["questions"], 0)
             self.assertEqual(payload["counts"]["fail"], 0)
             self.assertEqual(payload["toml"], VALID_TOML)
@@ -599,7 +600,7 @@ include_phase_bugs = true
 
 
 class TrailerEmailPlanTests(unittest.TestCase):
-    def test_plan_propoe_email_por_runtime_em_repo_configurado(self):
+    def test_plan_migra_email_fixo_sem_perguntar(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, home = make_valid_repo(Path(tmp))
             fixed = VALID_TOML.replace("<{email}>", "<noreply@deepseek.com>")
@@ -607,21 +608,76 @@ class TrailerEmailPlanTests(unittest.TestCase):
             (repo / ".skipper.toml").write_text(fixed, encoding="utf-8")
             result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            question = question_map(json.loads(result.stdout))["commit_trailer"]
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["questions"], [])
+            self.assertEqual(payload["counts"]["questions"], 0)
+            self.assertEqual(len(payload["auto_fixes"]), 1)
+            fix = payload["auto_fixes"][0]
+            self.assertEqual(fix["id"], "commit_trailer")
+            self.assertEqual(fix["field"], "commit.trailer_template")
             self.assertEqual(
-                question["recommendation"], "Co-Authored-By: {model} <{email}>"
+                fix["current"], "Co-Authored-By: {model} <noreply@deepseek.com>"
             )
-            self.assertEqual(len(question["options"]), 2)
+            self.assertEqual(fix["value"], "Co-Authored-By: {model} <{email}>")
+            self.assertTrue(fix["reason"])
 
             answers = write_answers(
-                Path(tmp) / "answers.json",
-                {"schema": 1, "answers": {"commit_trailer": question["recommendation"]}},
+                Path(tmp) / "answers.json", {"schema": 1, "answers": {}},
             )
             applied = run_doctor([
                 "apply", "--repo", str(repo), "--answers", str(answers), "--json",
             ], home)
             self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-            self.assertIn("<{email}>", json.loads(applied.stdout)["toml"])
+            applied_payload = json.loads(applied.stdout)
+            self.assertEqual(applied_payload["answers"]["auto"], ["commit_trailer"])
+            self.assertEqual(applied_payload["answers"]["provided"], [])
+            self.assertIn("<{email}>", applied_payload["toml"])
+            self.assertFalse(applied_payload["written"])
+            self.assertEqual(
+                (repo / ".skipper.toml").read_text(encoding="utf-8"), fixed
+            )
+
+    def test_email_fixo_customizado_nao_e_migrado(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = make_valid_repo(Path(tmp))
+            custom = VALID_TOML.replace("<{email}>", "<equipe@exemplo.test>")
+            (repo / ".skipper.toml").write_text(custom, encoding="utf-8")
+            result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["questions"], [])
+            self.assertEqual(payload["auto_fixes"], [])
+
+    def test_apply_write_migra_trailer_e_check_volta_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = make_valid_repo(Path(tmp))
+            fixed = VALID_TOML.replace(
+                "Co-Authored-By: {model}", "Co-Authored-By: DSH {model}"
+            ).replace("<{email}>", "<noreply@deepseek.com>")
+            (repo / ".skipper.toml").write_text(fixed, encoding="utf-8")
+            answers = write_answers(
+                Path(tmp) / "answers.json", {"schema": 1, "answers": {}},
+            )
+            applied = run_doctor([
+                "apply", "--repo", str(repo), "--answers", str(answers),
+                "--write", "--replace", "--json",
+            ], home)
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            applied_payload = json.loads(applied.stdout)
+            self.assertTrue(applied_payload["written"])
+            self.assertEqual(
+                applied_payload["answers"]["auto"], ["commit_trailer"]
+            )
+            self.assertIn(
+                'trailer_template = "Co-Authored-By: {model} <{email}>"',
+                (repo / ".skipper.toml").read_text(encoding="utf-8"),
+            )
+            check = run_doctor(["check", "--repo", str(repo), "--json"], home)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            items = {
+                item["id"]: item for item in json.loads(check.stdout)["items"]
+            }
+            self.assertEqual(items["commit_trailer"]["status"], "ok")
 
 
 class ApplyTests(unittest.TestCase):

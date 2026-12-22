@@ -100,8 +100,10 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --harness <H> --json` (detecção de
   stack/plataformas, fila/parser, comandos de verificação, docs canônicos/regra de divergência,
   CI e fluxo de git + perguntas só do não dedutível; repo já configurado só revalida e pergunta
-  o inválido/mudou; trailer com e-mail ou nome de harness fixo também vira
-  pergunta, para migrar a `{email}`). **Antes das perguntas, mostre sem perguntar (D23):** (a) a tabela de agentes
+  o inválido/mudou; trailer com e-mail ou nome de harness fixo **não vira pergunta**: sai em
+  `auto_fixes` e o `apply` migra sozinho para `{model} <{email}>`, resolvido pelo runtime que
+  commita — `{email}` e `{model}` acompanham quem de fato commitou, sem escolha do autor (D26)).
+  **Antes das perguntas, mostre sem perguntar (D23):** (a) a tabela de agentes
   de `agents.rows` (normal e complexo, com fallback) e diga que, se quiser ajuste no padrão, é só
   pedir ali mesmo; (b) o tipo de code review de `review_mode`: como vai funcionar, todas as opções e
   que, se quiser mudar, é só pedir. Só grave `profile`/`review_mode` se o autor pedir. Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
