@@ -5,10 +5,12 @@ Uso: sk_sentinel.py --run D [--poll 300] [--stall 3600] [--once] [--dry-run]
 
 Sem modelo e sem rede além do notify.sh. Nunca grava state.json (só sentinel.log e o lock
 sentinel.lock/). Avisa o autor quando não há sinal de vida do run por mais de --stall
-segundos, quando um run com recovery.mode == "cron" passa de 2× a cadência desde o arm
-sem primeiro claim (cron_missed), ou quando a espera de cota deveria ter acabado e a
-sessão não acordou. Uma notificação por episódio, repetida com 2 h e 6 h de estagnação
-contínua; após 24 h notifica uma última vez e sai. Sai 0 quando o run deixa de estar running.
+segundos, quando um run com recovery.mode == "cron" passa de 2× a cadência desde o
+mais recente entre o arm e o último sinal de vida, sem primeiro claim e sem agente
+externo ativo (cron_missed), ou quando a espera de cota deveria ter acabado e a
+sessão não acordou.
+Uma notificação por episódio, repetida com 2 h e 6 h de estagnação contínua; após 24 h
+notifica uma última vez e sai. Sai 0 quando o run deixa de estar running.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import json
 import math
 import os
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -27,6 +30,12 @@ POLL_SECONDS = 300
 STALL_SECONDS = 3600
 QUOTA_WAKE_GRACE_SECONDS = 600
 DEFAULT_CRON_CADENCE_SECONDS = 1800
+RUNNER_COMMAND_MARKERS = (
+    "sk_opencode_runner",
+    "sk_codex_runner",
+    "sk_claude_runner",
+    "sk_muse_runner",
+)
 # Idade da estagnação (s) em que se notifica; a última também encerra a sentinela.
 NOTIFY_TIERS = (0, 2 * 3600, 6 * 3600, 24 * 3600)
 FINAL_TIER = NOTIFY_TIERS[-1]
@@ -54,7 +63,36 @@ def pid_alive(pid):
         return False
     except PermissionError:
         return True
+    except (OverflowError, ValueError):
+        return False
     return True
+
+
+def process_command(pid):
+    """Linha de comando do PID; None se `ps` não estiver disponível."""
+    try:
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
+def runner_pid_alive(pid):
+    """PID vivo e, quando possível, pertencente a um runner do Skipper."""
+    if not pid_alive(pid):
+        return False
+    command = process_command(pid)
+    if command is None:
+        return True
+    return bool(command) and any(marker in command for marker in RUNNER_COMMAND_MARKERS)
 
 
 def acquire_lock(run_dir):
@@ -165,8 +203,8 @@ def limit_wake_at(state):
     return None
 
 
-def cron_missed_deadline(state):
-    """Prazo (arm + 2× cadência) sem primeira execução do cron, ou None."""
+def cron_missed_deadline(state, life=None):
+    """Prazo (último sinal de vida/arm + 2× cadência) sem primeiro claim, ou None."""
     rec = state.get("recovery") if isinstance(state, dict) else None
     if not isinstance(rec, dict) or rec.get("mode") != "cron":
         return None
@@ -193,10 +231,42 @@ def cron_missed_deadline(state):
         or cadence <= 0
     ):
         cadence = DEFAULT_CRON_CADENCE_SECONDS
-    return float(armed) + 2 * float(cadence)
+    base = float(armed)
+    if (
+        isinstance(life, (int, float))
+        and not isinstance(life, bool)
+        and math.isfinite(life)
+    ):
+        base = max(base, float(life))
+    return base + 2 * float(cadence)
 
 
-def assess(state, life, now, stall):
+def has_active_external_agent(run_dir):
+    """True se há registro de agente externo com status running e PID vivo."""
+    directory = Path(run_dir) / "external-agents"
+    try:
+        paths = sorted(directory.glob("*.json"))
+    except OSError:
+        return False
+    for path in paths:
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("status") != "running":
+            continue
+        pid = record.get("pid")
+        if (
+            isinstance(pid, int)
+            and not isinstance(pid, bool)
+            and pid > 0
+            and runner_pid_alive(pid)
+        ):
+            return True
+    return False
+
+
+def assess(state, life, now, stall, active_agent=False):
     """None (saudável) ou o motivo da estagnação: 'stalled' | 'cron_missed' |
     'quota_wake_missed' | 'limit_wake_missed'."""
     wake_at = quota_wake_at(state)
@@ -211,8 +281,8 @@ def assess(state, life, now, stall):
             return None
         if life < limit_wake:
             return "limit_wake_missed"
-    deadline = cron_missed_deadline(state)
-    if deadline is not None and now >= deadline:
+    deadline = cron_missed_deadline(state, life)
+    if deadline is not None and now >= deadline and not active_agent:
         return "cron_missed"
     return "stalled" if now - life > stall else None
 
@@ -224,7 +294,7 @@ def stagnation_since(state, life, reason):
     if reason == "limit_wake_missed":
         return max(life, limit_wake_at(state) + QUOTA_WAKE_GRACE_SECONDS)
     if reason == "cron_missed":
-        return cron_missed_deadline(state) or life
+        return life
     return life
 
 
@@ -239,7 +309,8 @@ def message(run_dir, state, reason, age):
     if reason == "cron_missed":
         return (
             f"Run {state.get('run_id') or run_dir.name}: {REASONS[reason]} ({reason}), "
-            f"há {human(age)} sem claim. Confira a sessão/cron e diga `/skipper continuar` "
+            f"sem sinal de vida há {human(age)} e sem primeiro claim desde o arm. "
+            "Confira a sessão/cron e diga `/skipper continuar` "
             "(degradação: sentinela externa + aviso ao autor)."
         )
     return (
@@ -279,7 +350,9 @@ def step(run_dir, episode, now, stall, dry_run, notifier):
         log(run_dir, f"run {state.get('status')}; encerrando")
         return "exit"
     life = last_sign_of_life(run_dir, state)
-    reason = assess(state, life, now, stall)
+    reason = assess(
+        state, life, now, stall, active_agent=has_active_external_agent(run_dir)
+    )
     if reason is None:
         episode.reset()
         return "continue"
