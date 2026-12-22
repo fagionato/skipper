@@ -88,20 +88,8 @@ def resolve_profile(args):
                 raise LookupError(
                     "o runner Muse atende só run dos harnesses Codex e Claude Code"
                 )
-            roles = profile.get("roles") or {}
-            if (
-                harness == "codex"
-                and getattr(args, "unit", None)
-                and "orchestrator_risk" in roles
-            ):
-                selection = sk_codex_profile.selected_roles(args.run, args.unit)
-                key = (
-                    "review_role" if role in REVIEW_ROLES else "implementation_role"
-                )
-                if role != selection[key]:
-                    raise LookupError(
-                        f"{args.unit}: papel esperado é {selection[key]}, recebido {role}"
-                    )
+            if harness == "codex" and getattr(args, "unit", None):
+                sk_codex_profile.check_unit_role(args.run, args.unit, role)
             expected = sk_profiles.state_role_spec(state, role)
         except (KeyError, LookupError, OSError, ValueError, TypeError) as exc:
             raise Usage(f"perfil do run ilegível: {exc}") from exc

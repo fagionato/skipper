@@ -1086,7 +1086,7 @@ ARBITER_ROLES = ("arbiter", "arbiter_risk")
 CLAUDE_CODEX_ROLES = ("implementer", "implementer_risk", "implementer_fallback",
                       "reviewer", "reviewer_risk", "arbiter", "arbiter_risk")
 # Papéis que o OpenCode pode assumir num run do Claude Code (somente leitura, exceto o implementador).
-CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter")
+CLAUDE_OPENCODE_ROLES = ("reviewer", "reviewer_risk", "arbiter", "arbiter_risk")
 # Runner Antigravity (`agy`): modelos Gemini e Claude (Opus/Sonnet) em forma base, sem
 # sufixo de esforço. Gemini aceita xhigh; Claude Opus/Sonnet aceitam até high no CLI.
 ANTIGRAVITY_MODEL = re.compile(r"(?:gemini|claude)-[a-z0-9][a-z0-9.-]*")
@@ -1208,16 +1208,17 @@ def validate_profile(
                 f"{role}: modelo Claude no OpenCode roda pelo runner Claude (runner: claude), "
                 "não pelo provider"
             )
-        if role == "arbiter" and "runner" in (spec or {}) and not (
+        if role in ARBITER_ROLES and "runner" in (spec or {}) and not (
             (spec["runner"] in ("codex", "claude") and harness == "opencode")
             or (spec["runner"] in ("codex", "opencode") and harness == "claude")
-            or (spec["runner"] == "codex" and harness in ("dsh", "muse", "antigravity"))
+            or (spec["runner"] in ("codex", "opencode")
+                and harness in ("dsh", "muse", "antigravity"))
             or spec["runner"] in ("antigravity", "dsh")
         ):
             raise ValueError(
-                "arbiter: nativo (Claude Code, Codex), runner: codex "
-                "(Claude Code, OpenCode, DSH, Muse, Antigravity), runner: opencode (Claude Code), "
-                "runner: claude (OpenCode), runner: antigravity ou runner: dsh"
+                "arbiter/arbiter_risk: nativo (Claude Code, Codex), runner: codex "
+                "(Claude Code, OpenCode, DSH, Muse, Antigravity), runner: opencode (Claude Code, "
+                "DSH, Muse, Antigravity), runner: claude (OpenCode), runner: antigravity ou runner: dsh"
             )
         if "runner" not in (spec or {}):
             continue
@@ -1300,7 +1301,7 @@ def validate_profile(
             continue
         if spec["runner"] == "codex":
             codex_ok = (harness == "claude" and role in CLAUDE_CODEX_ROLES) or (
-                role == "arbiter" and harness == "opencode"
+                role in ARBITER_ROLES and harness == "opencode"
             ) or (
                 harness in ("dsh", "muse", "antigravity")
                 and role not in ("orchestrator", "orchestrator_risk")
@@ -1309,7 +1310,7 @@ def validate_profile(
                     or CLAUDE_MODEL.fullmatch(model)):
                 raise ValueError(
                     "runner: codex em qualquer papel do Claude Code menos o orquestrador, ou no "
-                    "arbiter do OpenCode, com modelo do Codex sem provider"
+                    "arbiter/arbiter_risk do OpenCode, com modelo do Codex sem provider"
                 )
             continue
         if OPENAI_MODEL.fullmatch(str(spec.get("model"))):

@@ -39,6 +39,8 @@ runner = "muse"
 
 A regra de família continua valendo (revisor e implementador não podem ser ambos da família
 `muse`); detalhes de papéis, probe, argv e verificação em [`runner-muse.md`](runner-muse.md).
+Além do nativo, `arbiter` e `arbiter_risk` aceitam `runner: opencode` (papel externo somente
+leitura; `--role arbiter`/`--role arbiter_risk` no runner) e `runner: codex` (GPT sem provider).
 
 As definições nativas do repo estão em `agents/claude/`:
 

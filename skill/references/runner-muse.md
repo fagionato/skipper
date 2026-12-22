@@ -93,9 +93,8 @@ runner Codex, e falha fechado (saída 2) se faltar chave obrigatória do adaptad
 `Co-Authored-By:` obedece `[commit].trailer_template` com o modelo real (`muse-ember-1.1`).
 `--unit` aceita `US-NNN`/`BUG-NNN`; worktree em branch de escopo e limpa é obrigatória para o
 revisor; `--run` usa `state.profile` via `sk_profiles.state_role_spec` (Codex ou Claude Code) e
-exige o papel compatível com a unidade (em perfil Codex por risco,
-`sk_codex_profile.selected_roles` decide `implementer`/`implementer_risk` e
-`reviewer`/`reviewer_risk`). Sem `--run` o `run` só atende com `--out-dir` e `--model`/`--effort`
+exige o papel compatível com a unidade (em perfil Codex, `sk_codex_profile.check_unit_role`
+compara o papel pedido com o nível: X_risk só quando existe no perfil, senão X). Sem `--run` o `run` só atende com `--out-dir` e `--model`/`--effort`
 explícitos (`muse-ember-1.1`, com `high`/`max`; default `high`).
 
 **Entrega:** só vale `status: completed` com árvore limpa e `## Relatório final` como primeira linha

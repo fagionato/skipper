@@ -73,6 +73,13 @@ def codex_count(ts, inp, cached, out, reasoning=0):
 
 
 class ParserTests(unittest.TestCase):
+    def test_normalize_role_counts_arbiter_risk_as_arbiter(self):
+        for role in ("arbiter", "arbiter_risk", "arbiter_triage", "arbitro", "árbitro", "judge"):
+            with self.subTest(role=role):
+                self.assertEqual(m.normalize_role(role), "árbitro")
+        self.assertEqual(m.normalize_role("reviewer_risk"), "revisor")
+        self.assertEqual(m.normalize_role("implementer_risk"), "implementador")
+
     def test_claude_dedupes_by_message_id_and_skips_synthetic(self):
         lines = jl(
             claude_line("m1", "2026-11-01T10:00:00Z", 2, 10, 100, 5),
@@ -369,6 +376,18 @@ class RunFixture(unittest.TestCase):
         self.assertEqual(data["rounds"], {"review": 1, "fix": 0})
         self.assertEqual(data["findings"]["by_severity"]["major"]["aceito"], 1)
         self.assertEqual(data["wall_seconds"], 3360)
+
+    def test_arbiter_risk_profile_role_is_counted_as_arbiter(self):
+        state = json.loads((self.run / "state.json").read_text())
+        state["queue"][0]["agents"].append({
+            "role": "arbiter", "profile_role": "arbiter_risk",
+            "session": "ses_missing", "started_at": "2026-11-01T10:00:00Z",
+        })
+        (self.run / "state.json").write_text(json.dumps(state))
+        data = m.collect_unit(self.run, "US-1", sources=self.sources())
+        entry = [a for a in data["agents"] if a.get("profile_role") == "arbiter_risk"][0]
+        self.assertEqual(entry["papel"], "árbitro")
+        self.assertIn("árbitro", data["by_role"])
 
     def test_external_codex_arbiter_falls_in_arbiter_role_with_rollout_tokens(self):
         home = Path(self.tmp.name) / "codex"

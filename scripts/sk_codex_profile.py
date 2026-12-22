@@ -40,24 +40,74 @@ def default_profile(run_wide_orchestrator=False):
     return profile
 
 
-def selected_roles(run, unit):
-    """Papéis da unidade: complexo sobe implementer_risk, reviewer_risk e arbiter_risk (D1).
+ROLE_FAMILIES = {
+    "orchestrator": "orchestrator",
+    "implementer": "implementer",
+    "implementer_fallback": "implementer",
+    "reviewer": "reviewer",
+    "arbiter": "arbiter",
+}
 
-    Complexo = risco alto, [Opus] ou fundação Android (D-029/§6.1), em qualquer plataforma.
-    O fallback do implementador só existe no normal. Item de estado legado sem
-    `platform`/`foundation` é tratado como iOS.
-    """
-    state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
+
+def _unit_item(state, unit):
     found = [q for q in state.get("queue", []) if q.get("id") == unit]
     if len(found) != 1:
         raise LookupError("unidade ausente ou ambígua na fila")
-    item = found[0]
+    return found[0]
+
+
+def _unit_high_risk(item):
     platform = item.get("platform") or "ios"  # run anterior à US-411: sem o campo, é iOS
     opus = bool(item.get("opus", False))
     foundation = bool(item.get("foundation", False))
     opus_marker = bool(item.get("opus_marker", False))
     android_risk = platform == "android" and (foundation or opus or opus_marker)
-    high_risk = item.get("risk") == "alto" or opus or android_risk
+    return item.get("risk") == "alto" or opus or android_risk
+
+
+def _level_role(base, high_risk, roles):
+    risk = f"{base}_risk"
+    return risk if high_risk and risk in roles else base
+
+
+def expected_unit_role(state, unit, role):
+    """Papel esperado no nível da unidade para a família de `role` (None se desconhecido).
+
+    X_risk só é esperado quando existe no perfil; sem ele o perfil continua usando X.
+    `implementer_fallback` só existe no nível normal: aceito no normal, recusado no complexo.
+    """
+    text = str(role or "")
+    base = ROLE_FAMILIES.get(text.removesuffix("_risk"))
+    if base is None:
+        return None
+    high_risk = _unit_high_risk(_unit_item(state, unit))
+    roles = (state.get("profile") or {}).get("roles") or {}
+    if text == "implementer_fallback" and not high_risk:
+        return text
+    return _level_role(base, high_risk, roles)
+
+
+def check_unit_role(run, unit, role):
+    """Recusa (LookupError) papel que não é o esperado para o nível da unidade."""
+    state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
+    expected = expected_unit_role(state, unit, role)
+    if expected is not None and role != expected:
+        raise LookupError(f"{unit}: papel esperado é {expected}, recebido {role}")
+    return expected
+
+
+def selected_roles(run, unit):
+    """Papéis da unidade: complexo sobe implementer_risk, reviewer_risk e arbiter_risk (D1).
+
+    Complexo = risco alto, [Opus] ou fundação Android (D-029/§6.1), em qualquer plataforma.
+    O fallback do implementador só existe no normal. Item de estado legado sem
+    `platform`/`foundation` é tratado como iOS. Fail closed: complexo exige
+    `implementer_risk`/`reviewer_risk` no perfil (ausente = LookupError); o fallback para o
+    papel base fica só em `check_unit_role`/`expected_unit_role`.
+    """
+    state = json.loads((Path(run) / "state.json").read_text(encoding="utf-8"))
+    item = _unit_item(state, unit)
+    high_risk = _unit_high_risk(item)
     roles = (state.get("profile") or {}).get("roles") or {}
     per_risk = "orchestrator_risk" in roles
     # D1: unidade complexa sobe implementador E revisor (e árbitro, se houver) em qualquer

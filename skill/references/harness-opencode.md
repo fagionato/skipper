@@ -44,9 +44,10 @@ Regras do perfil e da seleção:
 - **Árbitro:** o papel é opcional e não tem default nativo com Claude; o `init` recusa modelo
   Claude no OpenCode sem `runner: claude` (e recusa `opencode/claude-*` ou `opencode-go/claude-*`).
   O perfil default já usa `runner: claude` no `arbiter`/`arbiter_risk`; a alternativa de override
-  com sandbox do Codex é `runner: codex` com modelo GPT sem provider, aceita **só em `arbiter`**
-  (não em `arbiter_risk` no OpenCode: para `arbiter_risk` use `runner: claude`, com modelo Claude
-  sem provider e esforço em `low|medium|high|xhigh|max`). Se `check-orchestrator` devolver
+  com sandbox do Codex é `runner: codex` com modelo GPT sem provider, aceita em `arbiter` e
+  `arbiter_risk` (no OpenCode `runner: opencode` continua recusado no próprio harness). Para
+  `arbiter_risk` também vale `runner: claude`, com modelo Claude sem provider e esforço em
+  `low|medium|high|xhigh|max`. Se `check-orchestrator` devolver
   `arbiter_writes_briefings: true` (típico quando o árbitro Claude é mais forte que o orquestrador),
   o árbitro escreve os briefings do pré-voo pelo template `§4.3`; você confere antes de apresentar.
   Sem `arbiter` no perfil, o orquestrador escreve os briefings e rejeitar blocker continua exigindo

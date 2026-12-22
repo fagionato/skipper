@@ -45,9 +45,9 @@ ARBITER = "arbiter"
 # Papéis de árbitro nos registros compartilhados de external-agents/ (o Codex aceita os dois).
 ARBITER_ROLES = (ARBITER, "arbiter_risk")
 ARBITER_AGENT = f"{AGENT_PREFIX}-arbitro"
-READ_ONLY_ROLES = (*REVIEW_ROLES, ARBITER)
+READ_ONLY_ROLES = (*REVIEW_ROLES, *ARBITER_ROLES)
 READ_ONLY_AGENTS = (REVIEW_AGENT, ARBITER_AGENT)
-EXTERNAL_ROLES = ("implementer", "implementer_risk", *READ_ONLY_ROLES)
+EXTERNAL_ROLES = ("implementer", "implementer_risk", "implementer_fallback", *READ_ONLY_ROLES)
 CALL_LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 def review_rounds(config=None):
     """Rodadas permitidas pelo orçamento do adaptador (não há limite fixo)."""
@@ -312,7 +312,7 @@ def agent_for(role, config=None):
     prefix = agent_prefix(config)
     if role in REVIEW_ROLES:
         return f"{prefix}-revisor"
-    if role == ARBITER:
+    if role in ARBITER_ROLES:
         return f"{prefix}-arbitro"
     return f"{prefix}-implementador"
 
@@ -888,22 +888,11 @@ def resolve_profile(args):
                 expected = sk_claude_profile.expected_for(role, args.run)
             else:
                 profile_harness = profile.get("harness")
-                roles = profile.get("roles") or {}
                 if (
                     profile_harness in ("codex", "dsh", "muse", "antigravity")
                     and getattr(args, "unit", None)
-                    and "orchestrator_risk" in roles
                 ):
-                    selection = sk_codex_profile.selected_roles(args.run, args.unit)
-                    key = (
-                        "review_role" if role in REVIEW_ROLES
-                        else "arbiter_role" if role in (ARBITER, "arbiter_risk")
-                        else "implementation_role"
-                    )
-                    if key in selection and role != selection[key]:
-                        raise LookupError(
-                            f"{args.unit}: papel esperado é {selection[key]}, recebido {role}"
-                        )
+                    sk_codex_profile.check_unit_role(args.run, args.unit, role)
                 expected = sk_profiles.state_role_spec(state, role)
         except (KeyError, LookupError, OSError, ValueError) as exc:
             raise Usage(f"perfil do run ilegível: {exc}")
@@ -1463,7 +1452,7 @@ def cmd_run(args):
     if not (args.run or args.out_dir or args.dry_run):
         raise Usage("informe --run ou --out-dir para guardar a evidência")
     review = args.role in REVIEW_ROLES
-    arbiter = args.role == ARBITER
+    arbiter = args.role in ARBITER_ROLES
     if arbiter:
         if not args.call or not CALL_LABEL.fullmatch(args.call):
             raise Usage("árbitro exige --call <rótulo curto> (minúsculas, dígitos e hífen)")
@@ -1738,7 +1727,7 @@ def parser():
                 help="Texto literal da aprovação do autor; vale só para a rodada extra (ou rodada 3 do final-review Android)",
             )
             p.add_argument("--unit", required=True)
-            p.add_argument("--call", help="Rótulo da chamada do árbitro (só --role arbiter)")
+            p.add_argument("--call", help="Rótulo da chamada do árbitro (só --role arbiter/arbiter_risk)")
             p.add_argument("--prompt-file", required=True)
             p.add_argument(
                 "--session",

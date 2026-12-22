@@ -402,7 +402,7 @@ def normalize_role(role):
         return "revisor"
     if role in ("coder", "fixer", "implementer", "implementador") or role.startswith("implementer"):
         return "implementador"
-    if role in ("arbiter", "arbitro", "árbitro", "judge"):
+    if role.startswith("arbiter") or role in ("arbitro", "árbitro", "judge"):
         return "árbitro"
     return role or "desconhecido"
 

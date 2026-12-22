@@ -717,7 +717,7 @@ class MuseProfileValidation(unittest.TestCase):
                     sk_state.validate_profile(
                         self.claude_profile(reviewer=dict(spec))
                     )
-        for role in ("orchestrator", "arbiter", "implementer_fallback"):
+        for role in ("orchestrator", "arbiter", "arbiter_risk", "implementer_fallback"):
             with self.subTest(role=role):
                 with self.assertRaises(ValueError):
                     sk_state.validate_profile(

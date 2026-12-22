@@ -36,6 +36,9 @@ python3 "$SKIPPER_DIR/scripts/sk_antigravity_runner.py" run --run "$RUN_DIR" --r
   --unit <ID> --worktree <WT> --prompt-file <prompt.md> --out-dir "$RUN_DIR/evidence"
 ```
 
+- Com `--run`, o modelo/esforço vêm do papel no perfil confirmado via
+  `sk_profiles.state_role_spec` (mesma validação do runner DSH; perfil legado sem `arbiter_risk`
+  cai em `arbiter`); o papel precisa ter `runner: antigravity`.
 - **Implementador/corretor:** `--mode auto` (edita e roda shell). A correção continua a sessão
   com `--conversation <conversation_id>` devolvido pela execução anterior.
 - **Revisor/árbitro:** `--mode plan`, sessão nova por chamada (`--conversation` é recusado); a

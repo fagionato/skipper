@@ -639,6 +639,16 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 - **D27 (pedida pelo autor, 2026-12-22)** — o runner Codex aceita `arbiter_risk` no Claude Code (e
   roda o papel nos harnesses cujo validador já o aceitava): mesmo modo do `arbiter` (somente leitura,
   `--call`), com registro próprio em `external-agents/`. A regra de família não muda.
+- **D28 (pedida pelo autor, 2026-12-22)** — `arbiter_risk` é tratado como árbitro em todo o
+  motor, sem regra paralela: o runner OpenCode aceita o papel (somente leitura, `--call`, agente
+  `*-arbitro`, título e registro próprios), `validate_profile` aceita `runner: codex` em `arbiter`
+  e `arbiter_risk` no OpenCode e `runner: opencode` em `arbiter_risk` no Claude Code, os runners
+  Codex e OpenCode conferem o papel esperado pelo nível da unidade com o helper único
+  `sk_codex_profile.check_unit_role` em DSH/Muse/Antigravity (e no Codex para o runner OpenCode,
+  sem depender de `orchestrator_risk`: X_risk só é esperado quando existe no perfil, senão X;
+  `implementer_fallback` é aceito só no normal e recusado no complexo); `selected_roles` continua
+  fail closed (complexo exige `implementer_risk`/`reviewer_risk` no perfil) e as métricas
+  normalizam `arbiter_risk` como árbitro. A regra de família não muda.
 
 ## 14. Estado atual e backlog
 
