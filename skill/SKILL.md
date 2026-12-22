@@ -97,12 +97,14 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   diagnóstico e as perguntas **na conversa** (nada de prompt interativo de terminal): rode
   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" env --repo "$CANONICAL" --json` (probes caros
   dos runners instalados só com `--probe`), depois
-  `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --json` (detecção de
+  `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --harness <H> --json` (detecção de
   stack/plataformas, fila/parser, comandos de verificação, docs canônicos/regra de divergência,
   CI e fluxo de git + perguntas só do não dedutível; repo já configurado só revalida e pergunta
-  o inválido/mudou, **mais o tipo de code review**: `review_mode` vem sempre, e você diz ao
-  autor o modo em uso (`in_use`), as opções e pergunta se mantém ou troca; trailer com e-mail ou
-  nome de harness fixo também vira pergunta, para migrar a `{email}`). Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
+  o inválido/mudou; trailer com e-mail ou nome de harness fixo também vira
+  pergunta, para migrar a `{email}`). **Antes das perguntas, mostre sem perguntar (D23):** (a) a tabela de agentes
+  de `agents.rows` (normal e complexo, com fallback) e diga que, se quiser ajuste no padrão, é só
+  pedir ali mesmo; (b) o tipo de code review de `review_mode`: como vai funcionar, todas as opções e
+  que, se quiser mudar, é só pedir. Só grave `profile`/`review_mode` se o autor pedir. Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
   respostas e mostre o `.skipper.toml` final e o diff contra o existente com
   `sk_doctor.py apply --repo "$CANONICAL" --answers <arquivo> [--write] [--replace] --json`.
   Com o OK do autor, crie branch + worktree no próprio repo, rode `apply --write` (adaptador
@@ -217,8 +219,7 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    fase/título, estado de cada unidade, dependências e gates), a tabela de modelo/esforço
    por papel para o nível normal e o complexo (e o fallback do implementador, quando houver),
    a classificação de risco, o **tipo de code review** (D21: uma linha informativa, ex.: `Code review:
-   convergence (review inteligente; padrão)`; valor e origem vêm de `questions[].in_use` da pergunta
-   `review_mode` em `sk_doctor.py plan --repo "$CANONICAL" --json`; não vira pergunta extra e a troca
+   convergence (review inteligente; padrão)`; valor e origem vêm de `review_mode.value`/`source` em `sk_doctor.py plan --repo "$CANONICAL" --json`; não vira pergunta extra e a troca
    é pelo `/skipper doctor`), as decisões do pré-voo, as restrições do run ("algo que não
    pode mudar sem me perguntar?") e o que vai acontecer no Android/QA. Inclua o aviso do
    clone do Skipper do item 1 quando houver (`Skipper N commits atrás` com o comando de

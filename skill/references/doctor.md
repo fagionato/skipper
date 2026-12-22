@@ -18,36 +18,41 @@ Fluxo do agente:
    (sem `--probe`; probes caros dos runners instalados só quando o autor pedir/confirmar). Mostre
    o que falta no ambiente com os comandos de correção de caminho absoluto (cada item traz `fix`
    com caminho absoluto).
-2. `plan`: rode `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --json`.
+2. `plan`: rode `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --harness <H> --json`
+   (`<H>`: `claude`, `codex`, `opencode`, `dsh`, `muse` ou `antigravity`, o da sessão).
    Ele detecta stack/plataformas, fila/parser, comandos de verificação, docs canônicos e regra de
    divergência, CI e fluxo de git, valida o adaptador existente e devolve `questions` só do que
    não é dedutível. Repo já configurado só revalida e lista perguntas do que está inválido ou
-   mudou, nunca o questionário inteiro. **Exceção:** `review_mode` vem sempre, com `in_use`
-   (`{value, source: "adapter"|"default", valid}`); adaptador válido devolve só essa pergunta.
-   **Também** vem `commit_trailer` quando o trailer fixa o e-mail de um harness (ou o antigo
+   mudou, nunca o questionário inteiro; adaptador válido não devolve pergunta nenhuma.
+   **Exceção:** vem `commit_trailer` quando o trailer fixa o e-mail de um harness (ou o antigo
    `noreply@example.test`) ou um nome de harness antes de `{model}`: a recomendação troca o e-mail
    por `{email}` e tira o nome. Migre sem run ativo: a cópia de runtime antiga não conhece `{email}`.
    Comandos de teste não são perguntados: vale o padrão do repositório em `[verify]`.
-3. Perguntas: faça **uma pergunta por vez** ao autor, com a `recommendation` do plano e as
+3. Informe, **sem perguntar** (D23), antes de qualquer pergunta:
+   - **Tabela de agentes** (`agents.rows`: nível, papel, modelo, esforço, runner e origem; inclui o
+     fallback do implementador) e que, se quiser ajuste no padrão, é só pedir ali mesmo. Se
+     `agents.errors` não estiver vazio, avise que o override do repo está inválido.
+   - **Tipo de code review** (`review_mode`): como vai funcionar o modo em uso, se vem do
+     `.skipper.toml` ou do padrão, todas as `options` e que, se quiser mudar, é só pedir.
+4. Perguntas: faça **uma pergunta por vez** ao autor, com a `recommendation` do plano e as
    `options` (e `fields`/`field` para dizer o que a resposta preenche no `.skipper.toml`). Só
-   pergunte os itens de `questions`; não invente valores não deduzíveis sem confirmar. Em
-   `review_mode` de repo já configurado, diga o tipo de code review em uso, se vem do
-   `.skipper.toml` ou do padrão, e todas as opções. Se o autor mantiver, deixe `review_mode` fora
-   das respostas; sem outra resposta, não há `apply` a fazer.
-4. `apply`: monte `ANSWERS.json` (formato abaixo) e rode
+   pergunte os itens de `questions`; não invente valores não deduzíveis sem confirmar. Sem
+   pergunta e sem pedido de ajuste, não há `apply` a fazer. Pedido de ajuste de agentes ou de
+   review entra nas respostas como `profile` ou `review_mode`.
+5. `apply`: monte `ANSWERS.json` (formato abaixo) e rode
    `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" apply --repo "$CANONICAL" --answers "$TMPD/answers.json" --json`
    (ou sem `--json` para ver o TOML final no stdout e o diff/checklist no stderr). Mostre o TOML
    final e o diff contra o `.skipper.toml` existente. Sem `--write` nada é gravado; o `apply`
    valida com `sk_config.py`, resolve a fila com `sk_queue.py`; em seguida faz o dry-run do pré-voo (sem
    criar run).
-5. Gravação só com OK do autor: crie branch + worktree no **próprio repositório** a partir da
+6. Gravação só com OK do autor: crie branch + worktree no **próprio repositório** a partir da
    branch principal atualizada (fluxo de git do repo; nunca trabalhe na branch principal), rode
    `apply --write --repo <worktree> --answers <arquivo>` (adaptador novo usa
    `O_CREAT|O_EXCL|O_NOFOLLOW`; adaptador existente exige `--replace` e grava por arquivo
    temporário + rename atômico, sempre depois de o diff ter sido exibido), valide com
    `sk_doctor.py check --repo <worktree>`, commite com o trailer do adaptador e abra o PR; merge
    só com OK explícito do autor. Nunca grave sem o diff exibido e o OK.
-6. Liste o que falta no ambiente com os comandos de correção de caminho absoluto (itens `fix`
+7. Liste o que falta no ambiente com os comandos de correção de caminho absoluto (itens `fix`
    de `env`/`apply` e `perguntas` de ambiente); não configure outros repositórios (D8).
 
 Respostas (JSON estável):
@@ -77,7 +82,7 @@ pergunta desconhecida, opção inválida, `commit_trailer` sem `{model}` ou `--r
 falham com saída `2` e não gravam nada. Também se aceita o objeto de respostas sem o envelope
 (`{"queue": "..."}`) para respostas diretas.
 
-Perguntas possíveis (`id` → campo principal):
+Ids aceitos nas respostas (`profile` e `review_mode` nunca são perguntados, só entram a pedido do autor):
 
 | `id` | Pergunta | Campo principal (`fields`) |
 |---|---|---|
@@ -194,9 +199,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
 
    O `plan` é somente leitura: devolve `detected` (stack/plataformas, fila/parser e fontes,
    comandos de verificação, docs canônicos/divergência/guardrails, CI, fluxo de git documentado),
-   `items` (validação do adaptador existente) e `questions` (só o não dedutível; com adaptador
-   válido, só `review_mode` (mais `commit_trailer` com e-mail fixo de harness); com adaptador inválido/parcial, `review_mode` e o
-   inválido/mudado). O `apply` aplica as
+   `items` (validação do adaptador existente), `agents` e `review_mode` (informativos) e `questions`
+   (só o não dedutível; com adaptador válido, vazio, salvo `commit_trailer` com e-mail ou nome de harness fixo). O `apply` aplica as
    respostas sobre a proposta do `init` (ou sobre o adaptador existente), calcula o diff contra o
    `.skipper.toml` existente, valida com `sk_config.py`, resolve a fila (`sk_queue.py`) e faz o
    pré-voo em seco (sem criar run). Só grava com `--write`: novo usa
@@ -234,9 +238,11 @@ Formas adicionais estáveis (todas com `schema: 1`):
 
 - `plan` (`--json`): `{command, schema, repo, configured, adapter: {path, exists, valid, error},
   detected: {stack, platforms, queue, verify, docs, ci, git, code_dirs}, items, questions, counts:
-  {ok, warn, fail, questions}, ok, exit_code, toml}`. Cada pergunta é
+  {ok, warn, fail, questions}, ok, exit_code, toml, agents: {harness, rows: [{harness, level, role,
+  model, effort, runner, source: "table"|"adapter"}], errors, message}, review_mode: {value, source:
+  "adapter"|"default", valid, options: [{value, name, label, in_use}], message}}`. Cada pergunta é
   `{id, text, options: [{value, label}], recommendation, field, fields, reason, allow_custom,
-  current}` (`review_mode` de repo configurado traz também `in_use`, e recomenda o modo em uso);
+  current}`;
   `recommendation` é sempre um `value` de `options`. `toml` é a proposta do `init`
   (repo novo) ou o adaptador existente. Saída humana imprime detecção, checklist e perguntas.
 - `apply` (`--json`): `{command, schema, repo, path, answers_path, configured_before, ok,

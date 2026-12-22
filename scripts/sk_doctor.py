@@ -27,8 +27,8 @@ probes caros dos runners instalados).
 `plan` não altera nada: detecta stack/plataformas, fila/parser, comandos de verificação,
 docs canônicos e regra de divergência, CI e fluxo de git, valida o adaptador existente
 e devolve a lista de perguntas que faltam (só o não dedutível; num repo já configurado
-só o inválido/mudado, mais `review_mode`, que sempre mostra o tipo de code review em uso
-e as opções). Cada pergunta traz `id`, `text`, `options`, `recommendation`,
+só o inválido/mudado). A tabela de agentes (`agents`; `--harness` limita ao da sessão) e o
+tipo de code review com as opções (`review_mode`) são informativos e nunca viram pergunta. Cada pergunta traz `id`, `text`, `options`, `recommendation`,
 `field`, `fields` e `reason`. O agente faz as perguntas na conversa, uma por vez.
 
 `apply` aplica um JSON de respostas sobre a proposta do `init` (ou sobre o adaptador
@@ -133,7 +133,29 @@ QUESTION_ORDER = (
     "paths",
 )
 QUESTION_IDS = frozenset(QUESTION_ORDER)
-REVIEW_MODES = ("convergence", "budget", "shadow")
+REVIEW_MODE_OPTIONS = (
+    (
+        "convergence",
+        "review inteligente",
+        "Review inteligente (padrão): libera rodadas extras automaticamente quando o ciclo "
+        "converge (até review_hard_cap=5 / review_total_cap=8), com achados estruturados, "
+        "triagem protegida, rodada ≥3 completa e disjuntor estrutural com árbitro em "
+        "contexto frio (só LOCAL segue sozinho; ESTRUTURAL vai para você)",
+    ),
+    (
+        "budget",
+        "review fixo",
+        "Review fixo (anterior): review_budget (padrão 2) rodadas livres, rodada 2 estreita "
+        "e cada rodada adicional exige sua aprovação explícita (D7)",
+    ),
+    (
+        "shadow",
+        "observação",
+        "Observação (opcional): segue as regras do review fixo e só registra o que o review "
+        "inteligente teria feito, sem bloquear",
+    ),
+)
+REVIEW_MODES = tuple(value for value, _name, _label in REVIEW_MODE_OPTIONS)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -2906,42 +2928,67 @@ def _review_mode_in_use(raw_dict):
     return {"value": raw, "source": "adapter", "valid": raw in REVIEW_MODES}
 
 
-def _configured_review_mode_question(question, raw_dict):
-    """Repo já configurado: diz o modo em uso e pergunta se mantém ou troca."""
+def _review_mode_info(raw_dict):
+    """Tipo de code review em uso e opções: informação, nunca pergunta (D23)."""
     in_use = _review_mode_in_use(raw_dict)
-    question["options"].append({
-        "value": "shadow",
-        "label": (
-            "Observação (opcional): segue as regras do review fixo e só registra o que o review "
-            "inteligente teria feito, sem bloquear"
-        ),
-    })
-    question["in_use"] = in_use
-    if not in_use["valid"]:
-        question["text"] = (
-            f"O tipo de code review em .skipper.toml é inválido ({in_use['value']!r}). "
-            "Qual usar: convergence (review inteligente, padrão), budget (fixo) ou shadow (observação)?"
+    options = [
+        {"value": value, "name": name, "label": label, "in_use": value == in_use["value"]}
+        for value, name, label in REVIEW_MODE_OPTIONS
+    ]
+    if in_use["valid"]:
+        origin = (
+            "definido em .skipper.toml" if in_use["source"] == "adapter"
+            else "padrão do Skipper; .skipper.toml não define"
         )
-        return question
-    origin = (
-        "definido em .skipper.toml" if in_use["source"] == "adapter"
-        else "padrão do Skipper; .skipper.toml não define"
-    )
-    names = {"convergence": "review inteligente", "budget": "review fixo", "shadow": "observação"}
-    for option in question["options"]:
-        if option["value"] == in_use["value"]:
-            option["label"] += " — EM USO"
-    question["recommendation"] = in_use["value"]
-    question["text"] = (
-        f"Tipo de code review em uso: {in_use['value']} ({names[in_use['value']]}; {origin}). "
-        "Quer manter ou trocar? Opções: convergence (review inteligente, padrão), budget (fixo) "
-        "ou shadow (observação)."
-    )
-    question["reason"] = (
-        "o doctor sempre mostra o tipo de code review em uso; para manter, não inclua "
-        "review_mode nas respostas"
-    )
-    return question
+        current = next(option for option in options if option["in_use"])
+        message = (
+            f"Tipo de code review em uso: {current['value']} ({current['name']}; {origin}). "
+            f"Como funciona: {current['label']}. Se quiser mudar, é só pedir."
+        )
+    else:
+        message = (
+            f"O tipo de code review em .skipper.toml é inválido ({in_use['value']!r}). "
+            "Peça a troca para uma das opções."
+        )
+    return {**in_use, "options": options, "message": message}
+
+
+def _agents_info(harness, raw_dict):
+    """Tabela de agentes que o run usará (global + `[agents]` do repo): informação (D23)."""
+    import sk_profiles
+
+    table = sk_profiles.load_table()
+    raw_agents = _get_dotted(raw_dict, "agents")
+    rows, errors = [], []
+    for name in [harness] if harness else list(sk_profiles.HARNESSES):
+        source_config = {"agents": raw_agents}
+        try:
+            profile = sk_profiles.resolve(name, source_config)
+            overrides = sk_profiles.normalize_overrides(raw_agents, table).get(name, {})
+        except sk_profiles.ProfileError as exc:
+            errors.append(str(exc))
+            profile, overrides = sk_profiles.resolve(name), {}
+        for key, spec in profile["roles"].items():
+            level = "complexo" if key.endswith("_risk") else "normal"
+            role = key.removesuffix("_risk")
+            rows.append({
+                "harness": name,
+                "level": level,
+                "role": role,
+                "model": spec["model"],
+                "effort": spec["effort"],
+                "runner": spec.get("runner"),
+                "source": "adapter" if role in overrides.get(level, {}) else "table",
+            })
+    return {
+        "harness": harness,
+        "rows": rows,
+        "errors": errors,
+        "message": (
+            "Esta é a tabela de agentes que será usada. "
+            "Se quiser algum ajuste no padrão, é só pedir aqui mesmo."
+        ),
+    }
 
 
 def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
@@ -3153,66 +3200,6 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
             ],
             "política de entrega não é dedutível do repositório",
             current=_get_dotted(current_source, "delivery.auto_merge"),
-        )
-
-    if ident == "review_mode":
-        options = [
-            {
-                "value": "convergence",
-                "label": (
-                    "Review inteligente (padrão): libera rodadas extras automaticamente quando o ciclo "
-                    "converge (até review_hard_cap=5 / review_total_cap=8), com achados estruturados, "
-                    "triagem protegida, rodada ≥3 completa e disjuntor estrutural com árbitro em "
-                    "contexto frio (só LOCAL segue sozinho; ESTRUTURAL vai para você)"
-                ),
-            },
-            {
-                "value": "budget",
-                "label": (
-                    "Review fixo (anterior): review_budget (padrão 2) rodadas livres, rodada 2 estreita "
-                    "e cada rodada adicional exige sua aprovação explícita (D7)"
-                ),
-            },
-        ]
-        rec = "convergence"
-        reason = (
-            "o padrão do Skipper é o review inteligente (convergence) em todos os fluxos "
-            "(unidade regular, Android e bugs em etapas); escolha budget se preferir o fluxo "
-            "fixo de 2 rodadas com aprovação manual das rodadas extras "
-            "(também existe o modo opcional shadow para observação sem bloquear)"
-        )
-        return _question(
-            "review_mode",
-            "Qual modo de code review usar? O padrão é o review inteligente (convergence): "
-            "libera rodadas extras quando o ciclo converge e aciona disjuntor estrutural + árbitro "
-            "se houver sinal de remendo (unidade regular, Android e bugs em etapas). "
-            "A alternativa é o review fixo (budget): 2 rodadas e aprovação manual sua para cada "
-            "rodada extra. (O modo opcional shadow só observa sem bloquear.)",
-            options, rec, "delivery.review_mode",
-            [
-                "delivery.review_mode", "delivery.review_budget",
-                "delivery.review_extra_with_author", "delivery.review_hard_cap",
-                "delivery.review_total_cap",
-            ],
-            reason,
-            current=_get_dotted(current_source, "delivery.review_mode"),
-            allow_custom=True,
-        )
-
-    if ident == "profile":
-        options = [
-            {"value": "global", "label": "Usar a tabela global de perfis (sem override por repo)"},
-            {"value": "override", "label": "Definir override por papel em [agents.<harness>.<nível>.<papel>]"},
-        ]
-        return _question(
-            "profile",
-            "O perfil por papel usa a tabela global ou override no adaptador? "
-            "Há fallback do implementador diferente da tabela?",
-            options, "global", "agents",
-            ["agents"],
-            "preferência de perfil por papel e fallback não é dedutível",
-            current=_get_dotted(current_source, "agents"),
-            allow_custom=True,
         )
 
     if ident == "risk":
@@ -3432,12 +3419,10 @@ def _needed_from_error(message):
         needed.add("docs")
     if "commit." in cleaned or "[commit" in cleaned:
         needed.add("commit_trailer")
-    if "delivery.review_mode" in cleaned or "review_mode" in cleaned:
-        needed.add("review_mode")
+    # review_mode e [agents] inválidos aparecem nos itens do check, sem pergunta (D23).
+    cleaned = cleaned.replace("delivery.review_mode", "")
     if "delivery." in cleaned or "[delivery" in cleaned:
         needed.add("delivery")
-    if "agents." in cleaned or "[agents" in cleaned or "tabela de agentes" in cleaned or "override" in cleaned:
-        needed.add("profile")
     if "notify." in cleaned or "[notify" in cleaned:
         needed.add("notifications")
     if "paths." in cleaned or "[paths" in cleaned:
@@ -3455,7 +3440,6 @@ def _needed_from_error(message):
 def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_items, config_error):
     needed = set()
     if isinstance(raw_dict, dict):
-        needed.add("review_mode")  # sempre: mostra o modo em uso e as opções
         template = _get_dotted(raw_dict, "commit.trailer_template")
         if isinstance(template, str) and _portable_trailer(template) != template:
             needed.add("commit_trailer")
@@ -3501,8 +3485,6 @@ def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_it
                         needed.add("project")
                     elif key.startswith("queue."):
                         needed.add("queue")
-                    elif key.startswith("agents"):
-                        needed.add("profile")
                     elif key.startswith("notify."):
                         needed.add("notifications")
                     elif key.startswith("paths."):
@@ -3552,14 +3534,10 @@ def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_it
                 needed.add("paths")
             if "delivery" in raw_dict and not isinstance(raw_dict.get("delivery"), dict):
                 needed.add("delivery")
-            if "agents" in raw_dict and not isinstance(raw_dict.get("agents"), dict):
-                needed.add("profile")
     order = {ident: index for index, ident in enumerate(QUESTION_ORDER)}
     questions = []
     for ident in sorted(needed, key=lambda value: order.get(value, 99)):
         question = _build_question(ident, repo, bundle, raw_dict or bundle["proposal_dict"], raw_dict)
-        if question and ident == "review_mode" and isinstance(raw_dict, dict):
-            question = _configured_review_mode_question(question, raw_dict)
         if question:
             questions.append(question)
     return questions
@@ -3571,8 +3549,7 @@ def _questions_for_new(repo, bundle):
     platforms = detected["platforms"]
     proposal_text = bundle["proposal_text"]
     proposal_dict = bundle["proposal_dict"]
-    include = ["queue", "docs", "delivery", "review_mode", "profile", "risk", "commit_trailer",
-               "notifications", "paths"]
+    include = ["queue", "docs", "delivery", "risk", "commit_trailer", "notifications", "paths"]
     if (
         platforms["android"]
         or platforms["kind"] in ("mista", "desconhecida")
@@ -4596,7 +4573,7 @@ def _input_error_payload(command, repo, message):
 # ---------------------------------------------------------------- plan
 
 
-def build_plan(repo):
+def build_plan(repo, harness=None):
     repo = Path(repo).resolve()
     bundle = _detect_repo(repo)
     adapter_path = repo / ".skipper.toml"
@@ -4701,6 +4678,8 @@ def build_plan(repo):
         },
         "detected": bundle["detected"],
         "items": items,
+        "agents": _agents_info(harness, raw_dict if configured else bundle["proposal_dict"]),
+        "review_mode": _review_mode_info(raw_dict if configured else bundle["proposal_dict"]),
         "questions": questions,
         "toml": toml_text,
     }
@@ -4716,7 +4695,7 @@ def cmd_plan(args):
         else:
             print(f"sk_doctor: {message}", file=sys.stderr)
         return 2
-    payload = build_plan(repo)
+    payload = build_plan(repo, args.harness)
     items = payload["items"]
     code = _exit_code(items)
     payload.update({
@@ -4738,6 +4717,22 @@ def cmd_plan(args):
         + f" · main={detected['git']['main_branch']}"
     )
     _print_checklist(items)
+    agents = payload["agents"]
+    print("agentes (harness · nível · papel · modelo · esforço · runner · origem):")
+    for row in agents["rows"]:
+        origin = ".skipper.toml" if row["source"] == "adapter" else "tabela global"
+        print(
+            f"  {row['harness']} · {row['level']} · {row['role']} · {row['model']} · "
+            f"{row['effort']} · {row['runner'] or 'nativo'} · {origin}"
+        )
+    for error in agents["errors"]:
+        print(f"  ⚠ override ignorado nesta tabela: {error}")
+    print(agents["message"])
+    review = payload["review_mode"]
+    print(review["message"])
+    for option in review["options"]:
+        mark = " — EM USO" if option["in_use"] else ""
+        print(f"  · {option['value']} — {option['label']}{mark}")
     print(f"perguntas: {len(payload['questions'])}")
     for question in payload["questions"]:
         print(f"- {question['id']}: {question['text']}")
@@ -5153,6 +5148,11 @@ def build_parser():
         help="detecta o repositório e lista as perguntas não dedutíveis (só o que falta/inválido)",
     )
     p_plan.add_argument("--repo", required=True, help="raiz absoluta do repositório do projeto")
+    p_plan.add_argument(
+        "--harness",
+        choices=("claude", "codex", "opencode", "dsh", "muse", "antigravity"),
+        help="harness da sessão; limita a tabela de agentes (sem ele, mostra todos)",
+    )
     p_plan.add_argument("--json", action="store_true", help="saída JSON")
     p_apply = sub.add_parser(
         "apply",
