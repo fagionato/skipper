@@ -47,7 +47,7 @@ ARBITER_ROLES = (ARBITER, "arbiter_risk")
 ARBITER_AGENT = f"{AGENT_PREFIX}-arbitro"
 READ_ONLY_ROLES = (*REVIEW_ROLES, *ARBITER_ROLES)
 READ_ONLY_AGENTS = (REVIEW_AGENT, ARBITER_AGENT)
-EXTERNAL_ROLES = ("implementer", "implementer_risk", *READ_ONLY_ROLES)
+EXTERNAL_ROLES = ("implementer", "implementer_risk", "implementer_fallback", *READ_ONLY_ROLES)
 CALL_LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 def review_rounds(config=None):
     """Rodadas permitidas pelo orçamento do adaptador (não há limite fixo)."""
@@ -888,22 +888,11 @@ def resolve_profile(args):
                 expected = sk_claude_profile.expected_for(role, args.run)
             else:
                 profile_harness = profile.get("harness")
-                roles = profile.get("roles") or {}
                 if (
                     profile_harness in ("codex", "dsh", "muse", "antigravity")
                     and getattr(args, "unit", None)
-                    and "orchestrator_risk" in roles
                 ):
-                    selection = sk_codex_profile.selected_roles(args.run, args.unit)
-                    key = (
-                        "review_role" if role in REVIEW_ROLES
-                        else "arbiter_role" if role in ARBITER_ROLES
-                        else "implementation_role"
-                    )
-                    if key in selection and role != selection[key]:
-                        raise LookupError(
-                            f"{args.unit}: papel esperado é {selection[key]}, recebido {role}"
-                        )
+                    sk_codex_profile.check_unit_role(args.run, args.unit, role)
                 expected = sk_profiles.state_role_spec(state, role)
         except (KeyError, LookupError, OSError, ValueError) as exc:
             raise Usage(f"perfil do run ilegível: {exc}")

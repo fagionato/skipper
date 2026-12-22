@@ -118,25 +118,14 @@ def resolve_profile(args):
             except (OSError, ValueError) as exc:
                 raise Usage(f"perfil do run ilegível: {exc}") from exc
             profile = state.get("profile") if isinstance(state, dict) else None
-            if isinstance(profile, dict):
-                roles = profile.get("roles") if isinstance(profile.get("roles"), dict) else {}
-                if (
-                    profile.get("harness") in ("dsh", "muse", "antigravity")
-                    and "orchestrator_risk" in roles
-                ):
-                    try:
-                        selection = sk_codex_profile.selected_roles(args.run, unit)
-                    except (KeyError, LookupError, OSError, ValueError, TypeError) as exc:
-                        raise Usage(f"perfil do run ilegível: {exc}") from exc
-                    key = (
-                        "review_role" if role in oc.REVIEW_ROLES
-                        else "arbiter_role" if role in oc.ARBITER_ROLES
-                        else "implementation_role"
-                    )
-                    if key in selection and role != selection[key]:
-                        raise Usage(
-                            f"{unit}: papel esperado é {selection[key]}, recebido {role}"
-                        )
+            if (
+                isinstance(profile, dict)
+                and profile.get("harness") in ("dsh", "muse", "antigravity")
+            ):
+                try:
+                    sk_codex_profile.check_unit_role(args.run, unit, role)
+                except (KeyError, LookupError, OSError, ValueError, TypeError) as exc:
+                    raise Usage(f"perfil do run ilegível: {exc}") from exc
         expected = expected_for_run(args.run, role)
         if expected.get("runner") != RUNNER:
             raise Usage(f"o papel {role} deste run não usa o runner Codex")

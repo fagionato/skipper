@@ -23,10 +23,12 @@ neste runner. O orquestrador nunca roda por ele. Com `--run`, `resolve_profile` 
 perfil gravado no estado para qualquer harness (Claude Code, OpenCode, DSH, Muse, Antigravity),
 revalidando o
 perfil com a política de família e exigindo `runner: codex` no papel. Com `--run` e `--unit` em
-DSH, Muse ou Antigravity, confere também o papel esperado pelo nível da unidade
-(`sk_codex_profile.selected_roles`) e recusa com saída 2 um `--role` diferente (ex.: `--role
-arbiter` em unidade complexa cujo árbitro é `arbiter_risk`, ou `--role implementer_risk` em unidade
-normal). Em Claude Code, Codex e OpenCode essa checagem de nível não é aplicada por este runner.
+DSH, Muse ou Antigravity, confere também o papel esperado pelo nível da unidade com
+`sk_codex_profile.check_unit_role` (independente de `orchestrator_risk`: X_risk só é esperado
+quando existe no perfil, senão X continua valendo; `implementer_fallback` é aceito no normal e
+recusado no complexo) e recusa com saída 2 um `--role` diferente (ex.: `--role arbiter` em unidade
+complexa cujo árbitro é `arbiter_risk`, ou `--role implementer_risk` em unidade normal). Em Claude
+Code, Codex e OpenCode essa checagem de nível não é aplicada por este runner.
 Pré-requisitos: `codex` no
 `PATH` com login feito
 (`codex login status`), transcrições em `$CODEX_HOME/sessions` (padrão `$HOME/.codex/sessions`) e,

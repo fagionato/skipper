@@ -467,6 +467,82 @@ class D1Tests(unittest.TestCase):
         normal = sk_codex_profile.selected_roles(run, "US-2")
         self.assertEqual(normal["arbiter_role"], "arbiter")
 
+    def test_unit_role_check_is_independent_of_orchestrator_risk(self):
+        roles = {
+            "orchestrator": {"model": "m", "effort": "e"},
+            "implementer": {"model": "m", "effort": "e"},
+            "implementer_risk": {"model": "m", "effort": "e"},
+            "implementer_fallback": {"model": "m", "effort": "e"},
+            "reviewer": {"model": "m", "effort": "e"},
+            "reviewer_risk": {"model": "m", "effort": "e"},
+            "arbiter": {"model": "m", "effort": "e"},
+            "arbiter_risk": {"model": "m", "effort": "e"},
+        }
+        run = self.run_with({"harness": "dsh", "roles": roles}, [
+            {"id": "US-1", "platform": "ios", "risk": "normal"},
+            {"id": "US-2", "platform": "ios", "risk": "alto"},
+        ])
+        for unit, accepted, refused in (
+            ("US-1", ("implementer", "reviewer", "arbiter", "implementer_fallback"),
+             ("implementer_risk", "reviewer_risk", "arbiter_risk")),
+            ("US-2", ("implementer_risk", "reviewer_risk", "arbiter_risk"),
+             ("implementer", "reviewer", "arbiter", "implementer_fallback")),
+        ):
+            for role in accepted:
+                with self.subTest(unit=unit, role=role):
+                    self.assertEqual(
+                        sk_codex_profile.check_unit_role(run, unit, role), role)
+            for role in refused:
+                with self.subTest(unit=unit, role=role):
+                    with self.assertRaises(LookupError) as caught:
+                        sk_codex_profile.check_unit_role(run, unit, role)
+                    self.assertIn("papel esperado", str(caught.exception))
+        # Perfil sem X_risk: o papel base continua valendo no complexo.
+        legacy_roles = {k: v for k, v in roles.items() if not k.endswith("_risk")}
+        legacy = self.run_with({"harness": "dsh", "roles": legacy_roles}, [
+            {"id": "US-2", "platform": "ios", "risk": "alto"},
+        ])
+        for role in ("implementer", "reviewer", "arbiter"):
+            with self.subTest(legacy=role):
+                self.assertEqual(
+                    sk_codex_profile.check_unit_role(legacy, "US-2", role), role)
+        for role in ("implementer_risk", "reviewer_risk", "arbiter_risk",
+                     "implementer_fallback"):
+            with self.subTest(legacy_refused=role):
+                with self.assertRaises(LookupError):
+                    sk_codex_profile.check_unit_role(legacy, "US-2", role)
+        with self.assertRaises(LookupError) as caught:
+            sk_codex_profile.selected_roles(legacy, "US-2")
+        self.assertIn("implementer_risk", str(caught.exception))
+
+    def test_selected_roles_fail_closed_when_complex_risk_role_is_missing(self):
+        run_roles = sk_profiles.resolve("codex", {})["roles"]
+        for missing in ("implementer_risk", "reviewer_risk"):
+            roles = {k: v for k, v in run_roles.items() if k != missing}
+            run = self.run_with({"harness": "codex", "roles": roles}, [
+                {"id": "US-1", "platform": "ios", "risk": "alto"},
+            ])
+            with self.subTest(missing=missing):
+                with self.assertRaises(LookupError) as caught:
+                    sk_codex_profile.selected_roles(run, "US-1")
+                self.assertIn(missing, str(caught.exception))
+        # Orquestração e árbitro mantêm o comportamento anterior.
+        roles = {k: v for k, v in run_roles.items() if k != "orchestrator_risk"}
+        run = self.run_with({"harness": "codex", "roles": roles}, [
+            {"id": "US-1", "platform": "ios", "risk": "alto"},
+        ])
+        selected = sk_codex_profile.selected_roles(run, "US-1")
+        self.assertEqual(
+            (selected["orchestrator_role"], selected["arbiter_role"]),
+            ("orchestrator", "arbiter_risk"),
+        )
+        roles = {k: v for k, v in run_roles.items() if k != "arbiter_risk"}
+        run = self.run_with({"harness": "codex", "roles": roles}, [
+            {"id": "US-1", "platform": "ios", "risk": "alto"},
+        ])
+        selected = sk_codex_profile.selected_roles(run, "US-1")
+        self.assertEqual(selected["arbiter_role"], "arbiter")
+
     def test_expected_for_falls_back_to_base_role_in_old_profiles(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"

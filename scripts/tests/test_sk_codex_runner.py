@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -810,6 +811,103 @@ class CodexImplementer(CodexRunnerBase):
                 self.assertEqual(code, 2)
                 self.assertIn("papel esperado é reviewer_risk, recebido reviewer",
                               result["error"])
+
+    def test_unit_role_check_without_orchestrator_risk(self):
+        self.spec(scenario="ok", text="## Decisão\nmanter")
+        for harness in ("dsh", "muse", "antigravity"):
+            with self.subTest(harness=harness):
+                self.set_unit_profile(harness, "normal")
+                state_path = self.run_dir / "state.json"
+                state = json.loads(state_path.read_text())
+                state["profile"]["roles"].pop("orchestrator_risk")
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter",
+                    "--call", f"n-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 0, result)
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter_risk",
+                    "--call", f"rn-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é arbiter, recebido arbiter_risk",
+                              result["error"])
+                state["queue"][0]["risk"] = "alto"
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter",
+                    "--call", f"c-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("papel esperado é arbiter_risk, recebido arbiter",
+                              result["error"])
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "arbiter_risk",
+                    "--call", f"cr-{harness}", "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result["role"], "arbiter_risk")
+
+    def test_unit_role_check_uses_base_role_when_risk_role_absent(self):
+        self.spec(scenario="ok", text="## Decisão\nmanter")
+        self.set_unit_profile("dsh", "alto")
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state["profile"]["roles"].pop("orchestrator_risk", None)
+        state["profile"]["roles"].pop("arbiter_risk")
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        code, result = self.call(
+            "run", "--run", self.run_dir, "--worktree", self.repo,
+            "--unit", "US-999", "--role", "arbiter",
+            "--call", "base", "--prompt-file", self.prompt,
+        )
+        self.assertEqual(code, 0, result)
+        code, result = self.call(
+            "run", "--run", self.run_dir, "--worktree", self.repo,
+            "--unit", "US-999", "--role", "arbiter_risk",
+            "--call", "risk", "--prompt-file", self.prompt,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("papel esperado é arbiter, recebido arbiter_risk",
+                      result["error"])
+
+    def test_fallback_role_is_accepted_only_on_normal_unit(self):
+        for harness in ("dsh", "muse", "antigravity"):
+            with self.subTest(harness=harness):
+                self.set_unit_profile(harness, "normal")
+                state_path = self.run_dir / "state.json"
+                state = json.loads(state_path.read_text())
+                state["profile"]["roles"].pop("orchestrator_risk")
+                state["profile"]["roles"]["implementer_fallback"] = {
+                    "model": MODEL, "effort": "high", "runner": "codex",
+                }
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                args = SimpleNamespace(run=self.run_dir, model=None, unit="US-999",
+                                       role="implementer_fallback")
+                self.assertEqual(runner.resolve_profile(args), (MODEL, "high"))
+                state["queue"][0]["risk"] = "alto"
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                with self.assertRaises(runner.Usage) as caught:
+                    runner.resolve_profile(args)
+                self.assertIn(
+                    "papel esperado é implementer_risk, recebido implementer_fallback",
+                    str(caught.exception),
+                )
+                code, result = self.call(
+                    "run", "--run", self.run_dir, "--worktree", self.repo,
+                    "--unit", "US-999", "--role", "implementer_fallback",
+                    "--prompt-file", self.prompt,
+                )
+                self.assertEqual(code, 2)
+                self.assertIn(
+                    "papel esperado é implementer_risk, recebido implementer_fallback",
+                    result["error"],
+                )
 
     def test_opencode_profile_runs_risk_arbiter_without_unit_role_gate(self):
         roles = {
