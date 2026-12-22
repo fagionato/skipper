@@ -42,6 +42,8 @@ REVIEW_AGENT = f"{AGENT_PREFIX}-revisor"
 REVIEW_ROLES = ("reviewer", "reviewer_risk")
 # Árbitro pelo OpenCode (Claude Code, 2026-12-06): somente leitura, uma sessão por chamada (--call).
 ARBITER = "arbiter"
+# Papéis de árbitro nos registros compartilhados de external-agents/ (o Codex aceita os dois).
+ARBITER_ROLES = (ARBITER, "arbiter_risk")
 ARBITER_AGENT = f"{AGENT_PREFIX}-arbitro"
 READ_ONLY_ROLES = (*REVIEW_ROLES, ARBITER)
 READ_ONLY_AGENTS = (REVIEW_AGENT, ARBITER_AGENT)
@@ -1002,7 +1004,7 @@ def record_path(run, unit, role="implementer", review_round=None, call=None):
     # Árbitro (runner Codex): um registro por chamada, identificada por um rótulo curto.
     suffix = (f"-{role}-final-{call}" if role in REVIEW_ROLES and call
               else f"-{role}-r{review_round}" if role in REVIEW_ROLES
-              else f"-{role}-{call}" if role == ARBITER and call else "")
+              else f"-{role}-{call}" if role in ARBITER_ROLES and call else "")
     return Path(run) / "external-agents" / f"{unit}{suffix}.json"
 
 
@@ -1010,7 +1012,7 @@ def record_kind(name, unit, data=None):
     """Modo do agente: write|round|final|arbiter. Usa `role`/`call` do registro (`write_record`);
     o nome do arquivo só vale para registro sem `role` (rótulo de árbitro pode terminar em `-r1`)."""
     role = (data or {}).get("role")
-    if role == ARBITER:
+    if role in ARBITER_ROLES:
         return "arbiter"
     if role in REVIEW_ROLES:
         return "final" if data.get("call") else "round"

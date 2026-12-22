@@ -11,7 +11,7 @@ Leia se algum papel do perfil tem `runner: codex`. Leia junto a referência do h
 O validador do perfil aceita `runner: codex` em papéis externos cujo modelo não tenha provider:
 
 - Claude Code: qualquer papel menos o orquestrador (`implementer`, `implementer_risk`,
-  `implementer_fallback`, `reviewer`, `reviewer_risk`, `arbiter`); o default do `reviewer_risk` é
+  `implementer_fallback`, `reviewer`, `reviewer_risk`, `arbiter`, `arbiter_risk`); o default do `reviewer_risk` é
   este runner;
 - OpenCode: somente `arbiter` (alternativa ao runner Claude);
 - DSH, Muse e Antigravity: qualquer papel que não seja orquestrador (defaults do DSH:
@@ -71,7 +71,7 @@ python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID
 ```
 
 `--role` aceita `implementer`, `implementer_risk`, `implementer_fallback`, `reviewer`,
-`reviewer_risk` (default) e `arbiter`. O prompt vem de arquivo (template de `handoff-templates.md`);
+`reviewer_risk` (default), `arbiter` e `arbiter_risk`. O prompt vem de arquivo (template de `handoff-templates.md`);
 o runner injeta automaticamente o preâmbulo comum
 (`sk_preamble.build(config, role, "codex", model)`), seguido de `---` e do prompt. O trailer
 `Co-Authored-By:` vem do preâmbulo/adaptador com o modelo real do papel. Unit ID `US-NNN`/`BUG-NNN`;
@@ -114,7 +114,8 @@ mesmo contrato de `sk_unit.py` (`entrega.md`).
 
 Sessão nova por chamada, somente leitura; `--call` é o rótulo (`[a-z0-9-]{1,32}`; ex.:
 `triagem-r1`, `criterios`, `prevoo`), obrigatório no árbitro e exclusivo dele; mesmo rótulo
-concluído não roda de novo. `--session`, `--review-round` e `--author-approved` são recusados:
+concluído não roda de novo. Em unidade complexa use `--role arbiter_risk`, que lê o modelo/esforço
+desse papel no perfil. `--session`, `--review-round` e `--author-approved` são recusados:
 
 ```bash
 python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID> \
@@ -168,12 +169,12 @@ python3 "$S/sk_codex_runner.py" verify --run "$RUN_DIR" --role reviewer_risk \
 ```
 
 `match: false` é divergência de perfil: pare por § Falha de `harness-e-modelos.md`, sem trocar
-modelo nem aceitar o resultado. Para `arbiter` use `--role arbiter`; para implementador, o verify
+modelo nem aceitar o resultado. Para o árbitro use `--role arbiter` ou `--role arbiter_risk`; para implementador, o verify
 espera sandbox `danger-full-access`.
 
 ## Confinamento e limites
 
-- **Somente leitura (`reviewer`/`reviewer_risk`/`arbiter`):** `codex exec --json --strict-config
+- **Somente leitura (`reviewer`/`reviewer_risk`/`arbiter`/`arbiter_risk`):** `codex exec --json --strict-config
   --ignore-user-config --ignore-rules -m <modelo> -c model_reasoning_effort="<esforço>" -c
   approval_policy="never" -c web_search="disabled" -s read-only -C <WT> -o <last.md> -`, prompt no
   stdin, sem `sandbox-exec` por fora (macOS recusa sandbox aninhado). Sem MCPs, plugins, hooks,
@@ -211,7 +212,7 @@ Registro compartilhado em `$RUN_DIR/external-agents/`:
 
 - implementador: `external-agents/<ID>.json`, com `runner: codex` (e `session` UUID);
 - revisor: `external-agents/<ID>-<role>-r<rodada>.json` (ex.: `-reviewer_risk-r1.json`);
-- árbitro: `external-agents/<ID>-arbiter-<rótulo>.json`; revisão final
+- árbitro: `external-agents/<ID>-<arbiter|arbiter_risk>-<rótulo>.json`; revisão final
   `-<role>-final-<review_id>`.
 
 O registro leva `unit`, `role`, `runner: codex`, `pid`, `status`, `started_at`, `ended_at`, `model`,
