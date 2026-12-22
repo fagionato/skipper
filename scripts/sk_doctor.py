@@ -1776,7 +1776,9 @@ def _stop_hook_fix(target):
 
 def _codex_home():
     raw = os.environ.get("CODEX_HOME", "").strip()
-    return Path(raw).expanduser() if raw else _home_dir() / ".codex"
+    if not raw:
+        return _home_dir() / ".codex"
+    return Path(os.path.abspath(os.path.expanduser(raw)))
 
 
 def _read_skipper_stop_hooks(path):
@@ -1787,10 +1789,26 @@ def _read_skipper_stop_hooks(path):
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return [], f"hooks.json inválido em {path}: {exc}"
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    if not isinstance(hooks, dict) or not isinstance(hooks.get("Stop", []), list):
+        return [], f"hooks.json com estrutura inválida em {path}"
     return [
         command for command in _stop_hook_commands(data)
         if "sk_codex_quota.py" in command and re.search(r"(?:^|\s)hook(?:\s|$)", command)
     ], None
+
+
+def _is_literal_script(command):
+    """O argumento do script é um caminho absoluto, sem expansão, de arquivo existente."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return any(
+        token.endswith("sk_codex_quota.py") and os.path.isabs(token)
+        and "$" not in token and "`" not in token and os.path.isfile(token)
+        for token in tokens
+    )
 
 
 def _check_stop_hook(repo):
@@ -1821,11 +1839,10 @@ def _check_stop_hook(repo):
             f"hook Stop do Codex não configurado em {target}{detail}",
             fix=_stop_hook_fix(target),
         )
-    literal = re.search(r"(/[^\s\"']*)sk_codex_quota\.py", commands[0])
-    if not literal or "$" in literal.group(1) or "(" in literal.group(1):
+    if not all(_is_literal_script(command) for command in commands):
         return _warn(
             "codex_hook_stop",
-            f"hook Stop presente em {target}, mas o caminho do script não é absoluto literal",
+            f"hook Stop presente em {target}, mas o script não é um caminho absoluto literal existente",
             fix=_stop_hook_fix(target),
         )
     if local_error:

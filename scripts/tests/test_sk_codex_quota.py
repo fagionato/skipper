@@ -254,6 +254,16 @@ class CodexQuotaHookTests(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "{}\n", ""))
+            # Evento maior que o buffer do pipe precisa ser consumido por inteiro.
+            process = subprocess.Popen(
+                command, cwd=outside, env=env, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            with process:
+                process.stdin.write(b"x" * (4 * 1024 * 1024))
+                process.stdin.close()
+                self.assertEqual(process.stdout.read(), b"{}\n")
+            self.assertEqual(process.returncode, 0)
             # Adaptador presente porém inválido continua sendo erro.
             (Path(outside) / ".skipper.toml").write_text("[project\n", encoding="utf-8")
             result = subprocess.run(
