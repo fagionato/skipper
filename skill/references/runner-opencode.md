@@ -272,7 +272,7 @@ CREDENTIAL/AUTH — são recusados), `PWD` fixado na worktree e
   `--standalone` deixaria a CLI descobrir/autoiniciar `opencode serve --service` via
   `~/.local/state/opencode/service.json` — nascido sob `sandbox-exec`, esse processo persiste fora
   do runner negando leitura para si e para os filhos (git, MCPs, inclusive a ponte do Paseo), até
-  alguém reiniciá-lo manualmente fora do sandbox. Incidente e decisão em `docs/DESIGN.md` §13 (D23).
+  alguém reiniciá-lo manualmente fora do sandbox. Incidente e decisão em `docs/DESIGN.md` §13 (D24).
 - **Limites que permanecem:** nomes de diretórios ancestrais da worktree são visíveis; o shell tem
   rede aberta e não filtra conteúdo; a negação de `.env` é política do agente, não fronteira de SO
   para `cat` via shell; o agente lê a configuração global do OpenCode dentro do allowlist (pode

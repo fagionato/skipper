@@ -161,7 +161,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
 5. **Confirmação única com o autor** (uma mensagem, sem criar run): fila resolvida em
    ordem (fase/título, dependências, estado, risco, QA necessária), tabela de modelo/
    esforço por papel normal e complexo, fallback (se houver), o tipo de code review em uso e
-   sua origem (D21, linha informativa: `in_use` da pergunta `review_mode` em
+   sua origem (D21, linha informativa: `review_mode.value`/`source` de
    `python3 "$S/sk_doctor.py" plan --repo "$CANONICAL" --json`; troca é pelo `/skipper doctor`),
    decisões do pré-voo, o aviso
    do clone do Skipper do item 1 quando houver e restrições do run; **faça uma pergunta e

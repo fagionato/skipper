@@ -281,7 +281,7 @@ class PlanNewRepoTests(unittest.TestCase):
                 set(questions),
                 {
                     "queue", "platforms", "verify", "docs", "delivery",
-                    "review_mode", "profile", "risk", "commit_trailer",
+                    "risk", "commit_trailer",
                     "notifications", "paths",
                 },
             )
@@ -309,12 +309,19 @@ class PlanNewRepoTests(unittest.TestCase):
             self.assertIn("queue.options", questions["queue"]["fields"])
             self.assertIn("delivery.by_platform", questions["platforms"]["fields"])
             self.assertIn("guardrails.reviewer_checks", questions["docs"]["fields"])
-            self.assertEqual(questions["review_mode"]["field"], "delivery.review_mode")
-            self.assertEqual(questions["review_mode"]["recommendation"], "convergence")
-            self.assertIn("review inteligente", questions["review_mode"]["text"].lower())
+            review = payload["review_mode"]
+            self.assertEqual((review["value"], review["source"]), ("convergence", "default"))
+            self.assertIn("é só pedir", review["message"])
             self.assertEqual(
-                [opt["value"] for opt in questions["review_mode"]["options"]],
-                ["convergence", "budget"],
+                [opt["value"] for opt in review["options"]],
+                ["convergence", "budget", "shadow"],
+            )
+            agents = payload["agents"]
+            self.assertIn("é só pedir", agents["message"])
+            self.assertEqual({row["level"] for row in agents["rows"]}, {"normal", "complexo"})
+            self.assertEqual(
+                {row["harness"] for row in agents["rows"]},
+                {"claude", "codex", "opencode", "dsh", "muse", "antigravity"},
             )
             self.assertFalse((repo / ".skipper.toml").exists())
             self.assertFalse((home / "Library").exists())
@@ -394,21 +401,51 @@ class PlanNewRepoTests(unittest.TestCase):
 
 
 class PlanConfiguredTests(unittest.TestCase):
-    def test_valid_adapter_only_shows_review_mode(self):
+    def test_valid_adapter_asks_nothing_and_informs_agents_and_review(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, home = make_valid_repo(Path(tmp))
-            result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
+            result = run_doctor(
+                ["plan", "--repo", str(repo), "--harness", "claude", "--json"], home
+            )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             payload = json.loads(result.stdout)
             self.assertTrue(payload["configured"])
             self.assertTrue(payload["adapter"]["valid"])
             self.assertIsNone(payload["adapter"]["error"])
-            self.assertEqual([q["id"] for q in payload["questions"]], ["review_mode"])
-            self.assertEqual(payload["counts"]["questions"], 1)
+            self.assertEqual(payload["questions"], [])
+            self.assertEqual(payload["counts"]["questions"], 0)
             self.assertEqual(payload["counts"]["fail"], 0)
             self.assertEqual(payload["toml"], VALID_TOML)
+            agents = payload["agents"]
+            self.assertEqual(agents["harness"], "claude")
+            self.assertEqual({row["harness"] for row in agents["rows"]}, {"claude"})
+            self.assertEqual({row["source"] for row in agents["rows"]}, {"table"})
+            self.assertIn(
+                ("normal", "implementer_fallback"),
+                {(row["level"], row["role"]) for row in agents["rows"]},
+            )
 
-    def test_configured_repo_always_tells_review_mode_in_use_and_options(self):
+    def test_agents_table_marks_adapter_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = make_valid_repo(Path(tmp))
+            (repo / ".skipper.toml").write_text(
+                VALID_TOML + '\n[agents.claude.normal.reviewer]\neffort = "max"\n',
+                encoding="utf-8",
+            )
+            args = ["plan", "--repo", str(repo), "--harness", "claude"]
+            result = run_doctor(args + ["--json"], home)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            rows = json.loads(result.stdout)["agents"]["rows"]
+            changed = [row for row in rows if row["source"] == "adapter"]
+            self.assertEqual(
+                [(row["level"], row["role"], row["effort"]) for row in changed],
+                [("normal", "reviewer", "max")],
+            )
+            human = run_doctor(args, home)
+            self.assertIn("claude · normal · reviewer", human.stdout)
+            self.assertIn("é só pedir aqui mesmo", human.stdout)
+
+    def test_configured_repo_tells_review_mode_in_use_and_options(self):
         cases = (
             (None, "convergence", "default", "padrão do Skipper"),
             ("convergence", "convergence", "adapter", "definido em .skipper.toml"),
@@ -423,24 +460,21 @@ class PlanConfiguredTests(unittest.TestCase):
                     (repo / ".skipper.toml").write_text(VALID_TOML + extra, encoding="utf-8")
                     result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    question = question_map(json.loads(result.stdout))["review_mode"]
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(payload["questions"], [])
+                    review = payload["review_mode"]
                     self.assertEqual(
-                        question["in_use"], {"value": value, "source": source, "valid": True}
+                        (review["value"], review["source"], review["valid"]), (value, source, True)
                     )
-                    self.assertIn(f"em uso: {value}", question["text"])
-                    self.assertIn(origin, question["text"])
-                    self.assertEqual(question["recommendation"], value)
+                    self.assertIn(f"em uso: {value}", review["message"])
+                    self.assertIn(origin, review["message"])
                     self.assertEqual(
-                        [o["value"] for o in question["options"]],
-                        ["convergence", "budget", "shadow"],
-                    )
-                    self.assertEqual(
-                        [o["value"] for o in question["options"] if "EM USO" in o["label"]], [value]
+                        [o["value"] for o in review["options"] if o["in_use"]], [value]
                     )
             human = run_doctor(["plan", "--repo", str(repo)], home)
             self.assertIn("Tipo de code review em uso: shadow", human.stdout)
 
-    def test_invalid_review_mode_is_reported_with_options(self):
+    def test_invalid_review_mode_is_reported_without_question(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, home = make_valid_repo(Path(tmp))
             (repo / ".skipper.toml").write_text(
@@ -448,10 +482,10 @@ class PlanConfiguredTests(unittest.TestCase):
             )
             result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
             self.assertEqual(result.returncode, 1)
-            question = question_map(json.loads(result.stdout))["review_mode"]
-            self.assertFalse(question["in_use"]["valid"])
-            self.assertIn("inválido", question["text"])
-            self.assertEqual(question["recommendation"], "convergence")
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["questions"], [])
+            self.assertFalse(payload["review_mode"]["valid"])
+            self.assertIn("inválido", payload["review_mode"]["message"])
 
     def test_invalid_adapter_asks_only_the_invalid_question(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -469,7 +503,7 @@ class PlanConfiguredTests(unittest.TestCase):
             self.assertFalse(payload["adapter"]["valid"])
             self.assertIn("queue.on_done", payload["adapter"]["error"])
             self.assertEqual(
-                [question["id"] for question in payload["questions"]], ["queue", "review_mode"]
+                [question["id"] for question in payload["questions"]], ["queue"]
             )
             self.assertEqual(payload["counts"]["fail"], 1)
 
@@ -486,7 +520,7 @@ class PlanConfiguredTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertEqual(
                 [question["id"] for question in payload["questions"]],
-                ["platforms", "review_mode"],
+                ["platforms"],
             )
             self.assertIn("delivery.by_platform", payload["adapter"]["error"])
 
@@ -512,7 +546,7 @@ class PlanConfiguredTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertEqual(
                 {question["id"] for question in payload["questions"]},
-                {"verify", "docs", "commit_trailer", "review_mode"},
+                {"verify", "docs", "commit_trailer"},
             )
             for absent in (
                 "queue", "platforms", "delivery", "profile", "risk",
@@ -654,7 +688,7 @@ class ApplyTests(unittest.TestCase):
             plan = run_doctor(["plan", "--repo", str(repo), "--json"], home)
             self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
             self.assertEqual(
-                [q["id"] for q in json.loads(plan.stdout)["questions"]], ["review_mode"]
+                [q["id"] for q in json.loads(plan.stdout)["questions"]], []
             )
 
     def test_apply_existing_needs_replace_shows_diff_and_empty_answers_noop(self):
@@ -1054,7 +1088,7 @@ class ApplyTests(unittest.TestCase):
                 in (repo / ".skipper.toml").read_text(encoding="utf-8")
             )
 
-    def test_review_mode_question_recommends_convergence_for_regular_repo_and_applies(self):
+    def test_review_mode_is_informed_for_new_repo_and_applies_on_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
@@ -1066,15 +1100,10 @@ class ApplyTests(unittest.TestCase):
             subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
             plan = run_doctor(["plan", "--repo", str(repo), "--json"], home)
             self.assertEqual(plan.returncode, 0, plan.stderr)
-            questions = question_map(json.loads(plan.stdout))
-            self.assertIn("review_mode", questions)
-            q = questions["review_mode"]
-            self.assertEqual(q["recommendation"], "convergence")
-            self.assertEqual([o["value"] for o in q["options"]], ["convergence", "budget"])
-            self.assertIn("review inteligente", q["text"].lower())
-            self.assertIn("padrão", q["text"].lower())
-            self.assertIn("budget", q["text"].lower())
-            self.assertIn("shadow", q["text"].lower())
+            payload = json.loads(plan.stdout)
+            self.assertNotIn("review_mode", question_map(payload))
+            self.assertNotIn("profile", question_map(payload))
+            self.assertIn("review inteligente", payload["review_mode"]["message"].lower())
             for chosen in ("convergence", "budget", "shadow"):
                 valid_base = root / f"valid-{chosen}"
                 valid_base.mkdir()

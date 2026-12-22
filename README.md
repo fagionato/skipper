@@ -66,8 +66,8 @@ diagnóstico e as perguntas na conversa (os subcomandos do motor não são inter
 2. **Detecção:** `plan` detecta stack/plataformas, fila/parser, comandos de verificação, docs
    canônicos e regra de divergência, CI e fluxo de git, e valida o adaptador existente. Devolve
    `questions` só do que não é dedutível; repo já configurado só
-   revalida o inválido/mudou (nunca o questionário inteiro) e sempre mostra o tipo de code review
-   em uso e as opções (`review_mode`).
+   revalida o inválido/mudou (nunca o questionário inteiro). A tabela de agentes e o tipo de code
+   review (com as opções) são mostrados, nunca perguntados: se quiser mudar, é só pedir.
 3. **Perguntas:** uma por vez, com a recomendação do plano e as opções; nada não dedutível é
    inventado sem confirmação.
 4. **Aplicação:** `apply` monta o `.skipper.toml` final e o diff contra o existente, valida com
