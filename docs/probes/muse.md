@@ -270,6 +270,6 @@ Evidência por efeito (`tool.result`/arquivo), não pela palavra do modelo:
 | `usage` | ok | `sk_quota` lê `muse usage --json` (schema 1) |
 | `continue` | ok | continuação headless por `muse exec --session-id` |
 | `wake` | falhou no contexto do probe (`sender_unverified`) | sem confirmação de `session-message`: degradar para sentinela externa + aviso ao autor |
-| `cron_create` | ok (criou/listou/apagou; disparo não observado) | retomada por cron da sessão (`arm --cron-id` + `claim`) com sentinela externa como rede; claim registra a primeira execução; 2× a cadência sem claim gera aviso da sentinela |
+| `cron_create` | ok (criou/listou/apagou; disparo não observado) | retomada por cron da sessão (`arm --cron-id` + `claim`) com sentinela externa como rede; claim registra a primeira execução; 2× a cadência sem claim e sem atividade recente/agente ativo gera aviso da sentinela |
 | `background_wake` | ok para sleep 2 (duração longa não observada) | `sk_wait.py` e `quota sleep` em segundo plano acordando a sessão |
 | `end_of_turn_hook` | ausente | não usar hook; cair no cron da sessão ou na degradação |

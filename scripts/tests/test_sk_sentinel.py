@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -57,6 +58,11 @@ class LockTests(Fixture):
         (lock / "pid").write_text("999999999")
         self.assertTrue(sentinel.acquire_lock(self.run_dir))
         self.assertEqual((lock / "pid").read_text(), str(os.getpid()))
+        sentinel.release_lock(self.run_dir)
+        lock.mkdir()
+        (lock / "pid").write_text(str(10**30))
+        self.assertTrue(sentinel.acquire_lock(self.run_dir))
+        sentinel.release_lock(self.run_dir)
 
     def test_run_exits_zero_when_already_running(self):
         sentinel.acquire_lock(self.run_dir)
@@ -89,6 +95,46 @@ class SignOfLifeTests(Fixture):
         self.assertEqual(sentinel.last_sign_of_life(self.run_dir, self.state), NOW - 7200)
 
 
+class ActiveAgentTests(Fixture):
+    def write_agent(self, name, data):
+        path = self.run_dir / "external-agents" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    @mock.patch.object(
+        sentinel, "process_command", return_value="python3 sk_opencode_runner.py run"
+    )
+    def test_running_com_pid_vivo_conta_como_ativo(self, _process_command):
+        self.write_agent("US-1.json", {"status": "running", "pid": os.getpid()})
+        self.assertTrue(sentinel.has_active_external_agent(self.run_dir))
+        self.write_agent("US-1.json", {"status": "completed", "pid": os.getpid()})
+        self.assertFalse(sentinel.has_active_external_agent(self.run_dir))
+        self.write_agent("US-1.json", {"status": "running", "pid": 999999999})
+        self.assertFalse(sentinel.has_active_external_agent(self.run_dir))
+        for pid in (0, -1, True, "123", 10**30):
+            self.write_agent("US-1.json", {"status": "running", "pid": pid})
+            self.assertFalse(sentinel.has_active_external_agent(self.run_dir))
+        (self.run_dir / "external-agents" / "quebrado.json").write_text("{", encoding="utf-8")
+        self.assertFalse(sentinel.has_active_external_agent(self.run_dir))
+
+    def test_runner_pid_alive_confere_linha_de_comando(self):
+        with mock.patch.object(
+            sentinel, "process_command", return_value="python3 sk_opencode_runner.py run"
+        ):
+            self.assertTrue(sentinel.runner_pid_alive(os.getpid()))
+        with mock.patch.object(sentinel, "process_command", return_value="sleep 300"):
+            self.assertFalse(sentinel.runner_pid_alive(os.getpid()))
+        with mock.patch.object(sentinel, "process_command", return_value=None):
+            self.assertTrue(sentinel.runner_pid_alive(os.getpid()))
+        with mock.patch.object(sentinel, "process_command", return_value=""):
+            self.assertFalse(sentinel.runner_pid_alive(os.getpid()))
+        self.assertFalse(sentinel.runner_pid_alive(999999999))
+
+    def test_pid_invalido_nao_derruba_checagem(self):
+        self.assertFalse(sentinel.pid_alive(10**30))
+
+
 class AssessTests(unittest.TestCase):
     def quota(self, wake_at):
         return {"status": "running", "quota": {"paused": True, "wait": {"wake_at": wake_at}}}
@@ -118,9 +164,9 @@ class EpisodeTests(Fixture):
         self.sent = []
         self.episode = sentinel.Episode()
 
-    def step(self, now, dry_run=False):
+    def step(self, now, dry_run=False, stall=3600):
         return sentinel.step(
-            self.run_dir, self.episode, now, 3600, dry_run,
+            self.run_dir, self.episode, now, stall, dry_run,
             lambda run_dir, tag, text: self.sent.append((tag, text)),
         )
 
@@ -136,24 +182,35 @@ class EpisodeTests(Fixture):
                 },
             }
 
+        stale_life = NOW - 7200
         state = cron_state(NOW - 3601)
+        # Sinal de vida recente (inclusive agente trabalhando) adia o prazo.
+        self.assertIsNone(sentinel.assess(state, NOW - 10, NOW, 3600))
         self.assertEqual(
-            sentinel.assess(state, NOW - 10, NOW, 3600), "cron_missed"
+            sentinel.assess(state, stale_life, NOW, 3600), "cron_missed"
         )
         self.assertEqual(
-            sentinel.stagnation_since(state, NOW - 10, "cron_missed"), NOW - 1
+            sentinel.stagnation_since(state, stale_life, "cron_missed"), stale_life
         )
         within = cron_state(NOW - 3599)
-        self.assertIsNone(sentinel.assess(within, NOW - 10, NOW, 3600))
+        self.assertIsNone(sentinel.assess(within, stale_life, NOW, 10000))
         claimed = cron_state(NOW - 7200, first_claim_epoch=NOW - 1000)
         self.assertIsNone(sentinel.assess(claimed, NOW - 10, NOW, 3600))
         paused = {
             **cron_state(NOW - 7200),
             "quota": {"paused": True, "wait": {"wake_at": NOW + 1000}},
         }
-        self.assertIsNone(sentinel.assess(paused, NOW - 10, NOW, 3600))
+        self.assertIsNone(sentinel.assess(paused, stale_life, NOW, 3600))
+        # Agente ativo suprime cron_missed; sem sinal de vida ainda pode ser stalled.
+        self.assertEqual(
+            sentinel.assess(state, stale_life, NOW, 3600, active_agent=True),
+            "stalled",
+        )
+        self.assertIsNone(
+            sentinel.assess(state, stale_life, NOW, 20000, active_agent=True)
+        )
 
-    def test_step_notifica_cron_missed_com_motivo_e_pedido_de_retomada(self):
+    def test_step_nao_notifica_cron_missed_com_sinal_de_vida_recente(self):
         self.state.update({
             "recovery": {
                 "mode": "cron",
@@ -164,13 +221,73 @@ class EpisodeTests(Fixture):
         })
         self.write(self.state, NOW - 10)
         self.assertEqual(self.step(NOW), "continue")
+        self.assertEqual(self.sent, [])
+
+    def test_step_notifica_cron_missed_com_motivo_e_pedido_de_retomada(self):
+        self.state.update({
+            "recovery": {
+                "mode": "cron",
+                "armed_at_epoch": NOW - 3601,
+                "poll_seconds": 1800,
+            },
+            "last_heartbeat_epoch": NOW - 3601,
+        })
+        self.write(self.state, NOW - 3601)
+        self.assertEqual(self.step(NOW), "continue")
         self.assertEqual(len(self.sent), 1)
         tag, text = self.sent[0]
         self.assertEqual(tag, "sentinela")
         self.assertIn("cron_missed", text)
         self.assertIn("2× a cadência", text)
+        self.assertIn("sem sinal de vida há", text)
+        self.assertIn("sem primeiro claim", text)
         self.assertIn("/skipper continuar", text)
         self.assertIn("sentinela externa + aviso ao autor", text)
+        self.assertNotIn("há 0 min", text)
+
+    def test_agente_ativo_suprime_cron_missed_mas_nao_stalled(self):
+        self.state.update({
+            "recovery": {
+                "mode": "cron",
+                "armed_at_epoch": NOW - 7200,
+                "poll_seconds": 1800,
+            },
+            "last_heartbeat_epoch": NOW - 3700,
+        })
+        self.write(self.state, NOW - 3700)
+        agent = self.run_dir / "external-agents" / "US-1.json"
+        agent.parent.mkdir(parents=True, exist_ok=True)
+        agent.write_text(
+            json.dumps({"status": "running", "pid": os.getpid()}), encoding="utf-8"
+        )
+        os.utime(agent, (NOW - 3700, NOW - 3700))
+        with mock.patch.object(
+            sentinel, "process_command", return_value="python3 sk_opencode_runner.py run"
+        ):
+            self.assertEqual(self.step(NOW, stall=10000), "continue")
+            self.assertEqual(self.sent, [])
+            self.assertEqual(self.step(NOW), "continue")
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("stalled", self.sent[0][1])
+        self.assertNotIn("cron_missed", self.sent[0][1])
+
+    def test_transicao_stalled_para_cron_missed_nao_duplica_aviso(self):
+        self.state.update({
+            "recovery": {
+                "mode": "cron",
+                "armed_at_epoch": NOW - 7200,
+                "poll_seconds": 1800,
+            },
+            "last_heartbeat_epoch": NOW - 3700,
+        })
+        self.write(self.state, NOW - 3700)
+        # Antes do prazo do cron_missed (NOW-100), mas já além do stall de 3000 s.
+        self.assertEqual(self.step(NOW - 500, stall=3000), "continue")
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("stalled", self.sent[0][1])
+        # O prazo vence sem sinal de vida novo: é o mesmo episódio, não duplica.
+        self.assertEqual(self.step(NOW, stall=3000), "continue")
+        self.assertEqual(len(self.sent), 1)
 
     def test_one_notification_per_episode_then_2h_6h_and_final_24h(self):
         life = NOW - 7200  # heartbeat e state.json envelhecidos

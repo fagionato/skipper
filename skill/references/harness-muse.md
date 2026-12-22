@@ -179,25 +179,26 @@ disown
 ```
 
 Além da estagnação e da cota, a sentinela avisa quando não houve claim em **2× a
-cadência** (`2 * poll_seconds`, 60 min no padrão) desde o `arm` sem
-`first_claim_epoch` (`cron_missed`), degradando para aviso ao autor (`/skipper
-continuar`). Em toda retomada e antes de operações longas, confira `muse.cron_list`; se
-o cron tiver sumido, crie outro com o mesmo prompt (novo id), rode `arm` de novo e
-remova o antigo (nunca dois crons do mesmo run). Ao entrar em `waiting_user`, concluir
-ou abandonar, remova o cron; pausa expressa do autor usa `sk_state.py disarm --run
-"$RUN_DIR" --reason "<pedido literal>"`.
+cadência** (`2 * poll_seconds`, 60 min no padrão) desde o mais recente entre o `arm` e o
+último sinal de vida, sem `first_claim_epoch` e sem agente externo ativo (`cron_missed`),
+degradando para aviso ao autor (`/skipper continuar`). Com a sessão ocupada o cron não
+dispara, por isso atividade recente não conta como cron perdido. Em toda retomada e antes de operações
+longas, confira `muse.cron_list`; se o cron tiver sumido, crie outro com o mesmo prompt
+(novo id), rode `arm` de novo e remova o antigo (nunca dois crons do mesmo run). Ao entrar
+em `waiting_user`, concluir ou abandonar, remova o cron; pausa expressa do autor usa
+`sk_state.py disarm --run "$RUN_DIR" --reason "<pedido literal>"`.
 
 **Degradação sem cron** (probe `cron_create`/`cron_delete` falhou ou cron sumiu sem como
 recriar): não invente retomada. Ligue a sentinela externa (comando acima), que só
 observa e notifica. Ela avisa quando não há sinal de vida por mais de `--stall` (padrão
-3600 s), quando não há primeiro claim em 2× a cadência (`cron_missed`) ou quando o
-despertar de cota passou de `wake_at` + 600 s sem sinal de vida (`quota_wake_missed`),
-com repetição em 2 h/6 h e saída após 24 h; uma por run (`sentinel.lock/`). Se o probe
-`wake` tiver passado e o autor abrir a sessão, combine `muse session-message send` com
-o aviso; **nesta máquina `wake` falhou no contexto do probe (`sender_unverified`, sem
-remetente verificado)**, então a degradação é sentinela externa **+ aviso ao autor** (o
-autor retoma com `/skipper continuar`). Sem canal de notificação configurado, a
-sentinela só grava em `sentinel.log`: diga isso ao autor.
+3600 s), quando não há primeiro claim em 2× a cadência sem atividade recente/agente ativo
+(`cron_missed`) ou quando o despertar de cota passou de `wake_at` + 600 s sem sinal de
+vida (`quota_wake_missed`), com repetição em 2 h/6 h e saída após 24 h; uma por run
+(`sentinel.lock/`). Se o probe `wake` tiver passado e o autor abrir a sessão, combine
+`muse session-message send` com o aviso; **nesta máquina `wake` falhou no contexto do
+probe (`sender_unverified`, sem remetente verificado)**, então a degradação é sentinela
+externa **+ aviso ao autor** (o autor retoma com `/skipper continuar`). Sem canal de
+notificação configurado, a sentinela só grava em `sentinel.log`: diga isso ao autor.
 
 ## Cota e pausa (Muse)
 

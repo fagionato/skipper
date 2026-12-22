@@ -229,9 +229,11 @@ disown
 ```
 
 Uma por run (lock `sentinel.lock/`); sai quando o status deixa de ser `running`. Avisa quando não há
-sinal de vida do run por mais de `--stall` (padrão 3600 s) ou quando o despertar de cota passou de
-`wake_at` + 600 s (`QUOTA_WAKE_GRACE_SECONDS`) sem sinal de vida (`quota_wake_missed`); repete com
-2 h e 6 h e desiste em 24 h. Sem canal de
+sinal de vida do run por mais de `--stall` (padrão 3600 s), quando um run com cron armado passa de
+2× a cadência desde o mais recente entre o `arm` e o último sinal de vida, sem primeiro claim e
+sem agente ativo (`cron_missed`; com a sessão ocupada o cron não roda), ou quando o despertar
+de cota passou de `wake_at` + 600 s (`QUOTA_WAKE_GRACE_SECONDS`) sem sinal de vida
+(`quota_wake_missed`); repete com 2 h e 6 h e desiste em 24 h. Sem canal de
 notificação configurado, ela só registra em `sentinel.log`: diga isso ao autor em vez de declarar o
 run vigiado. Religue-a em toda retomada de `waiting_user`.
 

@@ -528,9 +528,10 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
   [--once] [--dry-run]`) só **observa**: sem modelo e sem rede além de `notify.sh`; nunca
   grava `state.json` (só `sentinel.log` e `sentinel.lock/`); avisa o autor quando não há
   sinal de vida do run por mais de `--stall`, quando um run com `recovery.mode == "cron"`
-  completa 2× a cadência (`2 * poll_seconds`) desde o `arm` sem primeiro claim
-  (`cron_missed`, degradação para sentinela externa + aviso ao autor), ou quando a
-  espera de cota/limite deveria ter acabado e a sessão não acordou (`quota_wake_missed`/
+  passa de 2× a cadência (`2 * poll_seconds`) desde o mais recente entre o `arm` e o
+  último sinal de vida, sem primeiro claim e sem agente externo ativo (`cron_missed`,
+  degradação para sentinela externa + aviso ao autor), ou quando a espera de
+  cota/limite deveria ter acabado e a sessão não acordou (`quota_wake_missed`/
   `limit_wake_missed`); a espera por limite ativa não conta como estagnação; uma notificação
   por episódio, repetida com 2 h e 6 h de estagnação contínua; após 24 h notifica uma última
   vez e sai; sai 0 quando o run deixa de estar `running`. Com cron armado a sentinela
