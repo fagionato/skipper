@@ -54,7 +54,9 @@ cd <worktree>/scripts && python3 -m unittest discover -s tests -t .
   revisão, faça a sua própria leitura do diff antes dela.
 - Se o código ou os testes da branch mudarem depois da suíte (achado novo, falha, merge da
   `origin/main` com mudança em `scripts/`, `skill/`, `agents/`, `profiles/` ou `install.sh`), rode-a
-  de novo no SHA final.
+  de novo no SHA final. Exceção: se o merge da `origin/main` feito depois da suíte trouxe **só
+  arquivos `.md`**, rode os testes afetados (`tests.test_skill_docs` e `tests.test_no_private_data`
+  no mínimo) e registre no PR os dois SHAs e o que rodou em cada um.
 - **Nunca rode a suíte numa worktree que está sendo editada** (implementador ou correção em
   andamento): o resultado não vale nem para o SHA antigo. Rode só com a árvore parada.
 - Todo arquivo `tests/test_*.py` importa o fail-safe no topo (há teste que exige):
