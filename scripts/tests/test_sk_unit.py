@@ -47,16 +47,25 @@ elif a[:1] == ["api"]:
     else:
         p = next(p for p in db if p["number"] == int(a[1].split("/")[-1]))
         base_name = p.get("baseRefName", main)
-        check = subprocess.run(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", base_name], capture_output=True, text=True)
-        if check.returncode:
-            check = subprocess.run(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse", main], capture_output=True, text=True)
-        base_sha = check.stdout.strip()
+        git_dir = ["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "rev-parse"]
+        head_oid = p.get("headRefOid")
+        base_sha = None
+        if not head_oid:
+            both = subprocess.run(git_dir + [base_name, f"refs/heads/{p['headRefName']}"],
+                                  capture_output=True, text=True)
+            if both.returncode == 0 and len(both.stdout.splitlines()) == 2:
+                base_sha, head_oid = both.stdout.splitlines()
+        if base_sha is None:
+            check = subprocess.run(git_dir + [base_name], capture_output=True, text=True)
+            if check.returncode:
+                check = subprocess.run(git_dir + [main], capture_output=True, text=True)
+            base_sha = check.stdout.strip()
         print(json.dumps({"number": p["number"], "node_id": p.get("node_id", "PR_" + str(p["number"])),
               "state": p["state"].lower(), "merged": p["state"] == "MERGED", "merged_at": p["mergedAt"],
               "merge_commit_sha": p.get("merge_commit_sha"),
               "base": {"ref": p.get("baseRefName", main), "sha": base_sha,
                        "repo": {"node_id": p.get("baseRepoId", "R_fixture"), "full_name": "test/demo"}},
-              "head": {"ref": p["headRefName"], "sha": head_sha(p),
+              "head": {"ref": p["headRefName"], "sha": head_oid or head_sha(p),
                        "repo": {"node_id": p.get("headRepoId", "R_fixture"), "full_name": "test/demo"}}}))
 elif a[:2] == ["pr", "list"]:
     head = opt("--head")
