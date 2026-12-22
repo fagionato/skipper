@@ -606,6 +606,43 @@ class HandoffRenderTests(unittest.TestCase):
         )
         self.assertNotIn("<trailer>", with_model)
 
+    def test_commit_trailer_email_follows_the_runtime(self):
+        config = load_fixture(STANDARD_CONFIG)
+        config["commit"]["trailer_template"] = "Co-Authored-By: {model} <{email}>"
+        for runtime, domain in (
+            ("claude", "anthropic.com"), ("codex", "openai.com"),
+            ("opencode", "opencode.ai"), ("muse", "meta.com"),
+            ("dsh", "deepseek.com"), ("antigravity", "google.com"), ("agy", "google.com"),
+        ):
+            with self.subTest(runtime=runtime):
+                self.assertEqual(
+                    sk_handoff.format_trailer(config, "M", runtime),
+                    f"Co-Authored-By: M <noreply@{domain}>",
+                )
+        for runtime in (None, "", "outro"):
+            with self.subTest(runtime=runtime):
+                with self.assertRaises(sk_handoff.HandoffError):
+                    sk_handoff.format_trailer(config, "M", runtime)
+        # runner externo prevalece sobre o harness do orquestrador
+        rendered = sk_handoff.render_handoff(
+            config, "implementer", harness="claude",
+            vars={"model": "M", "runner": "opencode"},
+        )
+        self.assertIn("Co-Authored-By: M <noreply@opencode.ai>", rendered)
+        native = sk_handoff.render_handoff(
+            config, "implementer", harness="claude", vars={"model": "M"}
+        )
+        self.assertIn("Co-Authored-By: M <noreply@anthropic.com>", native)
+        self.assertIn("<trailer>", sk_handoff.render_handoff(config, "implementer"))
+
+    def test_preamble_runner_prevails_over_harness_in_trailer(self):
+        import sk_preamble
+
+        config = load_fixture(STANDARD_CONFIG)
+        config["commit"]["trailer_template"] = "Co-Authored-By: {model} <{email}>"
+        text = sk_preamble.build(config, "implementer", "dsh", "M", "antigravity")
+        self.assertIn("Co-Authored-By: M <noreply@google.com>", text)
+
     def test_unit_json_envelope_fills_unit_placeholders(self):
         envelope = sk_queue.resolve_queue(
             str(FIXTURES / "queues" / "stories_md"),

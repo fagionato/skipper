@@ -51,7 +51,7 @@ reviewer_checks = ["sem dados de cliente em exemplos", "testes deterministicos"]
 
 [commit]
 lang = "pt-BR"
-trailer_template = "Co-Authored-By: {model} <noreply@example.test>"
+trailer_template = "Co-Authored-By: {model} <{email}>"
 
 [queue]
 parser = "stories_md"
@@ -222,7 +222,7 @@ def default_answers():
             "delivery": "auto_merge",
             "profile": "global",
             "risk": "parser-markers",
-            "commit_trailer": "Co-Authored-By: {model} <noreply@example.test>",
+            "commit_trailer": "Co-Authored-By: {model} <{email}>",
             "notifications": "off",
             "paths": "default",
         },
@@ -535,7 +535,7 @@ class PlanConfiguredTests(unittest.TestCase):
                     "reviewer_checks = []",
                 )
                 .replace(
-                    'trailer_template = "Co-Authored-By: {model} <noreply@example.test>"',
+                    'trailer_template = "Co-Authored-By: {model} <{email}>"',
                     'trailer_template = ""',
                 )
                 .replace('build = "make build"', 'build = "make alvo-inexistente"')
@@ -598,6 +598,32 @@ include_phase_bugs = true
                 )
 
 
+class TrailerEmailPlanTests(unittest.TestCase):
+    def test_plan_propoe_email_por_runtime_em_repo_configurado(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = make_valid_repo(Path(tmp))
+            fixed = VALID_TOML.replace("<{email}>", "<noreply@deepseek.com>")
+            self.assertNotEqual(fixed, VALID_TOML)
+            (repo / ".skipper.toml").write_text(fixed, encoding="utf-8")
+            result = run_doctor(["plan", "--repo", str(repo), "--json"], home)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            question = question_map(json.loads(result.stdout))["commit_trailer"]
+            self.assertEqual(
+                question["recommendation"], "Co-Authored-By: {model} <{email}>"
+            )
+            self.assertEqual(len(question["options"]), 2)
+
+            answers = write_answers(
+                Path(tmp) / "answers.json",
+                {"schema": 1, "answers": {"commit_trailer": question["recommendation"]}},
+            )
+            applied = run_doctor([
+                "apply", "--repo", str(repo), "--answers", str(answers), "--json",
+            ], home)
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertIn("<{email}>", json.loads(applied.stdout)["toml"])
+
+
 class ApplyTests(unittest.TestCase):
     def test_apply_new_without_write_validates_and_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -646,7 +672,7 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(data["verify"]["full"], "make test-shards")
             self.assertEqual(data["verify"]["map"], {"src/**": ["Tests"]})
             self.assertEqual(data["commit"]["trailer_template"],
-                             "Co-Authored-By: {model} <noreply@example.test>")
+                             "Co-Authored-By: {model} <{email}>")
             self.assertEqual(data["notify"]["events"], [])
             self.assertEqual(data["risk"]["seed"], "parser-markers")
             self.assertEqual(
@@ -997,7 +1023,7 @@ class ApplyTests(unittest.TestCase):
                     "reviewer_checks = []",
                 )
                 .replace(
-                    'trailer_template = "Co-Authored-By: {model} <noreply@example.test>"',
+                    'trailer_template = "Co-Authored-By: {model} <{email}>"',
                     'trailer_template = ""',
                 )
                 .replace('build = "make build"', 'build = "make alvo-inexistente"')
@@ -1016,7 +1042,7 @@ class ApplyTests(unittest.TestCase):
                             ],
                         },
                     },
-                    "commit_trailer": "Co-Authored-By: {model} <noreply@example.test>",
+                    "commit_trailer": "Co-Authored-By: {model} <{email}>",
                 },
             )
             result = run_doctor(

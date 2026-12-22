@@ -116,6 +116,7 @@ PROBE_TIMEOUT_S = 600
 DEFAULT_DIVERGENCE_RULE = (
     "em divergência entre a unidade e a especificação, a especificação vence"
 )
+DEFAULT_TRAILER = "Co-Authored-By: {model} <{email}>"
 QUESTION_ORDER = (
     "project",
     "git_flow",
@@ -843,9 +844,7 @@ def build_init(repo):
         _line("lang", "pt-BR", confirm=True, note="confirme o idioma dos commits"),
         _line(
             "trailer_template",
-            "Co-Authored-By: {model} <noreply@example.test>",
-            confirm=True,
-            note="troque o e-mail do trailer",
+            DEFAULT_TRAILER,
         ),
         "",
     ])
@@ -1459,6 +1458,39 @@ def _check_handoff(repo, config):
     return _ok("handoff_golden", f"handoff renderizou {len(roles)} papel(is) sem placeholder faltando")
 
 
+def _portable_trailer(template):
+    """Template sem e-mail nem nome de harness fixos; devolve o próprio texto se já serve."""
+    import sk_handoff
+
+    text = str(template or "")
+    for email in (*sk_handoff.TRAILER_EMAILS.values(), "noreply@example.test"):
+        pattern = r"(?<![\w.+-])" + re.escape(email) + r"(?![\w-]|\.\w)"
+        text = re.sub(pattern, "{email}", text, flags=re.I)
+    return re.sub(
+        r"(Co-Authored-By:\s*)(?:(?:claude code|claude|codex|opencode|muse|dsh|antigravity)\s+)+"
+        r"(?=\{model\})",
+        r"\1",
+        text,
+        flags=re.I,
+    )
+
+
+def _check_commit_trailer(repo, config):
+    template = str((config.get("commit") or {}).get("trailer_template") or "")
+    portable = _portable_trailer(template)
+    if portable != template:
+        return _warn(
+            "commit_trailer",
+            "commit.trailer_template fixa e-mail ou nome de harness; use "
+            f"{portable} para o trailer seguir quem de fato commitou",
+            fix=(
+                f"python3 {shlex.quote(str(DOCTOR_SCRIPT))} plan "
+                f"--repo {shlex.quote(str(repo))}"
+            ),
+        )
+    return _ok("commit_trailer", "trailer sem e-mail nem nome de harness fixos")
+
+
 def run_check(repo):
     repo = Path(repo).resolve()
     items = []
@@ -1508,6 +1540,7 @@ def run_check(repo):
     items.append(_check_guardrails(repo, config))
     items.append(_check_verify_map(repo, config))
     items.append(_check_handoff(repo, config))
+    items.append(_check_commit_trailer(repo, config))
     return items
 
 
@@ -3194,19 +3227,29 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
     if ident == "commit_trailer":
         template = _get_dotted(current_source, "commit.trailer_template")
         if not isinstance(template, str) or "{model}" not in template:
-            template = "Co-Authored-By: {model} <noreply@example.test>"
+            template = DEFAULT_TRAILER
         options = [
-            {
-                "value": template,
-                "label": f"Trailer com {{model}}: {template} (troque o e-mail se necessário)",
-            },
+            {"value": template, "label": f"Manter o trailer: {template}"},
         ]
+        recommended = template
+        reason = "idioma e trailer do projeto precisam ser confirmados"
+        portable = _portable_trailer(template)
+        if portable != template:
+            recommended = portable
+            options.insert(0, {
+                "value": portable,
+                "label": f"E-mail conforme quem commita: {portable}",
+            })
+            reason = (
+                "e-mail ou nome de harness fixo atribui errado o commit dos outros; "
+                "{email} usa o do runtime que commitou"
+            )
         return _question(
             "commit_trailer",
             "Qual é o trailer de commit (com {model}) e o idioma dos commits?",
-            options, template, "commit.trailer_template",
+            options, recommended, "commit.trailer_template",
             ["commit.lang", "commit.trailer_template"],
-            "trailer/e-mail do projeto não é dedutível",
+            reason,
             current=_get_dotted(current_source, "commit.trailer_template"),
             allow_custom=True,
         )
@@ -3396,7 +3439,13 @@ def _needed_from_error(message):
 
 def _questions_for_configured(repo, bundle, raw_text, raw_dict, config, check_items, config_error):
     needed = set()
+    if isinstance(raw_dict, dict):
+        template = _get_dotted(raw_dict, "commit.trailer_template")
+        if isinstance(template, str) and _portable_trailer(template) != template:
+            needed.add("commit_trailer")
     for item in check_items:
+        if item.get("id") == "commit_trailer" and item.get("status") == "warn":
+            needed.add("commit_trailer")
         if item.get("status") != "fail":
             continue
         ident = item.get("id")

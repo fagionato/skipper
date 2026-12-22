@@ -132,13 +132,36 @@ def _dedupe_docs(values, spec, exclude=()) -> list[str]:
     return result
 
 
-def format_trailer(config: dict, model: str) -> str:
-    """Formata `[commit].trailer_template` com o modelo real do papel; nunca tem fallback literal."""
+# E-mail do trailer por runtime que escreve o commit (runner externo ou harness do subagente nativo).
+TRAILER_EMAILS = {
+    "claude": "noreply@anthropic.com",
+    "codex": "noreply@openai.com",
+    "opencode": "noreply@opencode.ai",
+    "muse": "noreply@meta.com",
+    "dsh": "noreply@deepseek.com",
+    "antigravity": "noreply@google.com",
+}
+
+
+def format_trailer(config: dict, model: str, runtime: str | None = None) -> str:
+    """Formata `[commit].trailer_template` com o modelo real do papel; nunca tem fallback literal.
+
+    `runtime` é quem de fato escreve o commit; só é exigido quando o template usa `{email}`.
+    """
     template = ((config.get("commit") or {}).get("trailer_template")) or ""
     if not template:
         raise HandoffError("commit.trailer_template ausente/vazio no adaptador")
     if "{model}" not in template:
         raise HandoffError("commit.trailer_template deve conter {model}")
+    if "{email}" in template:
+        name = str(runtime or "").strip().casefold()
+        email = TRAILER_EMAILS.get("antigravity" if name == "agy" else name)
+        if not email:
+            raise HandoffError(
+                "commit.trailer_template usa {email} e o runtime do commit é "
+                f"desconhecido: {name!r} (esperado um de: {', '.join(TRAILER_EMAILS)})"
+            )
+        template = template.replace("{email}", email)
     return template.replace("{model}", str(model))
 
 
@@ -623,7 +646,8 @@ def _resolve(
             return ""
         model = vars_map.get("model", "").strip()
         if model:
-            return format_trailer(config, model)
+            runtime = vars_map.get("runner", "").strip() or vars_map.get("harness", "")
+            return format_trailer(config, model, runtime)
         return "<trailer>"
 
     if base.startswith("prompt.caps."):
@@ -1926,6 +1950,8 @@ def render_handoff(
             f"papel inválido: {role!r} (esperado um de: {', '.join(ROLES)})"
         )
     vars_map = dict(vars or {})
+    if harness:
+        vars_map.setdefault("harness", harness)
     if round_no is not None and "run.round" not in vars_map:
         vars_map["run.round"] = str(round_no)
     if run_dir is not None or unit_id is not None:

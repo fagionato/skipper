@@ -102,7 +102,7 @@ Com o perfil default DSH, todos os papéis de unidade usam runner externo — n�
 Paseo nem Muse/Codex como default. Os runners não injetam preâmbulo: monte o prompt do template do
 papel (`handoff-templates.md` §1/§2/§4) e prependa o preâmbulo indicado por
 `sk_preamble.py show --config "$CANONICAL/.skipper.toml" --role <papel> --harness dsh --model
-"<modelo>"`, além do caminho absoluto da worktree, do briefing (campos 1–8), das restrições do run
+"<modelo>" --runner "<runner do papel>"`, além do caminho absoluto da worktree, do briefing (campos 1–8), das restrições do run
 e do trecho pertinente do `CONTEXTO.md`. Em Android, cole o brief da unidade (§0.3/§2.1).
 
 ### Runner DSH (implementador normal e revisor complexo)

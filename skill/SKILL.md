@@ -100,7 +100,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" plan --repo "$CANONICAL" --harness <H> --json` (detecção de
   stack/plataformas, fila/parser, comandos de verificação, docs canônicos/regra de divergência,
   CI e fluxo de git + perguntas só do não dedutível; repo já configurado só revalida e pergunta
-  o inválido/mudou). **Antes das perguntas, mostre sem perguntar (D23):** (a) a tabela de agentes
+  o inválido/mudou; trailer com e-mail ou nome de harness fixo também vira
+  pergunta, para migrar a `{email}`). **Antes das perguntas, mostre sem perguntar (D23):** (a) a tabela de agentes
   de `agents.rows` (normal e complexo, com fallback) e diga que, se quiser ajuste no padrão, é só
   pedir ali mesmo; (b) o tipo de code review de `review_mode`: como vai funcionar, todas as opções e
   que, se quiser mudar, é só pedir. Só grave `profile`/`review_mode` se o autor pedir. Faça **uma pergunta por vez** com a recomendação do plano, monte o JSON de
@@ -266,7 +267,8 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    "$CANONICAL/.skipper.toml" --role implementer|implementer_bug [--harness <h>]
    [--unit-json "$RUN_DIR/queue-origin-main.json"] --var ... --repo "$CANONICAL"` a partir de
    `handoff-templates.md` §1, com o briefing dos campos 1–8, restrições do run e trecho do
-   `CONTEXTO.md`; em Android cole o brief no prompt. Aplique `handoff-templates.md` §0 sem
+   `CONTEXTO.md`; no trailer, passe `--var model=<modelo>`, e `--var runner=<runner>` se o papel
+   tem runner externo ou `--harness <harness>` se é nativo (e-mail de `{email}`, `harness-e-modelos.md`); em Android cole o brief no prompt. Aplique `handoff-templates.md` §0 sem
    atalhos (aponte seção, não despeje documento inteiro; tetos de tamanho).
 5. Ao voltar: leia o relatório (`## Relatório final`), registre o agente em
    `queue[i].agents` e o relatório com `sk_unit.py artifacts --report`; rode

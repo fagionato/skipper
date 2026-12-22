@@ -100,7 +100,8 @@ Regras:
 - Os papéis do perfil default usam `runner: opencode` ([`runner-opencode.md`](runner-opencode.md)) e
   `runner: codex` ([`runner-codex.md`](runner-codex.md)). Monte o prompt com `sk_handoff` e o
   preâmbulo de `sk_preamble.py show --config "$CANONICAL/.skipper.toml" --role <papel> --harness
-  antigravity --model "<modelo>"` (quando o runner não injetar preâmbulo).
+  antigravity --model "<modelo>" --runner "<runner do papel>"` (quando o runner não injetar preâmbulo;
+  papel nativo vai sem `--runner`).
 - Rode os runners com `run_command` (primeiro plano ou segundo plano com `WaitMsBeforeAsync` e
   `NotificationTimeoutSeconds`); ao usar segundo plano, encerre o turno e aguarde o despertar
   automático ou use `python3 "$S/sk_wait.py" --run "$RUN_DIR" --pid <PID>`.

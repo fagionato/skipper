@@ -24,6 +24,9 @@ Fluxo do agente:
    divergência, CI e fluxo de git, valida o adaptador existente e devolve `questions` só do que
    não é dedutível. Repo já configurado só revalida e lista perguntas do que está inválido ou
    mudou, nunca o questionário inteiro; adaptador válido não devolve pergunta nenhuma.
+   **Exceção:** vem `commit_trailer` quando o trailer fixa o e-mail de um harness (ou o antigo
+   `noreply@example.test`) ou um nome de harness antes de `{model}`: a recomendação troca o e-mail
+   por `{email}` e tira o nome. Migre sem run ativo: a cópia de runtime antiga não conhece `{email}`.
    Comandos de teste não são perguntados: vale o padrão do repositório em `[verify]`.
 3. Informe, **sem perguntar** (D23), antes de qualquer pergunta:
    - **Tabela de agentes** (`agents.rows`: nível, papel, modelo, esforço, runner e origem; inclui o
@@ -67,7 +70,7 @@ Respostas (JSON estável):
     "delivery": "auto_merge",
     "profile": "global",
     "risk": "parser-markers",
-    "commit_trailer": "Co-Authored-By: {model} <noreply@example.test>",
+    "commit_trailer": "Co-Authored-By: {model} <{email}>",
     "notifications": "off",
     "paths": "default"
   }
@@ -91,7 +94,7 @@ Ids aceitos nas respostas (`profile` e `review_mode` nunca são perguntados, só
 | `review_mode` | modo de code review: **review inteligente (`convergence`, padrão)** ou fixo (`budget`) | `delivery.review_mode` (`delivery.review_mode`, `review_budget`, `review_extra_with_author`, `review_hard_cap`, `review_total_cap`; explica os dois modos e recomenda `convergence` em todos os fluxos — unidade regular, Android e bugs em etapas; aceita também o modo opcional `shadow`) |
 | `profile` | tabela global ou override por papel; fallback | `agents` (`agents.<harness>.<nível>.<papel>`; `override` aceita objeto `overrides`/`harness`/`fallback`) |
 | `risk` | rótulos/estratégia de complexidade/risco | `risk.seed` (`risk.levels`, `risk.seed`, `risk.complexo_when`) |
-| `commit_trailer` | trailer de commit (com `{model}`) e idioma | `commit.trailer_template` (`commit.lang`, `commit.trailer_template`) |
+| `commit_trailer` | trailer de commit (com `{model}` e, por padrão, `{email}`) e idioma | `commit.trailer_template` (`commit.lang`, `commit.trailer_template`) |
 | `notifications` | Telegram/notificações e chat/tópico | `notify.events` (`project_label`, `telegram_thread_id`, `events`) |
 | `paths` | caminhos de worktrees e estado | `paths.worktree_root` (`paths.state_root`, `paths.worktree_root`, `paths.legacy_state_roots`) |
 | `git_flow` | branch principal/padrões de branch (quando `origin/HEAD` ausente, mudou ou `[branches]` inválido) | `project.main_branch` (`project.main_branch`, `branches.*`) |
@@ -141,6 +144,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
      Makefile; caminho relativo ao repo precisa existir.
    - `guardrails`: `guardrails.source` e `guardrails.reviewer_checks` não podem ficar vazios.
    - `verify_map`: avisa (⚠) diretórios de código top-level sem cobertura em `verify.map`.
+   - `commit_trailer`: avisa (⚠) quando `commit.trailer_template` fixa o e-mail de um harness (ou
+     `noreply@example.test`) em vez de `{email}`, ou o nome de um harness antes de `{model}`.
    - `handoff_golden`: todos os papéis do handoff renderizam pelo montador de handoff com `--repo`
      sem placeholder de configuração faltando.
 
@@ -195,7 +200,7 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    O `plan` é somente leitura: devolve `detected` (stack/plataformas, fila/parser e fontes,
    comandos de verificação, docs canônicos/divergência/guardrails, CI, fluxo de git documentado),
    `items` (validação do adaptador existente), `agents` e `review_mode` (informativos) e `questions`
-   (só o não dedutível; com adaptador válido, vazio). O `apply` aplica as
+   (só o não dedutível; com adaptador válido, vazio, salvo `commit_trailer` com e-mail ou nome de harness fixo). O `apply` aplica as
    respostas sobre a proposta do `init` (ou sobre o adaptador existente), calcula o diff contra o
    `.skipper.toml` existente, valida com `sk_config.py`, resolve a fila (`sk_queue.py`) e faz o
    pré-voo em seco (sem criar run). Só grava com `--write`: novo usa

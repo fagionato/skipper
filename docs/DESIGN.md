@@ -258,7 +258,7 @@ schema = 1
 [sandbox]          # extra_ro[], extra_rw[], env[]
 [locks]            # merge_lock_legacy[]
 [notify]           # project_label, telegram_thread_id (opcional)
-[commit]           # lang, trailer_template ("Co-Authored-By: {model} <noreply@…>")
+[commit]           # lang, trailer_template ("Co-Authored-By: {model} <{email}>")
 ```
 
 ### 4.3 Os 4 adaptadores
@@ -626,6 +626,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   OpenCode. Rollback: reverter o commit restaura o comportamento anterior (chamada sem
   `--standalone`, sem a recusa estrutural); não há migração de dado/estado a desfazer, e o perfil
   de sandbox (`sandbox_profile`) não muda.
+- **D25 (pedida pelo autor, 2026-12-22)** — o e-mail do trailer acompanha quem commita:
+  `commit.trailer_template` aceita `{email}`, resolvido pelo runtime (runner externo ou harness);
+  runtime desconhecido falha fechado. O doctor gera esse formato e, em projeto já configurado com
+  e-mail fixo de harness, avisa e propõe a troca (só grava com o OK do autor).
 
 ## 14. Estado atual e backlog
 
