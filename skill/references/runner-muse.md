@@ -123,6 +123,10 @@ python3 "$S/sk_muse_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID>
   --role reviewer --review-round 1 --prompt-file "$RUN_DIR/prompts/<ID>-review-r1.md"
 ```
 
+**Modo `convergence`:** rodada além do orçamento que o `review-begin` já liberou (`released_by_local`
+ou `released_by_convergence` na reserva) roda **sem** `--author-approved`, que é recusado nela.
+Sem essa liberação, vale a regra acima.
+
 No Claude Code e no Codex, lance o revisor em **segundo plano** (`run_in_background: true` no Bash)
 e guarde o PID; não faça polling. Aguarde o fim por evento com `sk_wait.py`, também em segundo
 plano (saída `0` = terminou; `3` = teto de 540 s sem término, chame de novo; `20` = run deixou de

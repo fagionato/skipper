@@ -110,6 +110,11 @@ python3 "$S/sk_codex_runner.py" run --run "$RUN_DIR" --worktree "$WT" --unit <ID
   --prompt-file "$RUN_DIR/prompts/<ID>-review-r3.md"
 ```
 
+**Modo `convergence`:** rodada além do orçamento que o `review-begin` já liberou (`released_by_local`
+ou `released_by_convergence` na reserva) roda **sem** `--author-approved`, que é recusado nela. Na
+revisão final quem decide é o motor (`review-final --start`, chamado pelo runner antes do modelo).
+Sem essa liberação, vale a regra acima.
+
 O prompt é o template Reviewer (§2); o runner é somente leitura, recusa worktree suja antes de
 iniciar e compara `HEAD`/`git status -uall` antes e depois (mudança → `errors[].type: worktree`).
 A revisão final Android (`--final-review`, com `--correction-round 2|3` e `--author-approved`

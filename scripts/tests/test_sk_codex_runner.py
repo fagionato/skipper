@@ -396,6 +396,29 @@ class CodexRunner(CodexRunnerBase):
             (self.run_dir / "external-agents/US-999-reviewer_risk-r1.json").read_text())
         self.assertNotIn("author_approval", record)
 
+    def test_rodada_liberada_pelo_motor_em_convergence_dispensa_autor(self):
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_text())
+        state["reviews"] = reserved_reviews("US-999", (3, 4, 5, 6))
+        rounds = state["reviews"]["US-999"]["cycles"][0]["rounds"]
+        rounds[0].update(review_mode="convergence", released_by_local=True)
+        rounds[1].update(review_mode="convergence", released_by_convergence=True)
+        rounds[2].update(review_mode="convergence", released_by_local=False)
+        rounds[3].update(review_mode="budget", released_by_local=True)
+        state_path.write_text(json.dumps(state))
+        # Aprovação do autor não se mistura com liberação do motor.
+        code, result = self.review("--author-approved", "aprovo", review_round=3)
+        self.assertEqual(code, 2, result)
+        for number in (3, 4):
+            code, result = self.review(review_round=number)
+            self.assertEqual(code, 0, result)
+            self.assertNotIn("author_approval", result)
+        launched = len(self.calls())
+        # Sem a marca do motor (ou fora de convergence) a trava continua.
+        for number in (5, 6):
+            self.assertEqual(self.review(review_round=number)[0], 2)
+        self.assertEqual(len(self.calls()), launched)
+
     def test_native_reviewer_risk_profile_is_refused(self):
         self.set_profile({"model": "claude-opus-5-5", "effort": "xhigh"})
         code, result = self.review()
