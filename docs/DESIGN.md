@@ -451,7 +451,7 @@ MCP.
 2. **Validação do adaptador:** schema, caminhos, o parser resolve a fila de `origin/main`, comandos
    existem, guardrails não vazios, `verify.map` cobre os diretórios de código, golden test do prompt.
 3. **Ambiente:** symlinks da skill em cada harness, CLIs (`gh` autenticado, `opencode`, `codex`,
-   `muse`, `paseo`), hook `Stop` global do Codex (D21), Telegram (`notify.sh test`), leitores de cota por
+   `muse`, `paseo`), hook `Stop` global do Codex (D22), Telegram (`notify.sh test`), leitores de cota por
    provider, probes de sandbox e de modelo.
 
 Saída: checklist com o comando de correção de cada item, sempre com caminho absoluto.
@@ -589,7 +589,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   tipo de code review em uso (`review_mode`, do `.skipper.toml` ou o padrão), mostra as opções e
   pergunta se mantém ou troca. Comandos de teste não ganham pergunta: a skill usa o padrão de cada
   repositório.
-- **D21 (decidida, 2026-12-21)** — Hook `Stop` do Codex é **do usuário, não do repositório**:
+- **D21 (decidida pelo autor, 2026-12-21)** — a confirmação única do pré-voo informa o tipo de code
+  review em uso e sua origem (`.skipper.toml` ou padrão), sem pergunta adicional; a troca continua
+  no `/skipper doctor`.
+- **D22 (decidida, 2026-12-21)** — Hook `Stop` do Codex é **do usuário, não do repositório**:
   uma entrada em `~/.codex/hooks.json` (`$CODEX_HOME`) vale para todos os projetos, porque o
   script é do motor e o que é do projeto já está no `.skipper.toml`. Sem adaptador a partir do
   diretório da sessão, o hook sai em silêncio (adaptador inválido segue erro); o doctor exige o
