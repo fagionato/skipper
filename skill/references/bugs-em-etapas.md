@@ -72,46 +72,57 @@ ordem:
    o brief do pacote continua valendo.
 3. **Revisor novo por rodada**, com escopo incremental mas sem limitar a regressão:
 
+   Nos modos `shadow`/`convergence` (padrão D18), **reserve antes** de lançar o revisor com
+   `sk_state.py review-begin --run "$RUN_DIR" --unit "<BUG-NNN>#<ETAPA>"` (e
+   `review-bind`), grave o relatório versionado com `sk_unit.py review-report --run
+   "$RUN_DIR" --unit "<BUG-NNN>" --step "<E1>" --round <N> --text-file <F>` (com a seção
+   `## Achados (estruturado)`) e finalize com `step --action review` (que reaproveita a rodada
+   reservada, valida o `reviewer-id` e o bloco estruturado quando ainda não gravado, incrementa
+   `steps[j].rounds.review` e leva a etapa a `review`). Para renderizar o prompt da etapa em
+   rodada 2+, passe `--unit "<BUG-NNN>" --step "<E1>"` (ou `--unit "<BUG-NNN>#<E1>"`) ao
+   `sk_handoff.py render`.
+
    ```bash
    python3 "$S/sk_state.py" step --run "$RUN_DIR" --unit "<BUG-NNN>" --step "<E1>" \
      --action review --reviewer-id "<id de sessão novo>" \
      --report "<arquivo do relatório>" --review-result approved|changes
    ```
 
-   O action `review` só é aceito a partir de `implementing`/`fixing`; internamente reserva,
-   vincula e conclui uma rodada de revisão na chave `<BUG-NNN>#<ETAPA>` (orçamento do
-   adaptador, `delivery.review_budget` + `review_extra_with_author`), guarda o SHA-256 do
-   relatório e o resultado imutável, incrementa `steps[j].rounds.review` e leva a etapa a
-   `review`. O revisor recebe o diff incremental `entry_sha..HEAD` e os contratos
-   afetados; na etapa de integração final, revise também `base_main..HEAD`. Pode ler
-   dependências anteriores, mas o diff incremental não limita a análise de regressão. Cada
-   rodada é um revisor novo (o `reviewer-id` não pode se repetir na mesma chave
-   `BUG#ETAPA`, mesmo entre ciclos).
-4. **Triagem normal pelo orquestrador** (`runbook-execucao.md` §4): grave achados e
-   agentes em `queue[i].execution_plan.steps[j].agents/findings` (e o índice geral
-   `queue[i].agents`, incluindo a etapa/rodada na `mission`) via `sk_state.py push`/`set`;
-   não edite `steps[j].rounds` por `set`/`push` (protegido). Com achados aceitos:
+   O action `review` só é aceito a partir de `implementing`/`fixing`; internamente reserva
+   (ou reaproveita rodada aberta, exigindo o mesmo `reviewer-id`), vincula e conclui uma
+   rodada de revisão na chave `<BUG-NNN>#<ETAPA>`, guarda o SHA-256 do relatório e o
+   resultado imutável, incrementa `steps[j].rounds.review` e leva a etapa a `review`. O
+   revisor recebe o diff incremental `entry_sha..HEAD` e os contratos afetados; na etapa de
+   integração final, revise também `base_main..HEAD`. Pode ler dependências anteriores, mas o
+   diff incremental não limita a análise de regressão. Cada rodada é um revisor novo (o
+   `reviewer-id` não pode se repetir na mesma chave `BUG#ETAPA`, mesmo entre ciclos).
+4. **Triagem normal pelo orquestrador** (`runbook-execucao.md` §4): registre agentes em
+   `queue[i].execution_plan.steps[j].agents` (e o índice geral `queue[i].agents`) via
+   `sk_state.py push`/`set`. Em `review_mode = "budget"`, grave achados em
+   `execution_plan.steps[j].findings` via `push`/`set`; nos modos `shadow`/`convergence`
+   (padrão), **use exclusivamente** `sk_state.py review-triage --run "$RUN_DIR" --unit
+   "<BUG-NNN>#<ETAPA>" --round <N> --findings-file <json>` (protegido; projeta em
+   `steps[j].findings` e recusa `push`/`set` direto). Não edite `steps[j].rounds` por
+   `set`/`push` (protegido). Com achados aceitos:
 
    ```bash
    python3 "$S/sk_state.py" step --run "$RUN_DIR" --unit "<BUG-NNN>" --step "<E1>" \
      --action fix [--author-approved "<texto literal do autor>"]
    ```
 
-   `fix` é aceito a partir de `review`/`verifying`, verifica o orçamento da chave
-   `BUG#ETAPA` e leva a etapa a `fixing`; a correção volta ao **mesmo implementador
-   daquela etapa**, depois `review` com outro revisor e incremento de `rounds.fix`.
-   Limite de revisões por etapa é o do adaptador: por padrão duas rodadas; a rodada extra
-   (quando `review_extra_with_author = true`) / terceira exige pergunta dedicada
-   `review_extra` daquela etapa/rodada respondida via `resume --answer-file`
-   (`sk_state.py ask-extra-round --run "$RUN_DIR" --unit "<BUG-NNN>" --step "<E1>" --round
-   3`) e `--author-approved` igual à resposta literal gravada, em `fix` ou `review`
-   (fica gravado em `steps[j].author_approval`/`author_approval_question_id`, D7;
-   "continue"/resposta de `resume_confirm` nunca vale). Sem pergunta/aprovação a recusa é
-   de uso, sem consumir rodada; orçamento todo esgotado grava `error` com `step: review_limit` e
-   `unit: BUG-NNN#ETAPA` — trate pelo protocolo `error`/`resume --diagnosis-file`
-   (`state-e-retomada.md`). Depois do limite, achado restante não trivial exige decisão do
-   autor; correção trivial do orquestrador deve ser feita e re-verificada antes de abrir
-   nova rodada. Nunca há 4ª rodada automática.
+   `fix` é aceito a partir de `review`/`verifying`, verifica o orçamento/disjuntores da chave
+   `BUG#ETAPA` (em `convergence` com árbitro, persiste `B4` quando além do orçamento sem
+   ticket) e leva a etapa a `fixing`; a correção volta ao **mesmo implementador daquela
+   etapa**, depois `review` com outro revisor e incremento de `rounds.fix`. Os comandos
+   `converge`, `review-structural-verdict` e `review-structural-block` aceitam
+   `--unit "<BUG-NNN>#<ETAPA>"` (ou `--unit "<BUG-NNN>" --key "<BUG-NNN>#<ETAPA>"`).
+   No modo `budget` (ou `convergence` sem árbitro), a rodada extra exige pergunta dedicada
+   `review_extra` (`sk_state.py ask-extra-round --run "$RUN_DIR" --unit "<BUG-NNN>" --step
+   "<E1>" --round 3`) e `--author-approved` igual à resposta literal gravada (D7). Em
+   `convergence` com árbitro, rodadas `budget+1..review_hard_cap` usam ticket válido de
+   `converge`; disjuntores seguem `arbiter_structural` (`LOCAL|ESTRUTURAL|AUTOR`). Orçamento
+   todo esgotado grava `error` com `step: review_limit` e `unit: BUG-NNN#ETAPA` — trate pelo
+   protocolo `error`/`resume --diagnosis-file` (`state-e-retomada.md`).
 5. **Verificação da etapa pelo orquestrador:**
 
    ```bash

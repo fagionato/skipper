@@ -81,9 +81,7 @@ GRADLE_STOP_WAIT_SECONDS = 30
 GRADLE_STOP_POLL_SECONDS = 0.5
 CACHE_REMOVE_ATTEMPTS = 3
 CACHE_REMOVE_PAUSE_SECONDS = 0.5
-REVIEW_VERDICT_RE = re.compile(
-    r"(?im)^##\s*Veredito\s*$\s*(APROVAR|MUDANÇAS NECESSÁRIAS)\b"
-)
+REVIEW_VERDICT_RE = sk_review.REVIEW_VERDICT_RE
 
 ARTIFACT_FILES = {
     "brief_path": "brief-{unit}.md",
@@ -1107,7 +1105,11 @@ def cmd_review_report(ctx: Ctx, args):
         mode = sk_review.review_mode(effective_config)
     except sk_review.ReviewError as exc:
         raise Fail(exc.check, exc.detail)
-    entry = (ctx.state.get("reviews") or {}).get(ctx.unit_id)
+    step_arg = str(getattr(args, "step", "") or "").strip()
+    if step_arg and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", step_arg):
+        raise Usage(f"etapa inválida em --step: {step_arg!r}")
+    review_key = f"{ctx.unit_id}#{step_arg}" if step_arg else ctx.unit_id
+    entry = (ctx.state.get("reviews") or {}).get(review_key)
     cycle_no = 1
     cycle = {}
     record = None
@@ -1135,7 +1137,7 @@ def cmd_review_report(ctx: Ctx, args):
             f"rodada {round_no} não reservada no ciclo {cycle_no}; rode `review-begin` "
             "antes de `review-report` nos modos shadow/convergence",
         )
-    dest = sk_review.report_path(ctx.run_dir, ctx.unit_id, cycle_no, round_no)
+    dest = sk_review.report_path(ctx.run_dir, review_key, cycle_no, round_no)
     legacy = sk_review.legacy_report_path(ctx.run_dir, round_no)
     if (
         cycle_no == 1
@@ -1200,6 +1202,7 @@ def cmd_review_report(ctx: Ctx, args):
                         ctx.unit_id,
                         round_no,
                         now,
+                        key=(review_key if step_arg else None),
                         detail=exc.detail,
                         finding_id=exc.extra.get("finding_id"),
                     )
@@ -1229,7 +1232,7 @@ def cmd_review_report(ctx: Ctx, args):
         captured = {}
 
         def persist(state, _unit):
-            entry_state = (state.get("reviews") or {}).get(ctx.unit_id)
+            entry_state = (state.get("reviews") or {}).get(review_key)
             cycles = entry_state.get("cycles") if isinstance(entry_state, dict) else None
             cycle_state = cycles[-1] if cycles and isinstance(cycles[-1], dict) else None
             rec = next(
@@ -1263,6 +1266,7 @@ def cmd_review_report(ctx: Ctx, args):
                     "B1",
                     round_no,
                     now,
+                    key=(review_key if step_arg else None),
                     head_sha=head_sha,
                     finding_ids=structural,
                     detail="achado blocker/major [estrutural] do revisor",
@@ -1281,6 +1285,7 @@ def cmd_review_report(ctx: Ctx, args):
                     "B3",
                     round_no,
                     now,
+                    key=(review_key if step_arg else None),
                     head_sha=head_sha,
                     finding_ids=recurrences,
                     detail="recorrência de nao_fechado com parent nao_fechado",
@@ -1516,6 +1521,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--review", help="revisão adversarial (última rodada)")
     p = add("review-report", "grava report-reviewer-<chave>-c<ciclo>-r<rodada>.md validado do relatório do revisor")
     p.add_argument("--round", type=int, required=True, help="número da rodada (>= 1)")
+    p.add_argument("--step", help="etapa do bug (ex.: E1); usa chave <ID>#<ETAPA>")
     p.add_argument("--audit-mode", choices=("full", "narrow"))
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--text-file", help="arquivo com o relatório completo do revisor")

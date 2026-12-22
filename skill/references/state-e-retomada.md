@@ -235,11 +235,11 @@ Campos adicionados durante o fluxo (não escreva à mão os protegidos):
 
 Campos **protegidos** (recusados por `set`/`push`): `status` saindo de
 `waiting_user`/`error` (só `resume`), gravar `status = error` (só `fail`/review-limit),
-`reviews`, `resume_history`, `error`, `questions`, `queue.*.findings` (modos
-`shadow`/`convergence`; use `review-triage`), `queue.*.rounds` e
-`queue.*.execution_plan.steps.*.rounds` (e subchaves), e no Android `delivery`,
-`design_review`, `qa_green_head`, projeções de status/PR de candidato existente e
-respostas de `user_test` (só `needed`/`checklist` antes do candidato). `set`/`push`
+`reviews`, `resume_history`, `error`, `questions`, `queue.*.findings` e
+`queue.*.execution_plan.steps.*.findings` (modos `shadow`/`convergence`; use
+`review-triage`), `queue.*.rounds` e `queue.*.execution_plan.steps.*.rounds` (e subchaves),
+e no Android `delivery`, `design_review`, `qa_green_head`, projeções de status/PR de
+candidato existente e respostas de `user_test` (só `needed`/`checklist` antes do candidato). `set`/`push`
 também validam coerência de projeção/etapas pendentes antes de salvar. Use os comandos
 próprios (`review-*`, `step`, `sk_unit.py`, `sk_done.py`).
 

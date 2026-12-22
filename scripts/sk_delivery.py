@@ -110,10 +110,10 @@ def correction_limit(state):
     return 3 + len(state.get("correction_extensions") or [])
 
 
-def grant_extension(state, fingerprint, now):
-    """Abre +1 rodada de correção da revisão final depois de um resume review_limit com diagnóstico."""
+def grant_extension(state, fingerprint, now, *, force=False):
+    """Abre +1 rodada de correção da revisão final depois de um resume review_limit/ESTRUTURAL."""
     pending = state.get("needs_correction")
-    if not pending or state.get("correction_round", 1) < correction_limit(state):
+    if not force and (not pending or state.get("correction_round", 1) < correction_limit(state)):
         return False
     extensions = state.setdefault("correction_extensions", [])
     if any(item.get("fingerprint") == fingerprint for item in extensions):
@@ -157,20 +157,193 @@ def begin_review(
     approval_state=None,
     approval_unit=None,
     approval_key=None,
+    review_mode="budget",
+    config=None,
+    has_arbiter=False,
+    head_sha=None,
 ):
     require_candidate(state)
-    author_approval = round_approval(correction_round, author_approval)
     previous = next((r for r in state["reviews"] if r["id"] == state["active_review_id"]), None)
     if previous and previous["status"] == "running":
         raise DeliveryError("review_running", "revisão final em andamento; conclua ou cancele a tentativa identificada")
     pending = state.get("needs_correction")
     approval_question_id = None
-    if pending:
+    released_by_convergence = False
+    convergence_ticket_id = None
+    released_by_local = False
+    cycle_round = None
+    use_convergence = review_mode == "convergence" and approval_state is not None and bool(approval_unit)
+    if use_convergence:
+        actual_head = head_sha or state["candidate"]["identity"]["head_sha"]
+        settings = sk_review.review_settings(config or {})
+        review_key = approval_key or f"{approval_unit}#final"
+        entry = (approval_state.get("reviews") or {}).get(review_key)
+        if not isinstance(entry, dict) and sk_review.final_rounds_consumed(state):
+            # Troca budget -> convergence no meio da unidade: importa o que já foi consumido.
+            try:
+                _, entry = sk_review._entry(
+                    approval_state,
+                    approval_unit,
+                    now,
+                    key=review_key,
+                    legacy_rounds=sk_review.final_rounds_consumed(state),
+                )
+            except sk_review.ReviewError as exc:
+                raise DeliveryError(exc.check, exc.detail) from exc
+        cycle = (entry.get("cycles") or [None])[-1] if isinstance(entry, dict) else None
+        cycle_no = (
+            cycle.get("cycle", 1) if isinstance(cycle, dict) else 1
+        )
+        cycle_used = sk_review._used(cycle) if isinstance(cycle, dict) else 0
+        cycle_round = cycle_used + 1
+        total_used = (
+            sum(sk_review._used(c) for c in entry.get("cycles", []) if isinstance(c, dict))
+            if isinstance(entry, dict)
+            else 0
+        )
+        # Disjuntores abertos e tetos valem em QUALQUER início (inclusive reavaliação no mesmo SHA).
+        if isinstance(cycle, dict):
+            open_list = sk_review.open_breakers(cycle)
+            if open_list:
+                breaker = open_list[-1]
+                drifted = sk_review._mark_head_drift(breaker, actual_head, now)
+                signals = ",".join(breaker.get("signals") or [])
+                if drifted:
+                    waiting = sk_review.structural_waiting(
+                        review_key,
+                        cycle,
+                        breaker=breaker,
+                        now=now,
+                        question=(
+                            f"Disjuntor {breaker.get('id')} aberto em {review_key} e o HEAD andou "
+                            f"desde {breaker.get('head_sha')}: fechamento exige decisão do autor "
+                            "(LOCAL | ESTRUTURAL | ABORT); árbitro LOCAL não fecha. Opções: "
+                            + "; ".join(sk_review.STRUCTURAL_OPTIONS)
+                        ),
+                        extra={"head_drifted": True},
+                    )
+                    raise _breaker_error(
+                        f"{review_key}: disjuntor aberto ({signals}) e HEAD andou; aguardando decisão do autor",
+                        waiting_structural=True,
+                        waiting=waiting,
+                        head_drifted=True,
+                    )
+                if not has_arbiter:
+                    waiting = sk_review.structural_waiting(
+                        review_key, cycle, breaker=breaker, now=now
+                    )
+                    raise _breaker_error(
+                        f"{review_key}: disjuntor aberto ({signals}) sem árbitro no perfil; aguardando decisão do autor",
+                        waiting_structural=True,
+                        waiting=waiting,
+                    )
+                raise _breaker_error(
+                    f"{review_key}: disjuntor aberto ({signals}); rode arbiter_structural e registre o veredito antes de iniciar nova revisão final",
+                    structural_review=True,
+                )
+        if cycle_round > settings["hard_cap"] or total_used >= settings["total_cap"]:
+            raise DeliveryError(
+                "review_limit",
+                f"teto de revisão esgotado em convergence (rodada {cycle_round} > hard_cap "
+                f"{settings['hard_cap']} ou total {total_used + 1} > total_cap {settings['total_cap']}); "
+                "novo ciclo exige resume com diagnóstico estruturado",
+            )
+        if pending:
+            previous_review = next(r for r in state["reviews"] if r["id"] == pending)
+            if not previous_review.get("triage"):
+                raise DeliveryError("triage_required", "trie os achados da revisão final antes de corrigir/revisar")
+            if previous_review["head_sha"] == actual_head:
+                raise DeliveryError("changes_required", "corrija e publique outro SHA antes da revisão final")
+            expected_delivery = state.get("correction_round", 1) + 1
+            if correction_round is not None and correction_round != expected_delivery:
+                raise DeliveryError(
+                    "review_limit",
+                    f"correção exige rodada {expected_delivery}",
+                )
+            correction_round = expected_delivery
+        elif correction_round is not None or author_approval:
+            raise DeliveryError("review_scope", "sincronização/tentativa final não autoriza nem consome correção")
+        if isinstance(cycle, dict):
+            grant = sk_review._local_grant_for(cycle, cycle_round)
+            if grant is not None:
+                grant["used"] = True
+                grant["used_at"] = now
+                grant["round_used"] = cycle_round
+                released_by_local = True
+        if not released_by_local and cycle_round > settings["budget"]:
+            if has_arbiter:
+                ticket = (
+                    sk_review._valid_convergence_ticket(cycle, cycle_round, actual_head)
+                    if isinstance(cycle, dict)
+                    else None
+                )
+                if ticket is not None:
+                    if (author_approval or "").strip():
+                        raise DeliveryError(
+                            "review_scope",
+                            "rodada liberada por convergência não usa --author-approved",
+                        )
+                    released_by_convergence = True
+                    convergence_ticket_id = ticket.get("ticket_id")
+                    author_approval = None
+                else:
+                    sk_review.record_breaker_signal(
+                        approval_state,
+                        approval_unit,
+                        config or {},
+                        "B4",
+                        cycle_round,
+                        now,
+                        key=review_key,
+                        head_sha=actual_head,
+                        detail=(
+                            f"revisão final Android rodada {cycle_round} além do orçamento "
+                            f"sem ticket de convergência válido para o HEAD {str(actual_head or '?')[:12]}"
+                        ),
+                    )
+                    raise _breaker_error(
+                        f"{review_key}: rodada {cycle_round} além do orçamento sem ticket de convergência válido; B4 aberto — revisão estrutural necessária",
+                        structural_review=True,
+                        persist_state=True,
+                        signal="B4",
+                    )
+            else:
+                text = (author_approval or "").strip()
+                if not text:
+                    raise DeliveryError(
+                        "review_approval_required",
+                        f"a rodada {cycle_round} de {review_key} exige pergunta dedicada review_extra respondida via resume (--author-approved)",
+                    )
+                try:
+                    validated = sk_review.validate_extra_approval(
+                        approval_state,
+                        approval_unit,
+                        cycle_round,
+                        text,
+                        key=review_key,
+                        cycle=cycle_no,
+                    )
+                except sk_review.ReviewError as exc:
+                    raise DeliveryError(exc.check, exc.detail) from exc
+                approval_question_id = validated["question_id"]
+                author_approval = text
+        else:
+            if (author_approval or "").strip():
+                raise DeliveryError(
+                    "review_scope",
+                    "--author-approved só vale para rodada além do orçamento",
+                )
+            author_approval = None
+        if pending:
+            state["correction_round"] = correction_round
+            state["needs_correction"] = None
+    elif pending:
         previous_review = next(r for r in state["reviews"] if r["id"] == pending)
         if not previous_review.get("triage"):
             raise DeliveryError("triage_required", "trie os achados da revisão final antes de corrigir/revisar")
         if previous_review["head_sha"] == state["candidate"]["identity"]["head_sha"]:
             raise DeliveryError("changes_required", "corrija e publique outro SHA antes da revisão final")
+        author_approval = round_approval(correction_round, author_approval)
         expected = state.get("correction_round", 1) + 1
         if expected > correction_limit(state) or correction_round != expected:
             raise DeliveryError("review_limit", f"correção exige rodada {expected}; limite 2, terceira só com autorização, além disso só após resume com diagnóstico")
@@ -192,7 +365,10 @@ def begin_review(
         raise DeliveryError("review_scope", "sincronização/tentativa final não autoriza nem consome correção")
     review = {"id": identifier(), "candidate_id": candidate_id(state),
               "head_sha": state["candidate"]["identity"]["head_sha"], "status": "running",
-              "started_at": now, "verified": False, "verdict": None}
+              "started_at": now, "verified": False, "verdict": None,
+              "review_mode": review_mode}
+    if cycle_round is not None:
+        review["cycle_round"] = cycle_round
     if pending:
         review.update(correction_of=pending, correction_round=correction_round, author_approval=author_approval)
         if approval_question_id:
@@ -200,11 +376,24 @@ def begin_review(
                 author_approval_question_id=approval_question_id,
                 question_id=approval_question_id,
             )
+    if released_by_convergence:
+        review.update(
+            released_by_convergence=True,
+            convergence_ticket_id=convergence_ticket_id,
+        )
+    if released_by_local:
+        review["released_by_local"] = True
     state["reviews"].append(review)
     state["active_review_id"] = review["id"]
     state["phase"] = "review_running"
     touch(state)
     return copy.deepcopy(review)
+
+
+def _breaker_error(detail, **extra):
+    exc = DeliveryError("review_breaker_open", detail)
+    exc.extra = extra
+    return exc
 
 
 def finish_review(state, review_id, proof, now):

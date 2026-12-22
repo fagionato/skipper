@@ -49,7 +49,7 @@ class DeliveryProfilesBase(Base):
         fixture = Path(__file__).resolve().parent / "fixtures" / "ios-android.skipper.toml"
         text = fixture.read_text(encoding="utf-8")
         text = text.replace(
-            "[delivery.android]", f"[delivery]\n{block.strip()}\n\n[delivery.android]"
+            "[delivery]\n", f"[delivery]\n{block.strip()}\n", 1
         )
         self.write_config(text)
 

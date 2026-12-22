@@ -498,18 +498,21 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   O resultado do relatório guarda SHA-256 e é imutável; repetir com o mesmo relatório/
   resultado é idempotente, mudar é `review_immutable`.
 - **Modos de revisão (`[delivery] review_mode`):** `"convergence"` ("review inteligente",
-  **padrão** em unidade regular — tabela §3.8: D10 altera D7 nos termos abaixo), `"budget"`
-  (fixo anterior, D7 inalterado; usado automaticamente em Android e etapas de bug sem chave
-  explícita até a D18) e `"shadow"` (opcional: aplica bloco estruturado, `review-triage`,
-  templates novos, `converge`/disjuntores só para registro e aviso; D7 continua decidindo,
-  nada bloqueia). Chaves: `review_budget` (padrão 2), `review_extra_with_author` (padrão
-  `true`), `review_mode` (padrão `"convergence"` em unidade regular), `review_hard_cap`
-  (padrão 5 por ciclo) e `review_total_cap` (padrão 8 por chave somando ciclos);
-  `review_hard_cap >= review_budget` e `review_total_cap >= review_hard_cap` são validados
-  quando o modo não é `budget` ou a chave é declarada. Na v1, `review_mode = "convergence"`
-  **explícito** é recusado no `init` (e no `steps-plan`) para unidade Android, perfil
-  `android_candidate` e etapa de bug (`execution_plan`); sem chave explícita, esses casos
-  caem automaticamente para `"budget"` com aviso (D15/D18).
+  **padrão em todos os fluxos** — unidade regular, Android `android_candidate` em `<ID>#final`
+  ou `<ID>#final@<integration_id>`, e etapas de bug em `<BUG>#<ETAPA>`, D10/D18), `"budget"` (fixo anterior, D7 — 2 rodadas +
+  aprovação manual das extras) e `"shadow"` (opcional: observa/registra sem bloquear, mantendo
+  D7). Chaves: `review_budget` (padrão 2), `review_extra_with_author` (padrão `true`),
+  `review_mode` (padrão `"convergence"`), `review_hard_cap` (padrão 5 por ciclo) e
+  `review_total_cap` (padrão 8 por chave somando ciclos); `review_hard_cap >= review_budget` e
+  `review_total_cap >= review_hard_cap` são validados quando o modo não é `budget` ou a chave é
+  declarada. Em Android, `review-final --finish`/`--triage` usam a chave `<ID>#final` (ou
+  `<ID>#final@<integration_id>` em `merged_pending_validation`), com `cycle_round` próprio por
+  ciclo, triagem deduplicada por `id`/`ref` (aceitando prefixo `rodada 1:` e `test-gate:`), e
+  `ESTRUTURAL`/`review_limit` abrindo novo ciclo na chave alvo e registrando extensão no
+  delivery correspondente. Em etapas de bug, reserve com `review-begin --unit <BUG>#<ETAPA>`
+  antes de lançar o revisor, grave o relatório versionado com `sk_unit.py review-report --unit
+  <BUG> --step <ETAPA>` e conclua com `sk_state.py step --action review` (que atualiza
+  `steps[j].rounds.review`, valida `## Veredito`/bloco estruturado e registra B1/B3).
 - **Achados estruturados e triagem protegida (D13, modos `shadow`/`convergence`):** o
   relatório do revisor traz a seção obrigatória `## Achados (estruturado)` com um bloco JSON
   (fenced `json` ou JSON puro): lista de `{id, severity, file, line, tags, parent,
@@ -538,8 +541,9 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   na rodada anterior; em `shadow` viram aviso/evento em `cycles[].shadow_breakers` e
   `convergence_warnings`, em `convergence` abrem `cycles[].breakers`.
 - **Convergência (D10/D11, `convergence`):** depois da rodada e antes de reservar a
-  seguinte, rode `sk_state.py converge --run "$RUN_DIR" --unit <ID>` (mesma avaliação via
-  `sk_review.py converge --run "$RUN_DIR" --unit <ID>`, com a trava do run). Contagens
+  seguinte, rode `sk_state.py converge --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final>` (mesma
+  avaliação via `sk_review.py converge --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final>` ou
+  `--key <chave>`, com a trava do run). Contagens
   brutas por `reported_severity` (exclui só `out_of_scope: true`; não desconta rejeição nem
   árbitro): `B_n/M_n/N_n` (`N_n` = `novo` de qualquer severidade). Regra: mesmo escopo ou
   estreitando compara com `n-1` (`C1`: `B_n ≤ B_ref` e `B_n+M_n < B_ref+M_ref`; `C2`:
@@ -563,9 +567,9 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   closed_at, r1_local_exempt?, head_drifted?}`). Com disjuntor aberto `review-begin` é
   recusado (`review_breaker_open`): com árbitro no perfil, rode o template §4.4
   (`sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role arbiter_structural
-  --run "$RUN_DIR" --unit <ID> --repo "$CANONICAL"`, sessão nova/contexto frio, somente
+  --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final> --repo "$CANONICAL"`, sessão nova/contexto frio, somente
   leitura, família ≠ implementador) e registre o veredito estruturado com
-  `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID> --result-file <json>`
+  `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final> --result-file <json>`
   (`LOCAL|ESTRUTURAL|AUTOR` + `evidence`/`diagnosis`); sem árbitro (ou com `HEAD` andando
   desde o disjuntor) vai a `waiting_user` (`reason: structural`). `LOCAL` fecha o disjuntor
   e libera +1 rodada completa; em geral um segundo disjuntor no ciclo vai ao autor (exceção
@@ -585,7 +589,7 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   escalonamento automático de modelo.
 - **Prompt do revisor:** `handoff-templates.md` §2, renderizado a partir do estado/git:
   `sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role reviewer|reviewer_round
-  --run "$RUN_DIR" --unit <ID> [--round <N>] --repo "$CANONICAL"` (rodada N≥2 estreita:
+  --run "$RUN_DIR" --unit <ID> [--step <ETAPA> | --key <chave>] [--round <N>] --repo "$CANONICAL"` (rodada N≥2 estreita:
   achados aceitos/rejeitados da rodada anterior, commits de correção e delta
   `git -C "$WT" diff <sha-da-rodada-anterior>..HEAD`; a rodada anterior precisa ter
   `head_sha` — o `review-begin` atual grava; runs antigos podem passar
@@ -675,24 +679,31 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
     `test-gate` daquele SHA terminar (uma triagem por SHA);
   - com aceitos: **uma correção só** com a lista unificada, refaça o que ela tocou,
     `sync-main` + `publish`, e abra nova revisão final no novo SHA com
-    `--correction-round 2` (ou 3 com a pergunta dedicada `review_extra` respondida via
-    `resume` e `--author-approved "<resposta literal>"`; sem a pergunta/flag é recusado;
-    não há 4ª). A revisão final nova faz auditoria completa e substitui a rodada 2
-    estreita; o test-gate roda de novo no novo SHA candidato (nova prova; SHA invalida a
-    anterior).
+    `--correction-round <N>` (em `convergence`, `cycle_round` avança por ciclo e rodadas
+    `budget+1..review_hard_cap` usam ticket de `converge` com árbitro — ou D7 sem árbitro; em
+    `budget`, 3ª exige pergunta dedicada `review_extra` e `--author-approved`). A revisão final
+    nova faz auditoria completa; o test-gate roda de novo no novo SHA candidato (nova prova;
+    SHA invalida a anterior).
   - `merge` exige revisão final `APROVAR` verificada e, para PR criado pelo fluxo atual
     (`test_gate_required`), prova `test-gate` verde no mesmo SHA do candidato com log
     intacto (`test_gate_pending` caso contrário); em fundação Android exige também o
     `design-review` aprovado (abaixo).
-- **Regras do orçamento Android (delivery):** a revisão final não usa `--review-round`;
-  rodadas 1/2/3 de correção continuam com o limite do runbook (2 correções normais + 3ª
-  só com pergunta dedicada `review_extra` respondida via `resume` e `--author-approved`
-  igual à resposta gravada; D7). A rodada de extensão (4, 5…) aberta por diagnóstico
-  também exige pergunta dedicada `review_extra` daquela rodada respondida via `resume`.
-  O contador legado `queue[i].rounds.review` é importado uma
-  única vez para `delivery.correction_round` antes da primeira revisão final; depois só o
-  início de uma correção final consome esse orçamento. Tentativas finais de fechamento/
-  sincronização da main não consomem correção; achados exigem triagem antes de corrigir.
+- **Regras do orçamento Android (delivery):** em `review_mode = "convergence"` (padrão, D18),
+  a revisão final espelha ciclos/rodadas em `state.reviews["<ID>#final"]` (ou
+  `<ID>#final@<integration_id>` em `merged_pending_validation`), com `cycle_round` próprio por
+  ciclo (separado do `correction_round` global): com árbitro no perfil, `converge` libera
+  `budget+1..review_hard_cap` por ticket válido no `HEAD` e disjuntores seguem
+  `arbiter_structural` (`LOCAL|ESTRUTURAL|AUTOR`); atingir `review_hard_cap`/`review_total_cap`
+  em `review-final --start` grava `status = error` (`error.step = "review_limit"`, `error.unit =
+  "<ID>#final"` ou `#final@...`) para `resume --diagnosis-file` abrir novo ciclo. Sem árbitro
+  em `convergence`, rodadas extras seguem D7 (em `review_mode = "budget"`, use `--unit <ID>`):
+  `ask-extra-round --unit <ID>#final --round <N>` (perguntas legadas em `<ID>` aceitas só no
+  sentido legado → `#final`) e `--author-approved` igual à resposta gravada. O contador legado
+  `queue[i].rounds.review` é importado uma única vez para `delivery.correction_round` antes da
+  primeira revisão final; depois só o início de uma correção final consome esse contador.
+  Tentativas finais de fechamento/sincronização da main não consomem correção, mas em
+  `convergence` respeitam disjuntores abertos e tetos do ciclo; achados exigem triagem antes de
+  corrigir.
   `sk_unit.py review-final --cancel <review_id> --reason "<evidência de que o processo
   terminou/perdeu>"` cancela tentativa incompleta; `--finish` confere `status:
   completed`, `verification.match: true`, `git_before`/`git` com mesmo head/branch e
@@ -859,7 +870,8 @@ regra já decide nem para desempatar com o autor. Registre cada chamada em
 
    **Rodadas rev/fix (regra do estado real):** rodada de revisão é a concluída —
    `state.reviews` (`cycles[].rounds` com `status: completed` nas chaves `<ID>`/`<ID>#etapa`,
-   mais `legacy_rounds` importados) e `delivery.reviews` (`status: completed`). Tentativa
+   mais `legacy_rounds` importados) e `delivery.reviews` (`status: completed`; `<ID>#final` é o
+   espelho dela e não soma de novo). Tentativa
    reservada/em andamento, cancelada ou falha não conta. Rodada de correção é a revisão
    concluída que pediu mudanças e teve correção posterior: em `state.reviews`, rodada regular
    não aprovada (`result != approved`) com rodada posterior; em `delivery.reviews`, revisão
@@ -920,7 +932,8 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
 4. **Android — candidato, revisão final, gate de desenho e `test-gate`:** siga `§4` e
    `references/entrega.md`. `pr` registra o candidato (identidade host/repo/branch/PR/head/
    base) em `delivery`; a revisão final identificada e o `sk_unit.py test-gate` rodam no
-   mesmo SHA da rodada 1; com correção, nova revisão final (`--correction-round 2/3`),
+   mesmo SHA da rodada 1; com correção, nova revisão final (`--correction-round <N>`, usando
+   `cycle_round` por ciclo em `<ID>#final` ou `<ID>#final@<integration_id>`),
    `sync-main`/`publish`/`test-gate` no SHA novo. Em fundação Android, `sk_unit.py
    design-review --run "$RUN_DIR" --unit <ID> --request [--question "<pergunta>"]`
    devolve o ID do pedido; apresente ao autor e registre a resposta exata com
@@ -1063,10 +1076,10 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   Estado `error` é ativo para unicidade e para sentinela/watchdog/claim; não é retomado
   automaticamente. `resume --answer-file` sai de `error`; se `error.step == "review_limit"`,
   exige também `--diagnosis-file <JSON>` válido:
-  `{ "unit": "<ID ou ID#ETAPA>", "cause": "...", "corrective_action": "...",
-  "evidence": "<texto|lista|objeto não vazio>" }` — abre novo ciclo de revisão com
-  orçamento renovado; fingerprint repetido (objeto inteiro, inclusive chaves extras) é
-  recusado. `watchdog_timeout` (3 tentativas de claim sem heartbeat novo) também grava
+  `{ "unit": "<ID | ID#ETAPA | ID#final | ID#final@integration_id>", "cause": "...",
+  "corrective_action": "...", "evidence": "<texto|lista|objeto não vazio>" }` — abre novo
+  ciclo de revisão com orçamento renovado; fingerprint repetido (objeto inteiro, inclusive
+  chaves extras) é recusado. `watchdog_timeout` (3 tentativas de claim sem heartbeat novo) também grava
   `error` e exige retomada explícita. Detalhes em `references/state-e-retomada.md`.
 - **Retomada por queda/limite:** `claim`/watchdog/cron só retomam `status: running`;
   reconcile o estado real antes de agir (§ Reconciliação), sem perguntar e sem alterar

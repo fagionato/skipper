@@ -20,7 +20,12 @@ class BugStepsTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.run = Path(self.tmp.name)
         self.state = {"status": "running", "scope": {"kind": "bugs"}, "current_us": None,
+                      "repo": {"canonical_dir": str(self.run)},
                       "queue": sk_state.queue_from_resolved([{"id": "BUG-224"}])}
+        (self.run / ".skipper.toml").write_text(
+            '[project]\nid = "demo"\nname = "Demo"\n\n[delivery]\nreview_mode = "budget"\n',
+            encoding="utf-8",
+        )
         sk_state.save_state(self.run, self.state)
         self.plan = self.run / "plan.json"
         self.plan.write_text(json.dumps([{"id": f"E{i}", "title": f"Stage {i}",

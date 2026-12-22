@@ -559,14 +559,22 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   tag do revisor (D13), abordagem primeiro na rodada 1, rodada 2 estreita com tags,
   auditoria completa a partir da 3ª rodada e `BLOQUEIO ESTRUTURAL` do corretor só com árvore
   limpa (D14), e implantação com `convergence` ("review inteligente") por padrão em
-  unidade regular — `shadow` opcional por repo e `budget` opcional ou fallback implícito em
-  Android/etapas de bug na v1 (D15, atualizada em 2026-12-21 pelo autor: padrão alterado de
-  `budget` para `convergence`, com o `/skipper doctor` explicando os dois modos e indicando
-  que o padrão é o review inteligente). Texto completo em
+  **todos** os fluxos — unidade regular, Android (`android_candidate`) e etapas de bug
+  (`execution_plan`); `shadow` opcional por repo e `budget` opcional (D15, atualizada em
+  2026-12-21). Texto completo em
   [`docs/propostas/revisao-por-convergencia.md`](propostas/revisao-por-convergencia.md) §5.
-- **D16–D18 (adiadas em 2026-12-21)** — Reimplementação automática após `ESTRUTURAL` (D16),
-  escalonamento automático do implementador para o nível complexo (D17) e extensão a Android
-  e etapas de bug (D18).
+- **D16–D17 (adiadas em 2026-12-21)** — Reimplementação automática após `ESTRUTURAL` (D16) e
+  escalonamento automático do implementador para o nível complexo (D17).
+- **D18 (entregue em 2026-12-21)** — Revisão por convergência estendida a **Android
+  (`android_candidate`) e etapas de bug (`execution_plan`)**: `review_mode = "convergence"` é o
+  padrão universal em todos os fluxos (regular, iOS, Android e bugs em etapas), mantendo `budget`
+  e `shadow` como opções explícitas. Android usa a chave `<ID>#final` (ou
+  `<ID>#final@<integration_id>` em `merged_pending_validation`) em `state.reviews`
+  (deduplicação da triagem única + `test-gate`, liberação de `cycle_round > budget` por ticket
+  ou `LOCAL`, `ESTRUTURAL`/`review_limit` abrindo novo ciclo e extensão via
+  `sk_delivery.grant_extension`); etapas de bug usam `<BUG>#<ETAPA>` com `review-begin` +
+  `review-report --step` + `step --action review`, proteção de
+  `execution_plan.steps.*.findings` e bloqueio de `step --action fix/review` por disjuntor.
 - **D19 (decidida, 2026-12-21)** — Aviso de clone do Skipper desatualizado no pré-voo e no
   `continuar`: o helper `sk_doctor.py self-check` faz `git fetch` no clone e compara `HEAD`
   com `origin/main`; atrás mostra `Skipper N commits atrás` e o `pull` com caminho absoluto,
@@ -593,8 +601,8 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | Confirmação antes do `init` | PR #40: `sk_state.py init` exige `--author-confirmation` com a resposta literal do autor, gravada em `state.author_confirmation` e no cabeçalho do `RUN_LOG.md`; nenhuma política de sessão nem a autorização permanente dispensa. Validado em run real da Fase 19 do Achei (2026-12-20): confirmação literal idêntica no estado e no log, sem worktree, heartbeat ou notificação antes da resposta |
 | Perfil DSH padrão (orquestrador DeepSeek) | PR #41: implementador normal DeepSeek V4.1 Flash `max` via DSH, complexo Gemini Helium `xhigh` via Antigravity; revisor normal Helium `high` via Antigravity, complexo DeepSeek `max` via DSH; árbitro Opus 5.5 `medium` via Antigravity (runner `antigravity` aceita Gemini e Claude). Validado no mesmo run real |
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
-| Revisão por convergência (R0–R5) | entregue em 2026-12-21 (D10–D15): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` (tabela §3.8, `LOCAL`/`ESTRUTURAL`/`AUTOR`, resume estrutural). Atualizado em 2026-12-21: padrão em unidade regular passa a ser `convergence` ("review inteligente"); `/skipper doctor` explica `convergence` vs `budget` e indica que o padrão é o review inteligente; Android/etapas de bug sem `review_mode` explícito caem para `budget` (explícito continua recusado até a D18) |
-| Aviso de clone do Skipper desatualizado (D19) | `sk_doctor.py self-check` (fetch + comparação `HEAD` × `origin/main`, atrás/atualizado/não verificado), aviso na confirmação do pré-voo e no `confirm-resume` do `continuar`, sem bloquear nem fazer `pull` (PR em aberto) |
+| Revisão por convergência (R0–R5 + D18) | entregue em 2026-12-21 (D10–D15 + D18): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` universal (unidade regular, Android `android_candidate` em `<ID>#final`/`#final@<integration_id>` e etapas de bug em `<BUG>#<ETAPA>`). `/skipper doctor` explica `convergence` (padrão, review inteligente) vs `budget` (fixo) vs `shadow` (opcional) |
+| Aviso de clone do Skipper desatualizado (D19) | `sk_doctor.py self-check` (fetch + comparação `HEAD` × `origin/main`, atrás/atualizado/não verificado), aviso na confirmação do pré-voo e no `confirm-resume` do `continuar`, sem bloquear nem fazer `pull` (PR #48) |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por
@@ -622,17 +630,17 @@ resolveram saiu daqui; S9 e S10 não são trabalho de agente.
 3. **S10 — remoção das skills antigas (só com ordem do autor).** Remover `ac-`/`ef-`/`cc-`, o
    fallback `achei-*` do `notify.sh` e `ACHEI_EXEC_ROOT`, por repositório, somente depois da
    validação S9 e com ordem explícita do autor.
-4. **Revisão por convergência — calibração em `shadow` (implementada em 2026-12-21, D10–D15).**
-   Fases R0–R5 entregues para unidade regular (relatório versionado, achados estruturados,
-   `review-triage` protegida, templates, `converge`, disjuntores, modo `convergence` e
-   documentação); **padrão em unidade regular é `convergence`** (atualizado em 2026-12-21;
-   Android/etapas de bug sem chave explícita caem para `budget` e recusam `convergence`
-   explícito até a D18)
-   (D18). Falta a calibração do autor: ligar `shadow` por repo, medir ruído de disjuntor,
-   taxa de rejeição de `[estrutural]` na R1, `B4` evitados pela comparação por escopo e
-   concordância com as decisões D7 do autor (sugestão: ≥10 unidades com ≥2 rodadas) antes
-   de ligar `convergence`. Verificação: golden tests por cenário (incluindo o caso histórico
-   reconstruído) e números do modo `shadow` revisados pelo autor.
+4. **Revisão por convergência — calibração em `shadow` (implementada em 2026-12-21, D10–D15/D18).**
+   Fases R0–R5 entregues para unidade regular e estendidas em D18 para Android
+   (`android_candidate` em `<ID>#final` e `<ID>#final@<integration_id>`) e etapas de bug
+   (`<BUG>#<ETAPA>`): relatório versionado, achados estruturados, `review-triage` protegida,
+   templates, `converge`, disjuntores, modo `convergence` e documentação. **Padrão universal é
+   `convergence`** (`[delivery] review_mode = "budget"` ou `"shadow"` explícitos continuam
+   disponíveis). Falta a calibração do autor: ligar `shadow` por repo quando desejar medir ruído
+   de disjuntor, taxa de rejeição de `[estrutural]` na R1, `B4` evitados pela comparação por
+   escopo e concordância com as decisões D7 do autor (sugestão: ≥10 unidades com ≥2 rodadas).
+   Verificação: golden tests por cenário (incluindo o caso histórico reconstruído) e números do
+   modo `shadow` revisados pelo autor.
 5. **Itens de desenho deixados para "fase futura" (baixa prioridade, sem fase definida).** CLI
    `cc_plan.next_unit` (§3.7); comando de "novo doc" (`[docs].learnings`/`new_doc_cmd`, §4.2);
    `[[gate.checks]]` declarativos por `stage` (`each_sha`/candidato, §4.2 e §5).

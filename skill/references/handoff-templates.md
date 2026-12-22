@@ -378,7 +378,7 @@ do {{docs.agent_rules_name}}, {{guardrails.source}}{{docs.reviewer_docs_clause}}
    de linha. Sem os três campos o `review-report` recusa o achado.
 {{/if}}{{/if}}
 {{#if reviewer_full_round3}}
-Auditoria completa da rodada {{run.round}} (`audit_mode = full`; a rodada 2 foi estreita). Achados
+Auditoria completa da rodada {{run.round}} (`audit_mode = full`). Achados
 anteriores com id, severidade, tags e veredito — marque `nao_fechado` com `parent` nos aceitos que
 continuam e `novo` para os demais:
 {{run.previous_findings}}

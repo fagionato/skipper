@@ -332,16 +332,16 @@ class DecisionTableTests(ConvergenceModeBase):
         self.assertEqual(state["error"]["step"], "review_limit")
 
 
-    def test_steps_plan_recusado_em_convergence(self):
+    def test_steps_plan_aceito_em_convergence(self):
         steps = self.write_json("steps.json", [
             {"id": "E1", "title": "etapa", "briefing": "brief"}
         ])
-        self.state_fail(
+        self.state_ok(
             "steps-plan", "--run", str(self.run_dir), "--unit", "BUG-010",
             "--file", str(steps),
         )
         unit = next(u for u in self.state()["queue"] if u["id"] == "BUG-010")
-        self.assertNotIn("execution_plan", unit)
+        self.assertIn("execution_plan", unit)
 
 
 class StructuralVerdictFlowTests(ConvergenceModeBase):
@@ -722,47 +722,29 @@ class InitRefusalTests(unittest.TestCase):
             text=True,
         )
 
-    def test_recusa_convergence_em_unidade_android_e_etapa_de_bug(self):
-        _, repo, queue_file, profile = self._init("", {
-            "id": "US-001", "title": "android", "platform": "android"
-        })
-        proc = self._run_init(repo, queue_file, profile)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("convergence", proc.stderr)
-        self.assertIn("Android", proc.stderr)
-        _, repo, queue_file, profile = self._init("", {
-            "id": "BUG-001", "title": "bug",
-            "execution_plan": {"steps": [{"id": "E1", "status": "pending"}]},
-        })
-        proc = self._run_init(repo, queue_file, profile)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("etapa de bug", proc.stderr)
-        # Unidade regular em convergence continua aceita.
-        _, repo, queue_file, profile = self._init("", {
-            "id": "US-002", "title": "regular", "platform": "ios"
-        })
-        proc = self._run_init(repo, queue_file, profile)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+    def test_aceita_convergence_em_unidade_android_e_etapa_de_bug(self):
+        for label, item in (
+            ("and", {"id": "US-001", "title": "android", "platform": "android"}),
+            ("bug", {
+                "id": "BUG-001", "title": "bug",
+                "execution_plan": {"steps": [{"id": "E1", "status": "pending"}]},
+            }),
+            ("ios", {"id": "US-002", "title": "regular", "platform": "ios"}),
+        ):
+            with self.subTest(label=label):
+                _, repo, queue_file, profile = self._init("", item)
+                proc = self._run_init(repo, queue_file, profile)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def test_by_platform_android_candidate_recusado_mesmo_com_fila_vazia(self):
+    def test_by_platform_android_candidate_aceito_com_fila_vazia(self):
         _, repo, queue_file, profile = self._init(
             'by_platform = { android = "android_candidate" }\n',
             empty=True,
         )
         proc = self._run_init(repo, queue_file, profile)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("android_candidate", proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def test_resolve_profile_falha_fechado_em_convergence(self):
-        _, repo, queue_file, profile = self._init(
-            'by_platform = { android = "standard" }\n',
-            {"id": "US-003", "title": "sem mapa", "platform": "ios"},
-        )
-        proc = self._run_init(repo, queue_file, profile)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("resolver o perfil", proc.stderr)
-
-    def test_default_implicito_cai_para_budget_em_etapa_de_bug_e_android(self):
+    def test_default_convergence_ativo_em_etapa_de_bug_sem_override(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -792,9 +774,8 @@ class InitRefusalTests(unittest.TestCase):
         }), encoding="utf-8")
         proc = self._run_init(repo, queue_file, profile)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("budget", proc.stderr)
         st = sk_state.load_state(root / "runs" / "run1")
-        self.assertEqual(st.get("review_mode_override"), "budget")
+        self.assertIsNone(st.get("review_mode_override"))
 
 
 if __name__ == "__main__":

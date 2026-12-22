@@ -847,9 +847,9 @@ class Runner(unittest.TestCase):
         text = adapter.read_text(encoding="utf-8")
         adapter.write_text(
             text.replace(
-                "[delivery.android]",
-                "[delivery]\nreview_budget = 3\nreview_extra_with_author = false\n\n"
-                "[delivery.android]",
+                "[delivery]\n",
+                "[delivery]\nreview_budget = 3\nreview_extra_with_author = false\n",
+                1,
             ),
             encoding="utf-8",
         )

@@ -1013,6 +1013,29 @@ def apply_triage(
         )
     ]
     findings.extend(copy.deepcopy(projected))
+    if "#" in review_key:
+        step_id = review_key.split("#", 1)[1]
+        plan = unit.get("execution_plan") if isinstance(unit, dict) else None
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        step_item = next(
+            (s for s in steps or [] if isinstance(s, dict) and s.get("id") == step_id),
+            None,
+        )
+        if step_item is not None:
+            step_findings = step_item.get("findings")
+            if not isinstance(step_findings, list):
+                step_findings = []
+                step_item["findings"] = step_findings
+            step_findings[:] = [
+                existing
+                for existing in step_findings
+                if not (
+                    isinstance(existing, dict)
+                    and existing.get("round") == round_no
+                    and str(existing.get("id")) in ids
+                )
+            ]
+            step_findings.extend(copy.deepcopy(projected))
     signals = []
     structural = [
         item
@@ -1083,6 +1106,12 @@ def current_cycle(state: dict, unit_id: str, key: str | None = None) -> int:
     return 1
 
 
+# Veredito canônico aceito em relatórios de revisão (fonte única p/ sk_unit e sk_state).
+REVIEW_VERDICT_RE = re.compile(
+    r"(?im)^##\s*Veredito\s*$\s*(APROVAR|MUDANÇAS NECESSÁRIAS)\b"
+)
+
+
 def _question_matches(
     question: dict,
     unit_id: str,
@@ -1102,12 +1131,22 @@ def _question_matches(
             or question_cycle != cycle
         ):
             return False
-    qkeys = {
-        value
-        for value in (question.get("review_key"), question.get("unit"))
-        if isinstance(value, str) and value
-    }
-    return target_key in qkeys or (target_key == unit_id and unit_id in qkeys)
+    is_final_target = (
+        target_key == f"{unit_id}#final"
+        or target_key.startswith(f"{unit_id}#final@")
+    )
+    q_rkey = str(question.get("review_key") or "").strip()
+    if q_rkey:
+        if q_rkey == target_key:
+            return True
+        # Compatibilidade legada: `ask-extra-round` antigo gravava `review_key = <ID>` (sem `#final`).
+        return is_final_target and q_rkey == unit_id
+    q_unit = str(question.get("unit") or "").strip()
+    if not q_unit:
+        return False
+    if q_unit == target_key:
+        return True
+    return q_unit == unit_id and (target_key == unit_id or is_final_target)
 
 
 def validate_extra_approval(
@@ -1214,6 +1253,41 @@ def _is_android(unit: dict) -> bool:
     return str(unit.get("platform") or "").strip().lower() == "android"
 
 
+def final_rounds_consumed(delivery, *, before: str | None = None) -> int:
+    """Rodadas de correção que a revisão final já consumiu em `delivery.reviews`.
+
+    Mede como o modo `budget`: tentativa cancelada/falha ou reavaliação da mesma rodada não
+    soma. `before` ignora a revisão indicada e as posteriores (ela vira rodada estruturada).
+    """
+    if not isinstance(delivery, dict):
+        return 0
+    imported = delivery.get("budget_import") or {}
+    current = 1
+    if imported.get("source") == "legacy":
+        current = max(1, int(imported.get("legacy_review_round") or 0))
+    consumed = 0
+    for review in delivery.get("reviews") or []:
+        if not isinstance(review, dict):
+            continue
+        if before and review.get("id") == before:
+            break
+        current = max(current, int(review.get("correction_round") or 0))
+        if review.get("status") == "completed":
+            consumed = current
+    return consumed
+
+
+def _final_delivery(unit: dict, review_key: str):
+    """Delivery que guarda as revisões da chave `<ID>#final[@<integração>]` (ou None)."""
+    base = f"{unit.get('id')}#final"
+    delivery = unit.get("delivery") if isinstance(unit.get("delivery"), dict) else {}
+    if review_key == base:
+        return delivery
+    if review_key.startswith(base + "@"):
+        return (delivery.get("integration") or {}).get("validation")
+    return None
+
+
 def _entry(
     state: dict,
     unit_id: str,
@@ -1222,6 +1296,7 @@ def _entry(
     key: str | None = None,
     legacy_rounds: int | None = None,
     meta: dict | None = None,
+    before_review: str | None = None,
 ):
     unit = _unit(state, unit_id)
     review_key = key or unit_id
@@ -1231,7 +1306,11 @@ def _entry(
     entry = reviews.get(review_key)
     if not isinstance(entry, dict):
         if legacy_rounds is None:
-            if _is_android(unit) or review_key != unit_id:
+            final_delivery = _final_delivery(unit, review_key)
+            if final_delivery is not None:
+                # Revisões feitas antes de a chave existir (ex.: em `budget`) contam no teto.
+                legacy = final_rounds_consumed(final_delivery, before=before_review)
+            elif _is_android(unit) or review_key != unit_id:
                 legacy = 0
             else:
                 legacy = (unit.get("rounds") or {}).get("review", 0)
@@ -1514,6 +1593,7 @@ def _plan_round_convergence(
                     "(LOCAL | ESTRUTURAL | ABORT); árbitro LOCAL não fecha. Opções: "
                     + "; ".join(STRUCTURAL_OPTIONS)
                 ),
+                extra={"head_drifted": True},
             )
             raise ReviewError(
                 "review_breaker_open",
@@ -2467,7 +2547,7 @@ def converge(
         problem = _validate_round_data(record, label)
         if problem:
             return fail(problem)
-    worktree_path = worktree or unit.get("worktree")
+    worktree_path = worktree or (entry.get("worktree") if isinstance(entry, dict) else None) or unit.get("worktree")
     if not isinstance(worktree_path, str) or not worktree_path.strip():
         return fail("worktree_missing")
     if not Path(worktree_path).is_dir():
@@ -2705,7 +2785,7 @@ def structural_block(
                     "structural_block",
                     f"payload.{field} deve ser texto não vazio",
                 )
-    worktree_path = worktree or unit.get("worktree")
+    worktree_path = worktree or (entry.get("worktree") if isinstance(entry, dict) else None) or unit.get("worktree")
     if not isinstance(worktree_path, str) or not worktree_path.strip():
         raise ReviewError("structural_block", f"{unit_id}: worktree ausente no estado")
     if not Path(worktree_path).is_dir():
@@ -2946,7 +3026,8 @@ def apply_structural_verdict(
                 f"{review_key}: nenhum disjuntor aberto no ciclo {cycle.get('cycle')}",
             )
         breaker = open_list[-1]
-    actual_head = _actual_head_for_unit(state, unit_id, worktree)
+    effective_wt = worktree or (entry.get("worktree") if isinstance(entry, dict) else None)
+    actual_head = _actual_head_for_unit(state, unit_id, effective_wt)
     drifted = _mark_head_drift(breaker, actual_head, now)
     verdict = normalized["verdict"]
     breaker["arbiter_evidence"] = normalized.get("evidence")
@@ -3325,8 +3406,9 @@ def resume_structural(
         if return_point is None:
             return_point = decision["payload"].get("return_point")
         if return_point is not None:
+            effective_wt = worktree or (entry.get("worktree") if isinstance(entry, dict) else None)
             validate_return_point(
-                state, unit_id, return_point, worktree=worktree
+                state, unit_id, return_point, worktree=effective_wt
             )
         result = apply_diagnosis(
             state, unit_id, diagnosis, now, key=review_key
@@ -3369,6 +3451,394 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--unit", required=True)
     item.add_argument("--key")
     return parser
+
+
+def _normalize_final_ref(ref: str) -> tuple[str, str]:
+    """Remove prefixo `rodada 1:` / `final:` mantendo a origem para id determinístico."""
+    raw = str(ref or "").strip()
+    low = raw.casefold()
+    for prefix, tag in (("rodada 1:", "paired_r1"), ("final:", "final")):
+        if low.startswith(prefix):
+            return raw[len(prefix):].strip(), tag
+    return raw, "final"
+
+
+def _stable_extra_id(prefix: str, ref: str, severity: str) -> str:
+    seed = f"{prefix}:{ref.strip().casefold()}:{severity.strip().casefold()}"
+    return f"{prefix}-{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]}"
+
+
+def record_final_review(
+    state: dict,
+    unit_id: str,
+    config,
+    round_no: int,
+    verdict: str,
+    findings_structured: list[dict],
+    head_sha: str | None,
+    now: str,
+    *,
+    key: str | None = None,
+    review_id: str | None = None,
+    short_circuit: bool = False,
+) -> dict:
+    """Registra uma revisão final Android concluída em `state['reviews'][key]`."""
+    review_key = key or f"{unit_id}#final"
+    _, entry = _entry(state, unit_id, now, key=review_key, before_review=review_id)
+    cycle = _cycle(entry)
+    record = _find_round(cycle, round_no)
+    if record is not None:
+        if (
+            record.get("status") == "completed"
+            and review_id
+            and record.get("review_id")
+            and record.get("review_id") != review_id
+        ):
+            raise ReviewError(
+                "review_immutable",
+                f"rodada {round_no} de {review_key} já registrada para outra tentativa "
+                f"({record.get('review_id')}); não sobrescreva",
+            )
+        record.update(
+            status="completed",
+            completed_at=now,
+            head_sha=head_sha or record.get("head_sha"),
+            result="approved" if verdict == "APROVAR" else "changes",
+            verdict=verdict,
+            audit_mode="full",
+            short_circuit=bool(short_circuit),
+            findings_structured=copy.deepcopy(findings_structured),
+            review_id=review_id or record.get("review_id"),
+        )
+    else:
+        record = {
+            "round": round_no,
+            "cycle": cycle["cycle"],
+            "status": "completed",
+            "reserved_at": now,
+            "bound_at": now,
+            "completed_at": now,
+            "reviewer_id": f"final-{review_id}" if review_id else f"final-r{round_no}",
+            "head_sha": head_sha,
+            "result": "approved" if verdict == "APROVAR" else "changes",
+            "verdict": verdict,
+            "audit_mode": "full",
+            "short_circuit": bool(short_circuit),
+            "findings_structured": copy.deepcopy(findings_structured),
+            "review_mode": review_mode(config),
+            "review_id": review_id,
+        }
+        cycle.setdefault("rounds", []).append(record)
+    signals = []
+    structural = [
+        item["id"]
+        for item in findings_structured
+        if "estrutural" in (item.get("tags") or [])
+        and item.get("severity") in ("blocker", "major")
+    ]
+    if structural:
+        signals.append("B1")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B1",
+            round_no,
+            now,
+            key=review_key,
+            head_sha=head_sha,
+            finding_ids=structural,
+            detail="achado blocker/major [estrutural] na revisão final Android",
+        )
+    recurrences = _recurrence_ids(cycle, round_no, findings_structured)
+    if recurrences:
+        signals.append("B3")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B3",
+            round_no,
+            now,
+            key=review_key,
+            head_sha=head_sha,
+            finding_ids=recurrences,
+            detail="recorrência de nao_fechado com parent nao_fechado na revisão final Android",
+        )
+    record["breaker_signals"] = sorted(signals)
+    return {
+        "key": review_key,
+        "cycle": cycle["cycle"],
+        "round": round_no,
+        "signals": signals,
+        "audit_mode": "full",
+    }
+
+
+def record_final_triage(
+    state: dict,
+    unit_id: str,
+    config,
+    round_no: int,
+    findings: list[dict],
+    head_sha: str | None,
+    now: str,
+    *,
+    key: str | None = None,
+    paired: bool = False,
+    review_id: str | None = None,
+) -> dict:
+    """Espelha a triagem única Android (final + rodada 1 + test-gate) deduplicada em `key`."""
+    review_key = key or f"{unit_id}#final"
+    _, entry = _entry(state, unit_id, now, key=review_key, before_review=review_id)
+    cycle = _cycle(entry)
+    record = _find_round(cycle, round_no)
+    if record is None:
+        # Um `--start` recusado antes desta triagem pode já ter importado a rodada como legada.
+        if int(cycle.get("legacy_rounds") or 0) >= round_no:
+            cycle["legacy_rounds"] = round_no - 1
+        record = {
+            "round": round_no,
+            "cycle": cycle["cycle"],
+            "status": "completed",
+            "reserved_at": now,
+            "bound_at": now,
+            "completed_at": now,
+            "head_sha": head_sha,
+            "audit_mode": "full",
+            "findings_structured": [],
+            "review_mode": review_mode(config),
+        }
+        cycle.setdefault("rounds", []).append(record)
+    structured = list(record.get("findings_structured") or [])
+    structured_by_id = {
+        str(item.get("id")): item for item in structured if isinstance(item, dict) and item.get("id")
+    }
+    structured_by_ref = {}
+    by_file_only = {}
+    for item in structured:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        fref = f"{item.get('file')}:{item.get('line')}"
+        structured_by_ref.setdefault(fref, []).append(str(item["id"]))
+        by_file_only.setdefault(str(item.get("file")), []).append(str(item["id"]))
+    for fname, cids in by_file_only.items():
+        if fname not in structured_by_ref and len(cids) == 1:
+            structured_by_ref[fname] = cids
+    projected = []
+    projected_by_id = {}
+    matched_structured = set()
+    extras_to_append = {}
+    for idx, item in enumerate(findings or []):
+        if not isinstance(item, dict):
+            raise ReviewError("review_triage", f"triagem #{idx + 1}: deve ser objeto JSON")
+        raw_ref = str(item.get("ref") or "").strip()
+        norm_ref, source_kind = _normalize_final_ref(raw_ref)
+        severity = str(item.get("severity") or "").strip().lower()
+        if severity not in FINDING_SEVERITIES:
+            raise ReviewError(
+                "review_triage",
+                f"triagem #{idx + 1}: severity inválida {severity!r}",
+            )
+        verdict = str(item.get("verdict") or "").strip()
+        if verdict not in TRIAGE_VERDICTS:
+            raise ReviewError(
+                "review_triage",
+                f"triagem #{idx + 1}: verdict deve ser aceito ou rejeitado",
+            )
+        motivo = str(item.get("motivo") or "").strip()
+        if not motivo:
+            raise ReviewError(
+                "review_triage",
+                f"triagem #{idx + 1}: 'motivo' deve ser texto não vazio",
+            )
+        if "out_of_scope" in item and type(item.get("out_of_scope")) is not bool:
+            raise ReviewError(
+                "review_triage",
+                f"triagem #{idx + 1}: 'out_of_scope' deve ser booleano",
+            )
+        raw_tags = item.get("tags")
+        if raw_tags is None:
+            input_tags = []
+        else:
+            if not isinstance(raw_tags, list) or not all(
+                isinstance(t, str) and t.strip() for t in raw_tags
+            ):
+                raise ReviewError(
+                    "review_triage",
+                    f"triagem #{idx + 1}: 'tags' deve ser lista de textos",
+                )
+            input_tags = [t.strip() for t in raw_tags]
+            for tag in input_tags:
+                if tag not in FINDING_TAGS:
+                    raise ReviewError(
+                        "review_triage",
+                        f"triagem #{idx + 1}: tag desconhecida {tag!r}",
+                    )
+        # Resolve o ID estruturado: exato, ou por ref normalizado (`rodada 1:` / `final:`).
+        explicit_id = str(item.get("id") or "").strip()
+        matched_id = None
+        if explicit_id:
+            if explicit_id in structured_by_id:
+                matched_id = explicit_id
+        if matched_id is None and norm_ref in structured_by_ref:
+            candidates = structured_by_ref[norm_ref]
+            # Prefere candidato ainda não casado; senão o primeiro (deduplicação).
+            unmatched = [cid for cid in candidates if cid not in matched_structured]
+            matched_id = unmatched[0] if unmatched else candidates[0]
+        if matched_id is not None:
+            matched_structured.add(matched_id)
+            if norm_ref.startswith("test-gate:"):
+                source_kind = "test_gate"
+            elif matched_id.startswith("P1-"):
+                source_kind = "paired_r1"
+            source = structured_by_id[matched_id]
+            reviewer_tags = list(source.get("tags") or [])
+            extra_tags = []
+            for tag in input_tags:
+                if tag in reviewer_tags:
+                    continue
+                if tag == "estrutural":
+                    extra_tags.append(tag)
+                else:
+                    raise ReviewError(
+                        "review_triage",
+                        f"{matched_id}: triagem só pode acrescentar 'estrutural'",
+                    )
+            tags = list(reviewer_tags) + extra_tags
+            reported = source.get("severity")
+            out_of_scope = bool(source.get("out_of_scope", False))
+            parent = source.get("parent")
+            fid = matched_id
+        else:
+            if norm_ref.startswith("test-gate:"):
+                fid = explicit_id or _stable_extra_id("TG", norm_ref, severity)
+                source_kind = "test_gate"
+            elif source_kind == "paired_r1" or paired:
+                fid = explicit_id or _stable_extra_id("P1", norm_ref, severity)
+                source_kind = "paired_r1"
+            else:
+                fid = explicit_id or _stable_extra_id("EX", norm_ref, severity)
+            tags = list(dict.fromkeys(input_tags))
+            if not tags and round_no >= 2:
+                tags = ["novo"]
+            reported = severity
+            out_of_scope = bool(item.get("out_of_scope", False))
+            parent = item.get("parent")
+            if fid not in structured_by_id and fid not in extras_to_append:
+                if norm_ref.startswith("test-gate:"):
+                    f_file, f_line = norm_ref, 1
+                elif ":" in norm_ref:
+                    file_part, line_part = norm_ref.rsplit(":", 1)
+                    f_file = file_part.strip() or norm_ref
+                    f_line = int(line_part) if line_part.isdigit() and int(line_part) > 0 else 1
+                else:
+                    f_file, f_line = norm_ref, 1
+                extras_to_append[fid] = {
+                    "id": fid,
+                    "severity": severity,
+                    "file": f_file,
+                    "line": f_line,
+                    "tags": list(tags),
+                    "parent": parent,
+                    "out_of_scope": out_of_scope,
+                }
+        # Deduplica por ID estável dentro da própria triagem.
+        if fid in projected_by_id:
+            continue
+        entry_out = {
+            "id": fid,
+            "round": round_no,
+            "cycle": cycle["cycle"],
+            "reported_severity": reported,
+            "severity": severity,
+            "ref": raw_ref,
+            "verdict": verdict,
+            "motivo": motivo,
+            "tags": tags,
+            "parent": parent,
+            "out_of_scope": out_of_scope,
+            "source": f"review-final-triage:{source_kind}",
+        }
+        if "arbiter" in item:
+            entry_out["arbiter"] = item["arbiter"]
+        projected_by_id[fid] = entry_out
+        projected.append(entry_out)
+    # Cobertura: em triagem não pareada, todo achado estruturado da final precisa de veredito.
+    if not paired and structured_by_id:
+        missing = sorted(set(structured_by_id) - matched_structured)
+        if missing:
+            raise ReviewError(
+                "review_triage",
+                "todo achado estruturado da revisão final precisa de veredito; faltando: "
+                + ", ".join(missing),
+            )
+    if extras_to_append:
+        structured.extend(extras_to_append.values())
+    record["findings_structured"] = structured
+    existing_triage = record.get("triage")
+    if isinstance(existing_triage, dict):
+        same = json.dumps(
+            existing_triage.get("findings") or [], ensure_ascii=False, sort_keys=True
+        ) == json.dumps(projected, ensure_ascii=False, sort_keys=True)
+        if same:
+            return {
+                "key": review_key,
+                "cycle": cycle["cycle"],
+                "round": round_no,
+                "findings": projected,
+                "signals": [],
+                "idempotent": True,
+            }
+    record["triage"] = {
+        "round": round_no,
+        "cycle": cycle["cycle"],
+        "triaged_at": now,
+        "findings": projected,
+    }
+    signals = []
+    structural = [
+        item["id"]
+        for item in projected
+        if "estrutural" in (item.get("tags") or [])
+        and item.get("severity") in ("blocker", "major")
+    ]
+    if structural:
+        signals.append("B1")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B1",
+            round_no,
+            now,
+            key=review_key,
+            head_sha=head_sha,
+            finding_ids=structural,
+            detail="achado blocker/major [estrutural] na triagem final Android",
+        )
+    recurrences = _recurrence_ids(cycle, round_no, structured)
+    if recurrences:
+        signals.append("B3")
+        record_breaker_signal(
+            state,
+            unit_id,
+            config,
+            "B3",
+            round_no,
+            now,
+            key=review_key,
+            head_sha=head_sha,
+            finding_ids=recurrences,
+            detail="recorrência na triagem final Android",
+        )
+    return {
+        "key": review_key,
+        "cycle": cycle["cycle"],
+        "round": round_no,
+        "findings": projected,
+        "signals": signals,
+    }
 
 
 def main(argv=None) -> int:

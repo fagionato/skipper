@@ -64,6 +64,9 @@ long_cmd_timeout_s = 300
 "src/**" = ["CheckTests"]
 
 
+[delivery]
+review_mode = "budget"
+
 [delivery.android]
 build = "make android-compile"
 each_sha = ["make android-unit", "make android-parity"]

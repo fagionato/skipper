@@ -287,22 +287,26 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    --round <N>`, aguardar a resposta do autor via `resume --answer-file` e reservar com
    `--author-approved "<resposta literal>"` (D7: "continue"/resposta de `resume_confirm`
    nunca vale); esgotar o orçamento vira `error` (`step: review_limit`), não pergunta.
-   **Revisão por convergência (D10–D15, opcional em `[delivery] review_mode`):** o padrão
-   continua `"budget"`; `"shadow"` aplica tudo sem bloquear/D7 e registra métricas;
-   `"convergence"` ("review inteligente") é o padrão para unidade regular; Android/etapa de bug
-   sem chave explícita caem para `"budget"` com aviso (`"convergence"` explícito é recusado até D18).
+   **Revisão por convergência (D10–D15/D18, `[delivery] review_mode`):** `"convergence"`
+   ("review inteligente") é o padrão em todos os fluxos (unidade regular, Android
+   `android_candidate` em `<ID>#final` ou `<ID>#final@<integration_id>`, e etapas de bug em
+   `<BUG>#<ETAPA>`, D18); `"budget"` mantém o limite fixo legado (exige `[delivery]
+   review_mode = "budget"` explícito); `"shadow"` aplica o formato novo sem bloquear/D7 e
+   registra métricas.
    Nos modos novos, o relatório traz `## Achados (estruturado)` validado no `review-report`
    (ids `R<rodada>-<k>`, tags `nao_fechado`/`novo`, evidência obrigatória para
    `[estrutural]`), a triagem é protegida por `sk_state.py review-triage --run "$RUN_DIR"
-   --unit <ID> --round <N> --findings-file <json>` (nunca `push` em `queue.*.findings`) e a
-   rodada ≥3 é auditoria completa. Antes de pedir rodada além do orçamento, rode
-   `sk_state.py converge --run "$RUN_DIR" --unit <ID>`: ticket válido no `HEAD` libera sem
-   pergunta quando há árbitro (notificação informativa); sem ticket/abertura de B1–B4 o
-   disjuntor fica em `cycles[].breakers`, `review-begin` é recusado (`review_breaker_open`)
-   e o orquestrador chama o árbitro de contexto frio (template §4.4,
-   `sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role arbiter_structural
-   --run "$RUN_DIR" --unit <ID> --repo "$CANONICAL"`), registrando o veredito com
-   `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID> --result-file <json>`.
+   --unit <ID|ID#ETAPA> --round <N> --findings-file <json>` (nunca `push` em
+   `queue.*.findings` nem em `execution_plan.steps.*.findings`) e a rodada ≥3 é auditoria
+   completa. Antes de pedir rodada além do orçamento, rode `sk_state.py converge --run
+   "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final>`: ticket válido no `HEAD` libera sem pergunta
+   quando há árbitro (notificação informativa); sem ticket/abertura de B1–B4 o disjuntor
+   fica em `cycles[].breakers`, `review-begin` é recusado (`review_breaker_open`) e o
+   orquestrador chama o árbitro de contexto frio (template §4.4, `sk_handoff.py render
+   --config "$CANONICAL/.skipper.toml" --role arbiter_structural --run "$RUN_DIR" --unit
+   <ID|ID#ETAPA|ID#final> --repo "$CANONICAL"`), registrando o veredito com `sk_state.py
+   review-structural-verdict --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final> --result-file
+   <json>`.
    `LOCAL` fecha e libera +1 rodada completa; `ESTRUTURAL`/`AUTOR`/segundo disjuntor vão a
    `waiting_user` (`reason: structural`, 4 opções fechadas) e o autor responde em `resume
    --answer-file` com `LOCAL | ESTRUTURAL | ABORT` (`ESTRUTURAL` com `--diagnosis-file`).

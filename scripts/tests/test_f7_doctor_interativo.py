@@ -310,7 +310,7 @@ class PlanNewRepoTests(unittest.TestCase):
             self.assertIn("delivery.by_platform", questions["platforms"]["fields"])
             self.assertIn("guardrails.reviewer_checks", questions["docs"]["fields"])
             self.assertEqual(questions["review_mode"]["field"], "delivery.review_mode")
-            self.assertEqual(questions["review_mode"]["recommendation"], "budget")
+            self.assertEqual(questions["review_mode"]["recommendation"], "convergence")
             self.assertIn("review inteligente", questions["review_mode"]["text"].lower())
             self.assertEqual(
                 [opt["value"] for opt in questions["review_mode"]["options"]],
