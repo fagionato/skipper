@@ -152,15 +152,16 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    O `env` confere `git`, symlinks da skill por harness, agentes globais instalados com hash igual ao
    repo, definições locais `<repo>/.opencode/agents/skipper-*` divergentes da global (⚠ — a local
    sombreia a global no runner OpenCode), `gh` autenticado (`gh auth status`), CLIs dos runners
-   (`opencode`, `codex`, `dsh`, `agy`, `muse`, `claude` e `paseo`), hook `Stop` do Codex em
-   `.codex/hooks.json` (caminho absoluto literal do `sk_codex_quota.py`), helpers de retomada
+   (`opencode`, `codex`, `dsh`, `agy`, `muse`, `claude` e `paseo`), hook `Stop` do Codex no arquivo do usuário
+   `~/.codex/hooks.json` ou `$CODEX_HOME/hooks.json` (caminho absoluto literal do `sk_codex_quota.py`;
+   hook só no repo vira aviso com o comando que instala o global), helpers de retomada
    (`harness_resume`), Telegram via `notify.sh --dry-run`, disco (`disk`), `origin/HEAD` e branch
    principal (`project.main_branch` contra `origin/HEAD`) e presença/versão dos leitores de cota por
    provider (`claude`, `codex`, `opencode`, `muse`). Por padrão os probes caros dos runners **não**
    são executados; `env --probe` roda o `probe` de cada CLI de runner instalada (modelos/esforços
    padrão da tabela; cota/limite vira aviso) e o item `muse_probes` aponta `sk_muse_probe.py all`.
    Sem `--repo`, o `env` pula as checagens de repositório (`repo_git`, `origin_head`,
-   `main_branch`, agentes locais) e procura o hook global do Codex em `$HOME`.
+   `main_branch`, agentes locais); o hook do Codex é conferido no arquivo do usuário de qualquer forma.
 
    **Clone do Skipper (aviso, não bloqueia):**
 

@@ -185,7 +185,7 @@ class CodexQuotaHookTests(unittest.TestCase):
         self.assertIn(".skipper.toml", proc.stderr)
         self.assertNotIn("Aguardando", proc.stdout)
 
-    def test_hook_accepts_explicit_root_and_avoids_argparse_error_on_config(self):
+    def test_hook_accepts_explicit_root_and_is_silent_without_adapter(self):
         env = {
             key: value
             for key, value in os.environ.items()
@@ -213,9 +213,7 @@ class CodexQuotaHookTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(no_root.returncode, 1)
-        self.assertIn(".skipper.toml", no_root.stderr)
-        self.assertNotIn("usage:", no_root.stderr)
+        self.assertEqual((no_root.returncode, no_root.stdout, no_root.stderr), (0, "{}\n", ""))
 
     def test_handle_stop_matches_nfd_pause_message(self):
         state = sk_state.load_state(self.run)
@@ -244,6 +242,36 @@ class CodexQuotaHookTests(unittest.TestCase):
             self.assertEqual(hook.handle_stop(self.event, self.root, 1000),
                              {"decision": "block"})
         wait.assert_called_once_with(self.run, "codex-thread", self.ticket, 1000)
+
+    def test_global_hook_is_silent_outside_a_skipper_project(self):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("SKIPPER_EXEC_ROOT", "ACHEI_EXEC_ROOT")}
+        with tempfile.TemporaryDirectory() as outside:
+            command = [sys.executable, "-B", str(SCRIPTS / "sk_codex_quota.py"),
+                       "hook", "--wait-seconds", "5"]
+            result = subprocess.run(
+                command, cwd=outside, env=env, input=json.dumps(self.event),
+                capture_output=True, text=True,
+            )
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "{}\n", ""))
+            # Evento maior que o buffer do pipe precisa ser consumido por inteiro.
+            process = subprocess.Popen(
+                command, cwd=outside, env=env, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            with process:
+                process.stdin.write(b"x" * (4 * 1024 * 1024))
+                process.stdin.close()
+                self.assertEqual(process.stdout.read(), b"{}\n")
+            self.assertEqual(process.returncode, 0)
+            # Adaptador presente porém inválido continua sendo erro.
+            (Path(outside) / ".skipper.toml").write_text("[project\n", encoding="utf-8")
+            result = subprocess.run(
+                command, cwd=outside, env=env, input=json.dumps(self.event),
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("sk_codex_quota:", result.stderr)
 
     def test_project_hook_config_runs_the_command_for_an_unrelated_thread_as_noop(self):
         """Fixture congelada; reapontar para o arquivo publicado do hooks.json na S3."""

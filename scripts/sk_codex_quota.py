@@ -169,16 +169,22 @@ def main():
         return
     if not math.isfinite(args.wait_seconds) or args.wait_seconds <= 0:
         parser.error("--wait-seconds deve ser finito e positivo")
+    # Consome o evento antes de qualquer saída: o Codex ainda pode estar escrevendo no pipe.
+    payload = sys.stdin.read()
     if args.root is not None:
         root = args.root.expanduser()
     else:
         try:
             root = sk_state.default_root()
+        except sk_config.ConfigNotFoundError:
+            # O hook é global: fora de um projeto Skipper não há o que fazer.
+            print("{}")
+            return 0
         except sk_config.ConfigError as exc:
             print(f"sk_codex_quota: {exc}", file=sys.stderr)
             return 1
     try:
-        response = handle_stop(json.load(sys.stdin), root, args.wait_seconds)
+        response = handle_stop(json.loads(payload), root, args.wait_seconds)
     except SystemExit:
         # No protocolo Stop, exit 2 é um pedido de continuação, inclusive com stderr.
         return 1
