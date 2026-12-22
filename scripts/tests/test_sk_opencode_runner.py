@@ -327,6 +327,17 @@ class Runner(unittest.TestCase):
             with self.assertRaises(runner.Usage):
                 runner.child_env(self.repo, [name])
 
+    def test_needs_standalone_only_exempts_bare_cli_help_and_version(self):
+        # Confirmado em `opencode --help` (CLI 2.6.6): --version/-v/--help/-h são as únicas flags
+        # resolvidas pelo parser antes de qualquer despacho a servidor; qualquer outro comando sem
+        # --standalone deixaria a CLI falar com (e autoiniciar) o serviço compartilhado.
+        for safe in (("--version",), ("-v",), ("--help",), ("-h",)):
+            self.assertFalse(runner.needs_standalone(safe))
+        self.assertFalse(runner.needs_standalone(("debug", "agents", "--standalone")))
+        self.assertFalse(runner.needs_standalone(("run", "--standalone", "--agent", "x")))
+        for risky in (("debug", "agents"), ("run", "--agent", "x"), ()):
+            self.assertTrue(runner.needs_standalone(risky))
+
     def test_child_environment_accepts_gradle_opts(self):
         # BUG-286: o bloco canônico repassa GRADLE_OPTS (-Dmaven.repo.local dentro do
         # cache isolado); o filtro de segredos precisa aceitá-lo sem abrir mão das recusas.
@@ -678,12 +689,33 @@ class Runner(unittest.TestCase):
             self.assertTrue(ctx.scratch.name.startswith("skipper-opencode-"))
             xcconfig = Path(ctx.env["XCODE_XCCONFIG_FILE"])
             self.assertIn("-disable-sandbox", xcconfig.read_text(encoding="utf-8"))
-            self.assertEqual(ctx.argv("run")[:2], ["sandbox-exec", "-f"])
+            self.assertEqual(ctx.argv("run", "--standalone")[:2], ["sandbox-exec", "-f"])
         finally:
             ctx.close()
         self.assertFalse(xcconfig.exists())
         unconfined = runner.Context(self.repo, sandbox=False)
         self.assertNotIn("XCODE_XCCONFIG_FILE", unconfined.env)
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and runner.shutil.which("sandbox-exec"), "só no macOS"
+    )
+    def test_sandboxed_context_refuses_any_opencode_call_that_could_autostart_the_shared_service(
+        self,
+    ):
+        # Incidente de 2026-12-22: `debug agents` sem --standalone deixava a CLI falar com o
+        # serviço compartilhado; sob sandbox-exec ela o autoiniciaria confinado, travando leitura
+        # para si e para os filhos (git, MCPs) até alguém reiniciá-lo de fora do sandbox.
+        ctx = runner.Context(self.repo)
+        try:
+            with self.assertRaises(runner.Usage):
+                ctx.argv("debug", "agents")
+            with self.assertRaises(runner.Usage):
+                ctx.argv("run", "--agent", "skipper-implementador")
+            ctx.argv("--version")
+            ctx.argv("debug", "agents", "--standalone")
+            ctx.argv("run", "--standalone", "--agent", "skipper-implementador")
+        finally:
+            ctx.close()
 
     # ------------------------------------------------------------ execução
 
@@ -1477,6 +1509,12 @@ print(json.dumps(result))
         self.assertTrue(
             any(c["args"][:2] == ["session", "delete"] for c in self.calls())
         )
+        # BUG(2026-12-22): sem --standalone, a resolução de regras (`debug agents`) deixava a CLI
+        # falar com o serviço compartilhado e, sob sandbox-exec, autoiniciá-lo confinado.
+        debug_calls = [c for c in self.calls() if c["args"][:2] == ["debug", "agents"]]
+        self.assertTrue(debug_calls)
+        for call in debug_calls:
+            self.assertIn("--standalone", call["args"])
 
     def test_probe_reports_quota_and_global_config_leaks_before_spending_anything(self):
         self.spec(scenario="quota")

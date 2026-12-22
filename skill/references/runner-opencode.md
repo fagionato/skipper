@@ -265,6 +265,14 @@ CREDENTIAL/AUTH — são recusados), `PWD` fixado na worktree e
   runner aponta `XCODE_XCCONFIG_FILE` para um xcconfig temporário com
   `OTHER_SWIFT_FLAGS = $(inherited) -disable-sandbox`, só no processo do filho. O build do
   orquestrador não muda.
+- **Nunca autoinicia o serviço compartilhado do OpenCode confinado.** Toda chamada sob sandbox
+  exige `--standalone` (servidor privado do processo) ou é uma das quatro flags globais que a CLI
+  resolve antes de falar com qualquer servidor (`--version`/`-v`/`--help`/`-h`); qualquer outro
+  argv é recusado (`Usage`, saída 2) antes de rodar `opencode`. Sem essa recusa, um comando sem
+  `--standalone` deixaria a CLI descobrir/autoiniciar `opencode serve --service` via
+  `~/.local/state/opencode/service.json` — nascido sob `sandbox-exec`, esse processo persiste fora
+  do runner negando leitura para si e para os filhos (git, MCPs, inclusive a ponte do Paseo), até
+  alguém reiniciá-lo manualmente fora do sandbox. Incidente e decisão em `docs/DESIGN.md` §13 (D23).
 - **Limites que permanecem:** nomes de diretórios ancestrais da worktree são visíveis; o shell tem
   rede aberta e não filtra conteúdo; a negação de `.env` é política do agente, não fronteira de SO
   para `cat` via shell; o agente lê a configuração global do OpenCode dentro do allowlist (pode
