@@ -1154,20 +1154,22 @@ bash "$S/notify.sh" test
 Chamada direta (testes/diagnóstico; o run normal envia sozinho pelas transições):
 
 ```bash
-bash "$S/notify.sh" --run "$RUN_DIR" --tag "<evento>" --message "<texto>" \
+bash "$S/notify.sh" --run "$RUN_DIR" --tag "<MOTIVO>" --message "<resumo>" \
   [--project "<nome>"] [--dry-run] [--no-local] [--require-telegram]
 ```
 
-- Prefixo da mensagem: `[<projeto> · skipper] <tag>` (o projeto vem de `--project`, do
+- Formato da mensagem: `[<projeto>] <MOTIVO>: <resumo>`. `<MOTIVO>` tem no máximo duas palavras
+  em caixa alta (sem `--tag`, sai `AVISO`); o resumo diz o que houve e, se couber, o que fazer. O
+  projeto vem de `--project`, do
   `state.json` do run ou de `[notify].project_label`/`[project].name` do adaptador;
-  `--dry-run` mostra projeto/prefixo/tópico resolvidos). `[notify].telegram_thread_id` ou
+  `--dry-run` mostra projeto/prefixo/tópico resolvidos. `[notify].telegram_thread_id` ou
   `telegram.projects.<id>.message_thread_id` encaminha para o tópico do Telegram.
 - Eventos canônicos da transição: `needs_user` (run entrou em `waiting_user`),
   `error` (entrou em `error`), `unit_done` (unidade passou a `merged`; em
   `post_merge_docs_branch` só quando `documentation_synced = true`), `user_story_done`
   (alias para unidade do tipo `story`) e `run_done` (run `completed`). `[notify].events`
-  filtra subconjunto; tags em `sk_notify_events.py` (`aguardando você`, `erro`,
-  `unidade concluída`, `US concluída`, `run concluído`).
+  filtra subconjunto; tags em `sk_notify_events.py` (`SUA VEZ`, `ERRO`,
+  `ITEM PRONTO`, `US PRONTA`, `FILA CONCLUÍDA`); sentinela e watchdog usam `RUN PARADO`.
 - Entrega pelo ledger (`$RUN_DIR/notify-ledger.jsonl`): write-ahead `pending` com fsync;
   chave confirmada nunca reenviada; falha fica `pending` e é reenviada na próxima
   transição (no máximo 5 pendências por transição) ou por:

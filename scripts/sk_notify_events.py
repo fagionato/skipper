@@ -53,11 +53,11 @@ DEFAULT_EVENTS = list(EVENTS)
 LEDGER_FILENAME = "notify-ledger.jsonl"
 MAX_PENDING_PER_TRANSITION = 5
 TAGS = {
-    "needs_user": "aguardando você",
-    "error": "erro",
-    "unit_done": "unidade concluída",
-    "user_story_done": "US concluída",
-    "run_done": "run concluído",
+    "needs_user": "SUA VEZ",
+    "error": "ERRO",
+    "unit_done": "ITEM PRONTO",
+    "user_story_done": "US PRONTA",
+    "run_done": "FILA CONCLUÍDA",
 }
 
 
@@ -374,17 +374,17 @@ def _event_message(event: str, state: dict, unit_id: str | None, unit) -> str:
                 value = item.get("item") if isinstance(item, dict) else item
                 if value:
                     parts.append(f"testar: {value}")
-        run_id = (state.get("run_id") if isinstance(state, dict) else "") or "run"
-        detail = "; ".join(parts)
-        return f"{run_id}: aguardando o autor" + (f" ({detail})" if detail else "")
+        detail = "; ".join(parts) or "o run espera uma decisão sua"
+        return f"{detail} → responda na sessão do run"
     if event == "error":
         error = state.get("error") if isinstance(state, dict) else None
         if isinstance(error, dict):
             step = error.get("step") or "erro"
             message = error.get("message") or ""
-            unit_part = f" [{error.get('unit')}]" if error.get("unit") else ""
-            return f"erro ({step}){unit_part}: {message}".strip()
-        return "run entrou em error"
+            unit_part = f"{error.get('unit')}: " if error.get("unit") else ""
+            detail = message or "o run falhou"
+            return f"{unit_part}{detail} (passo {step}) → abra a sessão do run"
+        return "o run falhou → abra a sessão do run"
     if event == "run_done":
         queue = state.get("queue") if isinstance(state, dict) else []
         queue = [item for item in (queue or []) if isinstance(item, dict)]
@@ -394,8 +394,7 @@ def _event_message(event: str, state: dict, unit_id: str | None, unit) -> str:
             if item.get("status") in DONE_STATUSES
             or item.get("documentation_synced") is True
         )
-        run_id = (state.get("run_id") if isinstance(state, dict) else "") or "run"
-        return f"run {run_id} concluído: {done}/{len(queue)} unidades entregues"
+        return f"{done} de {len(queue)} itens entregues"
     return event
 
 

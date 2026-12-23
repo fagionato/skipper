@@ -433,11 +433,11 @@ mesmos formatos, mais o ledger de notificações (§3.7).
 
 ### 8.3 Telegram multi-projeto
 
-Mesmo bot e mesmo chat. Prefixo `[<Projeto> · skipper] <tag>`, com o projeto vindo de `--project`
+Mesmo bot e mesmo chat. Formato `[<Projeto>] <MOTIVO>: <resumo>` (D29), com o projeto vindo de `--project`
 ou do `state.json` do run (sem mudar os chamadores). Config compartilhada em
 `~/.config/secretaria/skipper-notify.json`, com fallback para a do Achei; `message_thread_id`
 opcional por projeto (tópicos do Telegram), sem obrigar. Watchdog, sentinela e hook de cota usam o
-mesmo prefixo; `--dry-run` mostra projeto/prefixo/tópico resolvidos. Corrige o
+mesmo formato; `--dry-run` mostra projeto/prefixo/tópico resolvidos. Corrige o
 `ACHEI_TELEGRAM_TOKEN_FILE`, hoje documentado e não lido. Reminders continuam onde o harness tiver o
 MCP.
 
@@ -649,6 +649,9 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   `implementer_fallback` é aceito só no normal e recusado no complexo); `selected_roles` continua
   fail closed (complexo exige `implementer_risk`/`reviewer_risk` no perfil) e as métricas
   normalizam `arbiter_risk` como árbitro. A regra de família não muda.
+- **D29 (pedida pelo autor, 2026-12-22)** — todo aviso segue `[<Projeto>] <MOTIVO>: <resumo>`:
+  motivo com no máximo duas palavras em caixa alta e resumo prático, sem identificador de run nem
+  código interno de diagnóstico (o código continua no `sentinel.log`).
 
 ## 14. Estado atual e backlog
 

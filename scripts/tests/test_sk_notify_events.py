@@ -102,7 +102,7 @@ class EventMappingTests(unittest.TestCase):
         state = make_state(waiting={"reason": "dúvida", "questions": ["qual?"]})
         self.emit(state, "running", "waiting_user", sender)
         self.assertEqual(len(sender.calls), 1)
-        self.assertEqual(sender.calls[0][1], "aguardando você")
+        self.assertEqual(sender.calls[0][1], "SUA VEZ")
         self.assertIn("qual?", sender.calls[0][2])
         entries = ledger(self.run_dir)
         self.assertEqual([e["event"] for e in entries], ["needs_user"])
@@ -111,7 +111,7 @@ class EventMappingTests(unittest.TestCase):
 
         state = make_state(error={"step": "gate", "message": "vermelho", "unit": "US-001", "at": "T"})
         self.emit(state, "running", "error", sender)
-        self.assertEqual(sender.calls[-1][1], "erro")
+        self.assertEqual(sender.calls[-1][1], "ERRO")
         self.assertIn("vermelho", sender.calls[-1][2])
 
         state = make_state(status="completed", queue=[
@@ -119,8 +119,8 @@ class EventMappingTests(unittest.TestCase):
             {"id": "US-002", "status": "delivered"},
         ])
         self.emit(state, "running", "completed", sender)
-        self.assertEqual(sender.calls[-1][1], "run concluído")
-        self.assertIn("2/2", sender.calls[-1][2])
+        self.assertEqual(sender.calls[-1][1], "FILA CONCLUÍDA")
+        self.assertIn("2 de 2", sender.calls[-1][2])
         self.assertEqual([e["event"] for e in ledger(self.run_dir)],
                          ["needs_user", "error", "run_done"])
 
@@ -132,7 +132,7 @@ class EventMappingTests(unittest.TestCase):
         state["queue"][1]["status"] = "merged"
         self.emit(state, "in_progress", "merged", sender, unit="US-001", kind="story")
         self.emit(state, "in_progress", "merged", sender, unit="BUG-010", kind="bug")
-        self.assertEqual([call[1] for call in sender.calls], ["US concluída", "unidade concluída"])
+        self.assertEqual([call[1] for call in sender.calls], ["US PRONTA", "ITEM PRONTO"])
         self.assertIn("US-001", sender.calls[0][2])
         self.assertIn("PR #12", sender.calls[0][2])
         entries = ledger(self.run_dir)
@@ -254,7 +254,7 @@ class EventMappingTests(unittest.TestCase):
                 sk_state.emit_unit_transitions(self.run_dir, state, before)
         self.assertEqual(notify.call_count, 1)
         tag, message = notify.call_args.args[1], notify.call_args.args[2]
-        self.assertEqual(tag, "unidade concluída")
+        self.assertEqual(tag, "ITEM PRONTO")
         self.assertIn("BUG-010", message)
         self.assertEqual(ledger(self.run_dir)[0]["event"], "unit_done")
 
@@ -306,7 +306,7 @@ class StateIntegrationTests(unittest.TestCase):
                         "run": str(run_dir), "path": "status", "value": '"completed"',
                     })())
             tags = [tag for tag, _ in sent]
-            self.assertEqual(tags, ["erro", "aguardando você", "run concluído"])
+            self.assertEqual(tags, ["ERRO", "SUA VEZ", "FILA CONCLUÍDA"])
             events = [entry["event"] for entry in ledger(run_dir)]
             self.assertEqual(events, ["error", "needs_user", "run_done"])
             self.assertEqual(
@@ -395,7 +395,7 @@ class ReviewFixesTests(unittest.TestCase):
         with mock.patch.object(ne.os, "fsync", wraps=os.fsync) as fsync:
             ne._write_ledger(fsync_dir, {
                 "k": {"key": "k", "event": "error", "status": "pending", "attempts": 0,
-                      "at": "t", "tag": "erro", "message": "m"},
+                      "at": "t", "tag": "ERRO", "message": "m"},
             })
         self.assertGreaterEqual(fsync.call_count, 1)
 
@@ -503,7 +503,7 @@ class ReviewFixesTests(unittest.TestCase):
         self.assertIn("/sendMessage", curl_args)
         self.assertIn("--max-time", curl_args)
         self.assertIn("--max-time\n5", curl_args)
-        self.assertIn("[Demo · skipper] aguardando você", curl_args)
+        self.assertIn("[Demo] SUA VEZ: ", curl_args)
         self.assertFalse(osa_log.exists())
         self.assertEqual(ledger(run_dir)[0]["status"], "confirmed")
 
@@ -578,7 +578,7 @@ class ReviewFixesTests(unittest.TestCase):
             result = sk_state.claim(self.run_dir, "cron-1", 1000000)
         self.assertEqual((result["action"], result["reason"]), ("stop", "resume_limit"))
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][0], "erro")
+        self.assertEqual(sent[0][0], "ERRO")
         self.assertIn("watchdog_timeout", sent[0][1])
         self.assertEqual([e["event"] for e in ledger(self.run_dir)], ["error"])
 
@@ -688,7 +688,7 @@ class ReviewFixesTests(unittest.TestCase):
                 "run": str(run_dir), "path": "queue.0.status", "value": '"merged"',
             })())
         self.assertEqual(len(sender.calls), 1)
-        self.assertEqual(sender.calls[0][1], "US concluída")
+        self.assertEqual(sender.calls[0][1], "US PRONTA")
         self.assertEqual(ledger(run_dir)[0]["event"], "user_story_done")
 
         # documentation_synced em post_merge_docs_branch também dispara via set.
@@ -709,7 +709,7 @@ class ReviewFixesTests(unittest.TestCase):
                 "run": str(run_docs), "path": "queue.0.documentation_synced", "value": "true",
             })())
         self.assertEqual(len(docs_sender.calls), 1)
-        self.assertEqual(docs_sender.calls[0][1], "US concluída")
+        self.assertEqual(docs_sender.calls[0][1], "US PRONTA")
         self.assertEqual(ledger(run_docs)[0]["event"], "user_story_done")
 
         # push também passa pelo snapshot/emit (unidade nova já merged).
@@ -731,7 +731,7 @@ class ReviewFixesTests(unittest.TestCase):
                                      "kind": "bug", "status": "merged"}),
             })())
         self.assertEqual(len(push_sender.calls), 1)
-        self.assertEqual(push_sender.calls[0][1], "unidade concluída")
+        self.assertEqual(push_sender.calls[0][1], "ITEM PRONTO")
         self.assertEqual(ledger(run_push)[0]["event"], "unit_done")
 
     def test_invalid_notify_config_logs_once_and_keeps_default_fallback(self):

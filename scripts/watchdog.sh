@@ -52,7 +52,7 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 
 notify() { # <mensagem> — Telegram + local via notify.sh; fallback p/ osascript
   if [ -f "$SCRIPT_DIR/notify.sh" ]; then
-    bash "$SCRIPT_DIR/notify.sh" --run "$RUN_DIR" --tag watchdog --message "$1" >/dev/null 2>&1 || true
+    bash "$SCRIPT_DIR/notify.sh" --run "$RUN_DIR" --tag "RUN PARADO" --message "$1" >/dev/null 2>&1 || true
     return 0
   fi
   command -v osascript >/dev/null 2>&1 || return 0
@@ -84,7 +84,7 @@ give_up() { # <reason> <question>
     --message "$question" --evidence "$reason" >/dev/null 2>&1 || true
   python3 "$STATE_PY" log --run "$RUN_DIR" --tag watchdog \
     "watchdog desistiu (reason=$reason): $question" >/dev/null 2>&1 || true
-  notify "skipper: run parado — retome com /skipper continuar"
+  notify "a retomada automática desistiu → abra a sessão do run e diga /skipper continuar"
 }
 
 # ---- lock (mkdir atômico; sem flock no macOS) ----

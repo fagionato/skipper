@@ -236,13 +236,10 @@ class EpisodeTests(Fixture):
         self.assertEqual(self.step(NOW), "continue")
         self.assertEqual(len(self.sent), 1)
         tag, text = self.sent[0]
-        self.assertEqual(tag, "sentinela")
-        self.assertIn("cron_missed", text)
-        self.assertIn("2× a cadência", text)
-        self.assertIn("sem sinal de vida há", text)
-        self.assertIn("sem primeiro claim", text)
+        self.assertEqual(tag, "RUN PARADO")
+        self.assertIn("retomada agendada não disparou", text)
+        self.assertIn("sem atividade há", text)
         self.assertIn("/skipper continuar", text)
-        self.assertIn("sentinela externa + aviso ao autor", text)
         self.assertNotIn("há 0 min", text)
 
     def test_agente_ativo_suprime_cron_missed_mas_nao_stalled(self):
@@ -268,8 +265,8 @@ class EpisodeTests(Fixture):
             self.assertEqual(self.sent, [])
             self.assertEqual(self.step(NOW), "continue")
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("stalled", self.sent[0][1])
-        self.assertNotIn("cron_missed", self.sent[0][1])
+        self.assertIn("o trabalho não avança", self.sent[0][1])
+        self.assertNotIn("retomada agendada", self.sent[0][1])
 
     def test_transicao_stalled_para_cron_missed_nao_duplica_aviso(self):
         self.state.update({
@@ -284,7 +281,7 @@ class EpisodeTests(Fixture):
         # Antes do prazo do cron_missed (NOW-100), mas já além do stall de 3000 s.
         self.assertEqual(self.step(NOW - 500, stall=3000), "continue")
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("stalled", self.sent[0][1])
+        self.assertIn("o trabalho não avança", self.sent[0][1])
         # O prazo vence sem sinal de vida novo: é o mesmo episódio, não duplica.
         self.assertEqual(self.step(NOW, stall=3000), "continue")
         self.assertEqual(len(self.sent), 1)
@@ -294,9 +291,8 @@ class EpisodeTests(Fixture):
         self.assertEqual(self.step(life + 3700), "continue")
         self.assertEqual(len(self.sent), 1)
         tag, text = self.sent[0]
-        self.assertEqual(tag, "sentinela")
-        self.assertIn("r1", text)
-        self.assertIn("stalled", text)
+        self.assertEqual(tag, "RUN PARADO")
+        self.assertIn("o trabalho não avança", text)
         self.assertIn("/skipper continuar", text)
         self.step(life + 3800)
         self.assertEqual(len(self.sent), 1)
@@ -331,7 +327,7 @@ class EpisodeTests(Fixture):
         self.state["quota"] = {"paused": True, "wait": {"wake_at": NOW - 700}}
         self.write(self.state, NOW - 7200)
         self.step(NOW)
-        self.assertIn("quota_wake_missed", self.sent[0][1])
+        self.assertIn("a espera de cota acabou", self.sent[0][1])
         self.write(self.state, NOW - 7200)
         self.sent.clear()
         # ainda dentro do prazo de espera: nada

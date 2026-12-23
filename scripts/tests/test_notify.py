@@ -68,9 +68,9 @@ class NotifyTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("projeto=DemoApp", result.stdout)
-            self.assertIn("prefixo=[DemoApp · skipper] alerta", result.stdout)
+            self.assertIn("prefixo=[DemoApp] alerta", result.stdout)
             self.assertIn("tópico=77", result.stdout)
-            self.assertIn("[DemoApp · skipper] alerta · oi", result.stdout)
+            self.assertIn("[DemoApp] alerta: oi", result.stdout)
 
     def test_project_flag_overrides_state_and_topic(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -93,7 +93,7 @@ class NotifyTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("projeto=Outro", result.stdout)
-            self.assertIn("prefixo=[Outro · skipper] evento", result.stdout)
+            self.assertIn("prefixo=[Outro] evento", result.stdout)
             self.assertIn("tópico=nenhum", result.stdout)
 
     def test_discover_chat_keeps_the_effective_legacy_token_path(self):
@@ -164,7 +164,7 @@ class NotifyTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Telegram=configurado", result.stdout)
-            self.assertIn("prefixo=[Proj · skipper] t", result.stdout)
+            self.assertIn("prefixo=[Proj] t", result.stdout)
 
     def test_mac_notification_title_uses_the_same_project_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -201,7 +201,7 @@ class NotifyTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             call = log.read_text(encoding="utf-8")
-            self.assertIn('[DemoApp · skipper] alerta', call)
+            self.assertIn('[DemoApp] alerta', call)
             self.assertIn("display notification", call)
 
     def test_token_file_precedence_is_env_then_config_then_default(self):
@@ -256,7 +256,7 @@ class NotifyTests(unittest.TestCase):
             self.assertIn("/bot222:fromenv/sendMessage", call)
             self.assertIn("message_thread_id=77", call)
             self.assertIn("chat_id=42", call)
-            self.assertIn("[DemoApp · skipper] alerta\noi", call)
+            self.assertIn("[DemoApp] alerta: oi", call)
 
             call = send()
             self.assertIn("/bot111:fromconfig/sendMessage", call)
@@ -310,10 +310,10 @@ class NotifyTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(
-                "projeto=Projeto Exemplo · prefixo=[Projeto Exemplo · skipper] unidade concluída",
+                "projeto=Projeto Exemplo · prefixo=[Projeto Exemplo] unidade concluída",
                 result.stdout,
             )
-            self.assertIn("[Projeto Exemplo · skipper] unidade concluída · Tudo pronto", result.stdout)
+            self.assertIn("[Projeto Exemplo] unidade concluída: Tudo pronto", result.stdout)
 
     def test_run_resolves_project_label_and_topic_from_adapter_notify_section(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,7 +347,7 @@ class NotifyTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("projeto=Rótulo do Repo", result.stdout)
-            self.assertIn("prefixo=[Rótulo do Repo · skipper] evento", result.stdout)
+            self.assertIn("prefixo=[Rótulo do Repo] evento", result.stdout)
             self.assertIn("tópico=55", result.stdout)
 
     def test_require_telegram_returns_nonzero_on_telegram_failure(self):

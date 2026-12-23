@@ -571,7 +571,7 @@ unidade feitas por `sk_unit.py`/`sk_done.py`) com deduplicação por ledger:
   `SKIPPER_NOTIFY_DISABLED` e `SKIPPER_NOTIFY_DRY_RUN` nunca confirmam envio (viram
   `pending` com erro explícito). O envio é síncrono e curto (timeout ≤10 s); erro de rede
   não propaga ao comando de estado.
-- O envio usa `notify.sh` (prefixo `[<projeto> · skipper] <tag>`; ver
+- O envio usa `notify.sh` (formato `[<projeto>] <MOTIVO>: <resumo>`; ver
   `runbook-execucao.md` §11). `notify.log` guarda uma linha por tentativa; `notify.sh`
   resolve projeto/tópico pelo `state.json` do run e pela seção `[notify]` do adaptador.
 
