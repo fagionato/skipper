@@ -37,8 +37,7 @@ effort = "max"
 runner = "muse"
 ```
 
-A regra de família continua valendo (revisor e implementador não podem ser ambos da família
-`muse`); detalhes de papéis, probe, argv e verificação em [`runner-muse.md`](runner-muse.md).
+Famílias distintas são recomendadas, mas não obrigatórias; detalhes de papéis, probe, argv e verificação em [`runner-muse.md`](runner-muse.md).
 Além do nativo, `arbiter` e `arbiter_risk` aceitam `runner: opencode` (papel externo somente
 leitura; `--role arbiter`/`--role arbiter_risk` no runner) e `runner: codex` (GPT sem provider).
 
@@ -55,7 +54,7 @@ As definições nativas do repo estão em `agents/claude/`:
 - `skipper-arbitro.md` — árbitro somente leitura, instância nova por chamada. O `arbiter_risk`
   nativo usa a mesma definição (`agent_type` `skipper-arbitro`); a verificação distingue os dois
   papéis pelo `--role arbiter`/`--role arbiter_risk` (o `arbiter_risk` pode ter spec própria em
-  override; ver a exceção de família no arquivo comum).
+  override; ver a recomendação de famílias no arquivo comum).
 
 Confira a sessão e cada subagente nativo antes de confiar no perfil:
 

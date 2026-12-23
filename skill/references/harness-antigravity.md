@@ -1,7 +1,7 @@
 # Antigravity (`agy`/Gemini) como orquestrador — perfil, sessão, subagentes e retomada
 
 Leia se o harness orquestrador é o Antigravity CLI (`agy`). A parte comum (níveis, D1/D2/D6,
-confirmação obrigatória D5, regra de família e falhas) está em
+confirmação obrigatória D5, recomendação de diversidade de famílias e falhas) está em
 [`harness-e-modelos.md`](harness-e-modelos.md). Os probes reais que embasam este contrato estão em
 [`docs/probes/antigravity.md`](../../docs/probes/antigravity.md). Use `S="$SKIPPER_DIR/scripts"`.
 

@@ -26,8 +26,7 @@ effort = "high"
 runner = "dsh"
 ```
 
-A regra de família continua valendo (revisor/árbitro não podem ser da família do implementador,
-usando o sufixo do modelo: `deepseek`, `glm`, `gpt`, `claude`, `muse`, `gemini`). O
+Famílias distintas são recomendadas, mas não obrigatórias. O
 `init`/`validate_profile` recusa `runner: dsh` em orquestrador, com modelo sem `provider/model`
 ou com esforço fora da lista; o runner repete a recusa (saída 2) e exige que o papel do perfil
 confirmado tenha `runner: dsh`.

@@ -22,7 +22,7 @@ O modelo vai sem `provider/`: por exemplo `gpt-6.1-sol`, `gpt-6.2-sol`; modelo C
 neste runner. O orquestrador nunca roda por ele. Com `--run`, `resolve_profile` lê o papel do
 perfil gravado no estado para qualquer harness (Claude Code, OpenCode, DSH, Muse, Antigravity),
 revalidando o
-perfil com a política de família e exigindo `runner: codex` no papel. Com `--run` e `--unit` em
+perfil e os metadados de família e exigindo `runner: codex` no papel. Com `--run` e `--unit` em
 DSH, Muse ou Antigravity, confere também o papel esperado pelo nível da unidade com
 `sk_codex_profile.check_unit_role` (independente de `orchestrator_risk`: X_risk só é esperado
 quando existe no perfil, senão X continua valendo; `implementer_fallback` é aceito no normal e
@@ -256,7 +256,7 @@ pausado + hook `Stop` + `sk_codex_quota.py arm`) e a retomada estão em
 [`harness-codex.md`](harness-codex.md) § Cota e pausa; a regra comum de 90% está em
 [`cotas-e-pausa.md`](cotas-e-pausa.md). Para o harness Codex, o `--run` do
 implementador/revisor usa o perfil do run; para DSH/Muse os mesmos runners externos respeitam a
-seleção de papel por unidade e a regra de família. Falha de capacidade, modelo/esforço
+seleção de papel por unidade e os metadados de família. Falha de capacidade, modelo/esforço
 divergente, sandbox ausente ou `verification.match: false` → `waiting_user` (`other`) se não houver
 fallback pré-autorizado aplicável (só nível normal, unidade sem `[Opus]`/fundação Android; ver
 referência do harness); nunca troca silenciosa.

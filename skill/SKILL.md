@@ -196,13 +196,13 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    `override_reason` e, se o modelo estiver fora das famílias conhecidas, `family:
    "unknown:<prefixo>"`; o override só é aceito se o runner declarado validar
    modelo/esforço (`check_model` do runner; no OpenCode o esforço é `low|medium|high|xhigh|max`)
-   e a validação de perfil (`validate_profile`) aprovar as regras do runner e de família. No
+   e a validação de perfil (`validate_profile`) aprovar as regras do runner e os metadados de família. No
    harness `opencode`, o override nativo (sem `runner`) de família desconhecida é aceito
    quando o `check_model` do OpenCode valida modelo/esforço; `runner: opencode` continua
    recusado dentro do harness `opencode`. Fora desse caso, família desconhecida sem runner
-   declarado é recusada; `unknown:<prefixo>` nunca é igual a família conhecida, mas dois
-   papéis com o mesmo `unknown:<prefixo>` são iguais (revisor/árbitro continuam de família
-   diferente do implementador). Nunca edite `profiles/agents.toml` ou o `.skipper.toml` para
+   declarado é recusada. Sugira famílias distintas para implementador, revisor e árbitro,
+   incluindo alternativas concretas no pré-voo quando a tabela repetir famílias (ver
+   `harness-e-modelos.md`); aceite a escolha do autor mesmo quando repetem família. Nunca edite `profiles/agents.toml` ou o `.skipper.toml` para
    um override de run. Em toda
    invocação manual (run novo e `continuar`) detecte o modelo/esforço **efetivo** da
    sessão conforme o arquivo do harness (S6d) e rode:

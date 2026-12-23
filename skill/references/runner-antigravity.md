@@ -19,8 +19,7 @@ runner = "antigravity"
 - O nome com sufixo de esforço (`gemini-4-hydrogen-xhigh`, `claude-opus-5-5-medium`) é recusado:
   o `agy` rejeita sufixo + `--effort`. Descubra os modelos com `agy models` (use o prefixo antes
   do último sufixo de esforço).
-- Família: `gemini-*` é `gemini`, `claude-*` é `claude`. A regra de família vale — revisor/árbitro
-  não podem ter a família do implementador do mesmo nível.
+- Família: `gemini-*` é `gemini`, `claude-*` é `claude`. Famílias distintas são recomendadas, mas não obrigatórias.
 - No DSH, o árbitro Opus usa `runner: antigravity` (CLI `agy`), não o runner `claude` do OpenCode
   nem o Opus nativo do harness Claude Code.
 

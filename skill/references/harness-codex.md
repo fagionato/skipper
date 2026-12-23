@@ -47,8 +47,7 @@ Fila mista que peça orquestradores diferentes: no Codex, o default pronto é
   --effort "<esforço efetivo>"` antes de `confirm-resume` (D5).
 - **Família:** o `reviewer` usa GLM pelo OpenCode/runner; o `arbiter` e o `reviewer_risk` usam GPT
   nativo; no complexo, o implementador é GLM pelo OpenCode, o revisor é GPT nativo e o árbitro é
-  GPT nativo (o revisor e o árbitro podem compartilhar família entre si; a regra é contra a família
-  do implementador).
+  GPT nativo. Famílias distintas são recomendadas, mas não obrigatórias.
 
 ### Subagentes nativos
 

@@ -14,7 +14,7 @@ normal ficam com o nome do papel e os do nível complexo ganham o sufixo `_risk`
 traz `table_version`/`table_digest` para os runs antigos continuarem lendo o que gravaram.
 `--override` (repetível) e `--override-file` aplicam override pontual por papel só neste run,
 sobre o perfil resolvido; o papel ganha `override: true`, `override_reason` (texto do autor,
-obrigatório) e o override é revalidado por `sk_state.validate_profile` (regras do runner, família
+obrigatório) e o override é revalidado por `sk_state.validate_profile` (regras do runner, metadados de família
 e validação de modelo/esforço do próprio runner). `orchestrator`/`orchestrator_risk` não aceitam
 override (D2/D6). Família desconhecida só é aceita em override validado pelo runner (com runner
 declarado; ou nativo do harness OpenCode pelo `check_model` do OpenCode); ela é registrada como
@@ -22,8 +22,7 @@ declarado; ou nativo do harness OpenCode pelo `check_model` do OpenCode); ela é
 recusa: divergência vira `status: warn` com
 saída 0. O orquestrador da tabela é o **recomendado**; o efetivo é a sessão detectada em toda
 invocação manual e gravada em `state.orchestrator` (D6).
-Falha fechado (saída 2 citando a chave) para harness/papel desconhecido, override inválido e
-família do revisor ou do árbitro igual à do implementador do mesmo nível.
+Falha fechado (saída 2 citando a chave) para harness/papel desconhecido, override inválido ou metadados de família inválidos.
 """
 
 from __future__ import annotations
@@ -50,11 +49,6 @@ _ANTIGRAVITY_EFFORT_SUFFIX_RE = re.compile(
     r"-(none|low|medium|high|xhigh|max)$", re.IGNORECASE
 )
 _OVERRIDE_PAIR_RE = re.compile(r"(?:^|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
-# Única exceção de família da tabela §6.2, pinada nos modelos exatos:
-# (harness, nível, papel, modelo do implementador, modelo do papel).
-FAMILY_EXCEPTIONS = (
-    ("claude", "complexo", "arbiter", "claude-opus-5-5", "claude-opus-5-5"),
-)
 TABLE_PATH = Path(__file__).resolve().parents[1] / "profiles" / "agents.toml"
 
 
@@ -212,7 +206,7 @@ def model_family(model: str) -> str:
 
     O prefixo é o primeiro segmento alfanumérico do nome do modelo (sem provider), em minúsculas:
     `foo-1.0` → `unknown:foo`; `acme/foo-2` → `unknown:foo`. Quem chama decide se família
-    desconhecida é aceitável (`_role_family`: só override com runner declarado e validado).
+    desconhecida é aceitável (`_role_family`: override validado por runner declarado ou OpenCode nativo).
     """
     if not isinstance(model, str) or not model.strip():
         raise ProfileError(f"modelo inválido para família: {model!r}")
@@ -277,10 +271,6 @@ def _merged_levels(harness: str, config, table: dict):
     return levels, overrides
 
 
-def _family_pair_allowed(harness, level, role, impl_model, other_model) -> bool:
-    return (harness, level, role, impl_model, other_model) in FAMILY_EXCEPTIONS
-
-
 def _role_family(harness: str, spec: dict, key: str) -> str:
     """Família do papel; família desconhecida exige override validado pelo runner.
 
@@ -331,43 +321,15 @@ def _role_family(harness: str, spec: dict, key: str) -> str:
 
 
 def _check_family_pairs(harness: str, level: str, roles: dict) -> None:
-    """Falha fechado se revisor/árbitro repetirem a família do implementador.
-
-    A única exceção é a tupla pinada em `FAMILY_EXCEPTIONS`; qualquer outro par da
-    mesma família (inclusive vindo da própria tabela base) é erro citando as chaves.
-    Família desconhecida (`unknown:<prefixo>`) só passa em override validado pelo runner
-    (com runner declarado; ou nativo do harness OpenCode); nunca é igual a uma família
-    conhecida, mas dois papéis com o mesmo `unknown:<prefixo>` são da mesma família.
-    """
+    """Valida os metadados de família sem exigir famílias distintas entre papéis."""
     prefix = f"agents.{harness}.{level}"
-    families = {
-        role: _role_family(harness, spec, f"{prefix}.{role}")
-        for role, spec in roles.items()
-        if isinstance(spec, dict)
-    }
-    implementer = roles.get("implementer")
-    if not implementer:
-        return
-    impl_family = families["implementer"]
-    for role in ("reviewer", "arbiter"):
-        spec = roles.get(role)
-        if not spec:
-            continue
-        family = families[role]
-        if family != impl_family:
-            continue
-        if _family_pair_allowed(
-            harness, level, role, implementer["model"], spec["model"]
-        ):
-            continue
-        raise ProfileError(
-            f"família {family} repetida entre {prefix}.{role} e "
-            f"{prefix}.implementer (revisor e árbitro nunca são da família do implementador)"
-        )
+    for role, spec in roles.items():
+        if isinstance(spec, dict):
+            _role_family(harness, spec, f"{prefix}.{role}")
 
 
 def validate_profile_families(profile: dict) -> None:
-    """Revalida a regra de família de um perfil novo (com `table_version`)."""
+    """Revalida os metadados de família de um perfil novo (com `table_version`)."""
     harness = profile.get("harness")
     roles = profile.get("roles") or {}
     levels = {"normal": {}, "complexo": {}}
@@ -710,7 +672,7 @@ def state_role_spec(state: dict, role: str) -> dict:
 
     Aceita qualquer harness declarado em `state.profile.harness`, exige que o harness do
     orquestrador exista no estado e seja igual ao do perfil, revalida as regras de
-    papel/runner com `sk_state.validate_profile` e valida a política de família sempre
+    papel/runner com `sk_state.validate_profile` e valida os metadados de família sempre
     (mesmo em perfis antigos sem `table_version`). Papéis `_risk` de orquestrador/árbitro
     caem no papel base em perfis antigos, como em `sk_claude_profile.expected_for`.
     """
