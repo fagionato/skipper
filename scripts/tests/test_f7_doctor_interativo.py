@@ -681,6 +681,66 @@ class TrailerEmailPlanTests(unittest.TestCase):
 
 
 class ApplyTests(unittest.TestCase):
+    def test_apply_profile_can_clear_inherited_runner_for_native_codex_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = make_new_repo(Path(tmp))
+            adapter = VALID_TOML + '''
+[agents.codex.normal.reviewer]
+model = "opencode-go/glm-5.3-flash"
+effort = "max"
+runner = "opencode"
+
+[agents.codex.complexo.implementer]
+model = "opencode-go/glm-5.3"
+effort = "high"
+runner = "opencode"
+'''
+            (repo / ".skipper.toml").write_text(adapter, encoding="utf-8")
+            answers = write_answers(Path(tmp) / "answers.json", {
+                "schema": 1,
+                "answers": {
+                    "profile": {
+                        "overrides": {
+                            "codex": {
+                                "normal": {
+                                    "reviewer": {
+                                        "model": "gpt-6-luna",
+                                        "effort": "high",
+                                        "runner": "",
+                                    },
+                                },
+                                "complexo": {
+                                    "implementer": {
+                                        "model": "gpt-6.2-sol",
+                                        "effort": "high",
+                                        "runner": "",
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            })
+            result = run_doctor(
+                ["apply", "--repo", str(repo), "--answers", str(answers), "--json"],
+                home,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["validation"]["ok"])
+            self.assertTrue(payload["preflight"]["ok"])
+            data = tomllib.loads(payload["toml"])
+            self.assertEqual(
+                data["agents"]["codex"]["normal"]["reviewer"],
+                {"model": "gpt-6-luna", "effort": "high", "runner": ""},
+            )
+            self.assertEqual(
+                data["agents"]["codex"]["complexo"]["implementer"],
+                {"model": "gpt-6.2-sol", "effort": "high", "runner": ""},
+            )
+            self.assertFalse(payload["written"])
+
     def test_apply_new_without_write_validates_and_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, home = make_new_repo(Path(tmp))
