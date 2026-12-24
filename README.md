@@ -224,10 +224,10 @@ python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness <harness> --repo
 ```
 
 O override é aplicado sobre o perfil resolvido e revalidado pelo `validate_profile` (regras de
-papel/runner e de família) e pelo `check_model` do runner declarado (no OpenCode o esforço é
+papel/runner e metadados de família) e pelo `check_model` do runner declarado (no OpenCode o esforço é
 `low|medium|high|xhigh|max`). Modelo de família desconhecida só é aceito com runner declarado que
-valide modelo/esforço e fica registrado como `unknown:<prefixo>`; revisor e árbitro continuam sem a
-família do implementador. Override sem motivo explícito falha fechado; `orchestrator` e
+valide modelo/esforço (ou no OpenCode nativo validado) e fica registrado como `unknown:<prefixo>`.
+Famílias distintas são sugeridas para os papéis, mas não são obrigatórias. Override sem motivo explícito falha fechado; `orchestrator` e
 `orchestrator_risk` nunca aceitam override (D2/D6). O papel fica no perfil com `override: true`,
 `override_reason`, e a confirmação do pré-voo/`continuar` o exibe marcado **`(só neste run)`** com o
 motivo. O `init` sempre grava o perfil efetivo quando há override (não existe run novo "sem

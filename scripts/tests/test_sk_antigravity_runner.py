@@ -83,8 +83,7 @@ class ValidationTest(unittest.TestCase):
                             "runner": "antigravity"},
             "reviewer": {"model": "gemini-helium", "effort": "high", "runner": "antigravity"},
         }}
-        with self.assertRaises(ValueError):
-            sk_state.validate_profile(prof)
+        sk_state.validate_profile(prof)
 
 
 class RunnerTest(unittest.TestCase):

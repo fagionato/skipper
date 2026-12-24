@@ -27,8 +27,7 @@ papel no perfil confirmado tem `runner: muse`:
 O modelo é fixo no comando headless validado (`model = "muse-ember-1.1"`) e o esforço aceita
 `effort = "high"` ou `"max"` — os dois tiers confirmados pelo catálogo/probe do Muse em
 `docs/probes/muse.md`; `max` costuma ser o pedido do revisor, `high` o default sem `--effort`
-explícito. A regra de família continua valendo (revisor e implementador não podem ser ambos da
-família `muse`). O `init`/`validate_profile` recusa `runner: muse` em orquestrador, em árbitro, em
+explícito. Famílias distintas são recomendadas, mas não obrigatórias. O `init`/`validate_profile` recusa `runner: muse` em orquestrador, em árbitro, em
 outro harness (OpenCode/DSH/Muse) ou com modelo/esforço fora desses valores, citando a chave; o
 runner também recusa run cujo harness não seja Codex/Claude Code, papel sem `runner: muse` ou
 modelo/esforço inválido. O default DSH usa o Muse headless fora deste runner (ver

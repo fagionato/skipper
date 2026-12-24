@@ -174,7 +174,7 @@ closed_at}]` — lista imutável, sobrevive a retomada. Com disjuntor aberto:
 ### 3.5 Revisão estrutural (árbitro, contexto frio)
 
 Novo template `arbiter_structural` (handoff §4.4), papel `arbiter`/`arbiter_risk`, sessão nova,
-somente leitura, família ≠ implementador. Recebe diff inteiro (`origin/<main>...HEAD`), bloco da
+somente leitura, preferencialmente de família distinta do implementador. Recebe diff inteiro (`origin/<main>...HEAD`), bloco da
 unidade, briefing, decisões/não-objetivos, histórico do ciclo (achados com ids/tags/desfecho,
 correções) e os sinais que abriram o disjuntor. Pergunta: *os achados são sintomas de defeito de
 desenho? A abordagem cumpre a unidade sem remendos?* Responde em bloco estruturado validado:
@@ -281,7 +281,7 @@ review_total_cap = 8              # rodadas por chave, somando ciclos
   sem árbitro e para além dos tetos (tabela §3.8).
 - **D11 — Disjuntor estrutural.** B1–B4 interrompem o ciclo em qualquer rodada; com disjuntor aberto
   não há `review-begin` nem envio ao corretor até decisão registrada do árbitro (`LOCAL`) ou do autor.
-- **D12 — Revisão estrutural com decisão do autor.** O árbitro (contexto frio, família ≠
+- **D12 — Revisão estrutural com decisão do autor.** O árbitro (contexto frio, preferencialmente de família distinta do
   implementador) dá `LOCAL | ESTRUTURAL | AUTOR`. Só `LOCAL` segue sozinho (+1 rodada de auditoria
   completa; segundo disjuntor → autor, com isenção única para o primeiro `B1` da R1 revertido para
   `LOCAL` antes de qualquer correção). `ESTRUTURAL` sempre vai ao autor com diagnóstico e opções

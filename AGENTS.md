@@ -90,8 +90,8 @@ cd <worktree>/scripts && python3 run_tests_parallel.py --workers 2
    - `check_model` é a validação de modelo/esforço usada pelo override por papel só no run (F5):
      `sk_profiles.py resolve --override role=...,model=...,effort=...[,runner=...]` revalida pelo
      runner declarado e o perfil grava `override: true`/`override_reason`; modelo de família
-     desconhecida só passa com runner declarado (`unknown:<prefixo>`), a regra de família continua
-     valendo e `orchestrator`/`orchestrator_risk` não aceitam override (D2/D6). O runner recusa
+     desconhecida só passa com runner declarado ou OpenCode nativo validado (`unknown:<prefixo>`);
+     famílias distintas são recomendadas, não obrigatórias, e `orchestrator`/`orchestrator_risk` não aceitam override (D2/D6). O runner recusa
      uso/papel/harness/modelo inválido com saída `2`;
    - limite/cota vira espera (F4): o runner classifica **só** a fonte de erro do provedor com
      `sk_quota.classify_limit` (nunca texto final/relatório do agente nem problemas locais), grava

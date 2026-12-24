@@ -507,8 +507,7 @@ class DeliveryAndProfileTests(RunnerTestBase):
                 "reviewer": {"model": MODEL, "effort": "high", "runner": "dsh"},
             },
         }
-        with self.assertRaises(ValueError):
-            sk_state.validate_profile(same_family)
+        sk_state.validate_profile(same_family)
 
         config = {"agents": {"claude": {"normal": {"reviewer": {
             "model": REVIEW_MODEL, "effort": "high", "runner": "dsh",

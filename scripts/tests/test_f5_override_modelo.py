@@ -440,23 +440,16 @@ class UnknownFamilyTests(unittest.TestCase):
         self.assertEqual(sk_profiles.model_family("claude-opus-5-5"), "claude")
         sk_state.validate_profile(allowed)
 
-        # Dois papéis com o mesmo unknown:<prefixo> são da mesma família.
-        with self.assertRaises(sk_profiles.ProfileError) as caught:
-            sk_profiles.resolve(
-                "claude",
-                {},
-                overrides=[
-                    {"role": "implementer", "model": "acme/foo-1", "effort": "high",
-                     "runner": "opencode", "reason": "a"},
-                    {"role": "reviewer", "model": "acme/foo-2", "effort": "high",
-                     "runner": "opencode", "reason": "b"},
-                ],
-                reason="teste",
-            )
-        message = str(caught.exception)
-        self.assertIn("unknown:foo", message)
-        self.assertIn("agents.claude.normal.reviewer", message)
-        self.assertIn("agents.claude.normal.implementer", message)
+        # Famílias desconhecidas iguais também são aceitas.
+        same = sk_profiles.resolve(
+            "claude", {}, overrides=[
+                {"role": "implementer", "model": "acme/foo-1", "effort": "high",
+                 "runner": "opencode", "reason": "a"},
+                {"role": "reviewer", "model": "acme/foo-2", "effort": "high",
+                 "runner": "opencode", "reason": "b"},
+            ], reason="teste")
+        self.assertEqual(same["roles"]["reviewer"]["family"], "unknown:foo")
+        sk_state.validate_profile(same)
 
         # Prefixos desconhecidos diferentes são famílias diferentes.
         distinct = sk_profiles.resolve(

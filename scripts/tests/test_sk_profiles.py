@@ -249,7 +249,7 @@ class OverrideTests(unittest.TestCase):
                     sk_profiles.resolve("claude", config)
                 self.assertIn(key, str(caught.exception))
 
-    def test_family_conflict_from_override_fails_citing_both_keys(self):
+    def test_same_family_from_config_is_accepted(self):
         cases = (
             ({"agents": {"claude": {"normal": {"reviewer": {
                 "model": "opencode-go/deepseek-v4.1-flash", "effort": "max", "runner": "opencode",
@@ -263,11 +263,26 @@ class OverrideTests(unittest.TestCase):
         )
         for config, first, second in cases:
             with self.subTest(first=first):
-                with self.assertRaises(sk_profiles.ProfileError) as caught:
-                    sk_profiles.resolve("codex" if "codex" in first else "claude", config)
-                message = str(caught.exception)
-                self.assertIn(first, message)
-                self.assertIn(second, message)
+                profile = sk_profiles.resolve("codex" if "codex" in first else "claude", config)
+                sk_state.validate_profile(profile)
+
+    def test_documented_distinct_family_alternatives_are_valid(self):
+        cases = (
+            ("claude", "arbiter", "gpt-6.2-sol", "high", "codex"),
+            ("claude", "arbiter_risk", "opencode-go/deepseek-v4.1-flash", "high", "opencode"),
+            ("codex", "arbiter_risk", "claude-opus-5-5", "high", "antigravity"),
+        )
+        for harness, role, model, effort, runner in cases:
+            with self.subTest(harness=harness, role=role):
+                profile = sk_profiles.resolve(harness, {}, overrides=[{
+                    "role": role, "model": model, "effort": effort,
+                    "runner": runner, "reason": "escolha do autor",
+                }])
+                suffix = "_risk" if role.endswith("_risk") else ""
+                families = {sk_profiles.model_family(profile["roles"][name + suffix]["model"])
+                            for name in ("implementer", "reviewer", "arbiter")}
+                self.assertEqual(len(families), 3)
+                sk_state.validate_profile(profile)
 
     def test_claude_complex_base_table_resolves_with_native_arbiter(self):
         profile = sk_profiles.resolve("claude", {})
@@ -275,7 +290,7 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual(profile["roles"]["arbiter_risk"]["model"], "claude-opus-5-5")
         sk_state.validate_profile(profile)
 
-    def test_load_table_rejects_same_family_pair_outside_pinned_exception(self):
+    def test_load_table_accepts_same_family_pair(self):
         text = sk_profiles.TABLE_PATH.read_text(encoding="utf-8")
         old = (
             '[agents.codex.normal.arbiter]\n'
@@ -291,27 +306,9 @@ class OverrideTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             invented = Path(tmp) / "agents.toml"
             invented.write_text(text.replace(old, new, 1), encoding="utf-8")
-            with self.assertRaises(sk_profiles.ProfileError) as caught:
-                sk_profiles.load_table(invented)
-            message = str(caught.exception)
-            self.assertIn("agents.codex.normal.arbiter", message)
-            self.assertIn("agents.codex.normal.implementer", message)
-            # Trocar o modelo do árbitro do Claude complexo também sai da tupla pinada.
-            old_claude = (
-                '[agents.claude.complexo.arbiter]\n'
-                'model = "claude-opus-5-5"\n'
-                'effort = "high"'
-            )
-            new_claude = (
-                '[agents.claude.complexo.arbiter]\n'
-                'model = "claude-sonnet-5-5"\n'
-                'effort = "high"'
-            )
-            self.assertIn(old_claude, text)
-            invented.write_text(text.replace(old_claude, new_claude, 1), encoding="utf-8")
-            with self.assertRaises(sk_profiles.ProfileError) as caught:
-                sk_profiles.load_table(invented)
-            self.assertIn("agents.claude.complexo.arbiter", str(caught.exception))
+            table = sk_profiles.load_table(invented)
+            self.assertEqual(table["agents"]["codex"]["normal"]["arbiter"]["model"],
+                             "opencode-go/deepseek-v4.1-flash")
 
     def test_implementer_unknown_family_cites_the_implementer_key(self):
         config = {"agents": {"claude": {"normal": {"implementer": {
@@ -366,8 +363,6 @@ class ConfigAgentsTests(unittest.TestCase):
              "agents.claude.normal.reviewer.foo"),
             ('[agents.claude.complexo.implementer_fallback]\nmodel = "x"\neffort = "high"\n',
              "agents.claude.complexo.implementer_fallback"),
-            ('[agents.claude.normal.arbiter]\nmodel = "opencode-go/deepseek-v4.1-flash"\n'
-             'effort = "high"\n', "agents.claude.normal.arbiter"),
         )
         for index, (agents_toml, key) in enumerate(cases):
             with self.subTest(key=key):
@@ -388,7 +383,7 @@ class ConfigAgentsTests(unittest.TestCase):
             (repo / ".skipper.toml").write_text('[project]\nid = "demo"\n', encoding="utf-8")
             self.assertEqual(sk_config.load_config(repo)["agents"], {})
 
-    def test_validate_profile_checks_family_for_new_profiles_only(self):
+    def test_validate_profile_accepts_same_family_in_new_and_old_profiles(self):
         new_profile = {
             "harness": "claude",
             "table_version": 1,
@@ -402,9 +397,7 @@ class ConfigAgentsTests(unittest.TestCase):
                 "arbiter": {"model": "claude-opus-5-5", "effort": "high"},
             },
         }
-        with self.assertRaises(ValueError) as caught:
-            sk_state.validate_profile(new_profile)
-        self.assertIn("agents.claude.normal.reviewer", str(caught.exception))
+        sk_state.validate_profile(new_profile)
         # Perfil antigo, sem table_version, não é revalidado (compatibilidade).
         old_profile = {key: value for key, value in new_profile.items() if key != "table_version"}
         sk_state.validate_profile(old_profile)

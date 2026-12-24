@@ -724,16 +724,13 @@ class MuseProfileValidation(unittest.TestCase):
                         self.claude_profile(**{role: dict(MUSE_MAX_SPEC)})
                     )
 
-    def test_claude_muse_rejects_repeated_family_between_reviewer_and_implementer(self):
-        with self.assertRaises(ValueError):
-            sk_state.validate_profile(self.claude_profile(
-                implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_MAX_SPEC),
-            ))
-        with self.assertRaises(ValueError):
-            sk_state.validate_profile(self.claude_profile(
-                implementer_risk=dict(MUSE_SPEC),
-                reviewer_risk=dict(MUSE_MAX_SPEC),
-            ))
+    def test_claude_muse_accepts_repeated_family_between_reviewer_and_implementer(self):
+        sk_state.validate_profile(self.claude_profile(
+            implementer=dict(MUSE_SPEC), reviewer=dict(MUSE_MAX_SPEC),
+        ))
+        sk_state.validate_profile(self.claude_profile(
+            implementer_risk=dict(MUSE_SPEC), reviewer_risk=dict(MUSE_MAX_SPEC),
+        ))
 
     def test_codex_muse_accepts_max_and_rejects_invalid_effort(self):
         sk_state.validate_profile(self.codex_profile(

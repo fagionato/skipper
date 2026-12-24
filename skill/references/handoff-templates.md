@@ -656,7 +656,7 @@ sugerida, e a lista de decisões de produto previsíveis (pergunta + alternativa
 
 ### 4.4 Revisão estrutural (disjuntor aberto — contexto frio)
 
-Sessão nova, somente leitura, papel `arbiter`/`arbiter_risk`, família de modelo diferente do
+Sessão nova, somente leitura, papel `arbiter`/`arbiter_risk`, preferencialmente de família de modelo diferente do
 implementador. Recebe o diff inteiro, o bloco da unidade, briefing/decisões/não-objetivos, o
 histórico do ciclo e os sinais que abriram o disjuntor. O veredito é validado pelo motor:
 `LOCAL | ESTRUTURAL | AUTOR` + evidência/diagnóstico em JSON.

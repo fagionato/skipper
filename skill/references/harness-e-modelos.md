@@ -216,7 +216,7 @@ python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness "<harness>" \
   só recomenda. `apply_overrides_to_profile` e `validate_profile` recusam o override nesses
   papéis citando D2/D6.
 - O override é aplicado sobre o perfil resolvido e revalidado por `sk_state.validate_profile`
-  (regras de papel/runner e regra de família) **e** pela validação de modelo/esforço que cada
+  (regras de papel/runner e metadados de família) **e** pela validação de modelo/esforço que cada
   runner já expõe (`check_model` em `sk_<runner>_runner.py`). No runner OpenCode o esforço
   (variante) precisa estar em `low|medium|high|xhigh|max`; o catálogo do OpenCode no probe
   continua sendo a fonte final do modelo escolhido. O papel gravado no perfil fica com
@@ -231,12 +231,9 @@ python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness "<harness>" \
   família como `unknown:<prefixo>` (primeiro segmento alfanumérico do nome do modelo, sem
   provider: `foo-1.0` → `unknown:foo`). Sem runner declarado fora do harness `opencode`, ou se
   o runner recusar o modelo/esforço, o override falha fechado.
-- **Regra de família:** continua valendo que revisor e árbitro nunca têm a família do
-  implementador do mesmo nível. `unknown:<prefixo>` nunca é considerada igual a uma família
-  conhecida (mesmo que o prefixo coincida com o nome dela), mas dois papéis com o mesmo
-  `unknown:<prefixo>` são considerados da mesma família e falham citando as chaves
-  `agents.<harness>.<nível>.<papel>` e `agents.<harness>.<nível>.implementer`. Prefixos
-  desconhecidos diferentes não conflitam.
+- **Diversidade de famílias:** sugira modelos de famílias distintas para implementador,
+  revisor e árbitro; é uma recomendação, não uma restrição. A escolha do autor pode repetir
+  famílias, inclusive `unknown:<prefixo>`, respeitando as validações do runner.
 - `init` com override (`--profile-file` contendo o perfil resolvido ou `--override`/
   `--override-file`/`--override-reason` direto) **sempre grava** o perfil efetivo em
   `state.profile`; run sem perfil só existe como legado já gravado e segue legível. A
@@ -345,24 +342,18 @@ run inteiro, sem nova pergunta e sem troca de sessão entre unidades.
    modelo/esforço nesta conversa; depois da troca verificada, retome do checkpoint. Em perfil
    legado sem `orchestrator_risk`, o papel base vale para todos os níveis.
 
-### Regra de família entre implementador, revisor e árbitro
+### Diversidade de famílias entre papéis
 
-No mesmo nível, **revisor e árbitro nunca são da mesma família do implementador**. A família é
-derivada do prefixo do modelo (`deepseek`, `glm`, `gpt`, `claude`, `muse`, `gemini`; modelo fora
-dessas famílias só entra em override de run com runner declarado que valide o modelo e é
-registrado como `unknown:<prefixo>` — ver § Override por papel só no run). A regra é validada por
-`sk_profiles.py resolve`/`sk_config.py`, e revalidada por `sk_state.py init` para perfis novos com
-`table_version`; dois papéis da mesma família (inclusive dois `unknown:<prefixo>` iguais) falham
-fechado citando as chaves `agents.<harness>.<nível>.<papel>` e
-`agents.<harness>.<nível>.implementer`. `unknown:<prefixo>` nunca é igual a uma família conhecida.
-No harness `opencode`, família desconhecida em override nativo (sem `runner`) é validada pelo
-`check_model` do OpenCode.
-
-Há **uma exceção registrada e pinada no código**: no Claude Code, nível `complexo`, o `arbiter_risk`
-`claude-opus-5-5` compartilha a família `claude` com o `implementer_risk` `claude-opus-5-5`
-(`(harness, nível, papel, modelo do implementador, modelo do papel)`). O revisor de risco do
-Claude Code continua de outra família (`gpt-6.2-sol`, Codex). Trocar qualquer um dos modelos pinados
-faz a validação voltar a recusar o par. Perfis antigos sem `table_version` não são revalidados.
+Sugira famílias distintas para implementador, revisor e árbitro em cada nível, para obter
+perspectivas independentes. A tabela fornece recomendações, não obrigações: aceite a escolha
+do autor mesmo quando os papéis compartilham família. No pré-voo, se a tabela repetir
+famílias, apresente alternativas concretas com runner e esforço válidos, sem aplicá-las sem a
+escolha do autor: no Claude normal, árbitro `gpt-6.2-sol` `high` pelo runner `codex`; no
+Claude complexo, árbitro `opencode-go/deepseek-v4.1-flash` `high` pelo runner `opencode`; no
+Codex complexo, árbitro `claude-opus-5-5` `high` pelo runner `antigravity`. Sugira também
+alternativas para outros perfis personalizados que repitam famílias. O orquestrador continua
+sendo a sessão efetiva. Os modelos e esforços continuam sujeitos às regras do runner; famílias
+desconhecidas exigem override validado conforme a seção acima.
 
 ## Fallback de capacidade
 

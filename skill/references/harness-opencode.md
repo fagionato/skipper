@@ -39,8 +39,7 @@ Regras do perfil e da seleção:
   `fundação`/`[Opus]` do texto também sobem os dois (regra do parser descrita em
   `harness-e-modelos.md`). `fundação` Android não muda o orquestrador.
 - **Famílias cruzadas:** `implementer` DeepSeek tem `reviewer` GLM; `implementer_risk` GLM tem
-  `reviewer_risk` DeepSeek; o árbitro é Claude pelo runner Claude (ou Codex, se override). A regra
-  de família é validada no `resolve`/`init` (`harness-e-modelos.md`).
+  `reviewer_risk` DeepSeek; o árbitro é Claude pelo runner Claude (ou Codex, se override). Famílias distintas são recomendadas, mas não obrigatórias (`harness-e-modelos.md`).
 - **Árbitro:** o papel é opcional e não tem default nativo com Claude; o `init` recusa modelo
   Claude no OpenCode sem `runner: claude` (e recusa `opencode/claude-*` ou `opencode-go/claude-*`).
   O perfil default já usa `runner: claude` no `arbiter`/`arbiter_risk`; a alternativa de override

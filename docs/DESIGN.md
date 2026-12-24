@@ -326,8 +326,8 @@ A família `ef` já opera assim (alto sobe implementador **e** revisor); a assim
 ### 6.2 Tabela global (`profiles/agents.toml`)
 
 Fusão: onde "alto" e "[Opus]" já coincidiam, nada muda; onde divergiam (quase sempre o
-implementador), o complexo herda a coluna `[Opus]`. Revisor e árbitro nunca são da família do
-implementador da unidade.
+implementador), o complexo herda a coluna `[Opus]`. Famílias distintas são recomendadas,
+sem obrigatoriedade; no pré-voo, sugira alternativas onde a tabela as repete.
 
 | Orquestrador | Papel | Normal | Complexo |
 |---|---|---|---|
@@ -496,7 +496,7 @@ divergente da global instalada.
 
 Execução: esta sessão orquestra; cada fase tem briefing de 9 campos, implementação delegada a
 DeepSeek V4.1 Flash `max` (OpenCode) ou Muse Ember 1.1 `max` em worktree deste repo, revisão por
-modelo de família diferente da do implementador, triagem e merge por PR.
+modelo preferencialmente de família diferente da do implementador, triagem e merge por PR.
 
 ## 12. Repositório
 
@@ -638,7 +638,7 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   inválido/ausente continua sendo pergunta. Substitui a parte de D25 que pedia confirmação da troca.
 - **D27 (pedida pelo autor, 2026-12-22)** — o runner Codex aceita `arbiter_risk` no Claude Code (e
   roda o papel nos harnesses cujo validador já o aceitava): mesmo modo do `arbiter` (somente leitura,
-  `--call`), com registro próprio em `external-agents/`. A regra de família não muda.
+  `--call`), com registro próprio em `external-agents/`. À época a regra de família não mudou; ver decisão posterior de diversidade de famílias.
 - **D28 (pedida pelo autor, 2026-12-22)** — `arbiter_risk` é tratado como árbitro em todo o
   motor, sem regra paralela: o runner OpenCode aceita o papel (somente leitura, `--call`, agente
   `*-arbitro`, título e registro próprios), `validate_profile` aceita `runner: codex` em `arbiter`
@@ -648,10 +648,14 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   sem depender de `orchestrator_risk`: X_risk só é esperado quando existe no perfil, senão X;
   `implementer_fallback` é aceito só no normal e recusado no complexo); `selected_roles` continua
   fail closed (complexo exige `implementer_risk`/`reviewer_risk` no perfil) e as métricas
-  normalizam `arbiter_risk` como árbitro. A regra de família não muda.
+  normalizam `arbiter_risk` como árbitro. À época a regra de família não mudou; ver decisão posterior de diversidade de famílias.
 - **D29 (pedida pelo autor, 2026-12-22)** — todo aviso segue `[<Projeto>] <MOTIVO>: <resumo>`:
   motivo com no máximo duas palavras em caixa alta e resumo prático, sem identificador de run nem
   código interno de diagnóstico (o código continua no `sentinel.log`).
+
+- **D30 (pedida pelo autor, 2026-12-23)** — Sugira modelos de famílias distintas para os papéis;
+  a escolha do autor pode repetir famílias. Substitui as restrições anteriores de família;
+  regras de modelo, esforço e runner permanecem.
 
 ## 14. Estado atual e backlog
 

@@ -20,7 +20,7 @@ runner: mesmo agente `<prefixo>-arbitro`, sandbox somente leitura, sessão nova 
 (`--call`), título `<prefixo>-arbiter_risk-<unit>` e registro próprio em `external-agents/`. Com
 `--run`, `resolve_profile` lê o papel do perfil gravado no estado para qualquer harness (Claude
 Code, Codex, OpenCode, DSH, Muse, Antigravity),
-revalidando o perfil com a política de família e exigindo `runner: opencode` no papel. Em
+revalidando o perfil e os metadados de família e exigindo `runner: opencode` no papel. Em
 DSH/Muse/Antigravity e no harness Codex, com `--run` e `--unit`, confere ainda o papel esperado
 pelo nível da unidade com `sk_codex_profile.check_unit_role` (independente de `orchestrator_risk`:
 X_risk só é esperado quando existe no perfil, senão X continua valendo; `implementer_fallback` é

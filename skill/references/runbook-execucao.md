@@ -125,9 +125,8 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    desconhecida e o runner validou) `family: "unknown:<prefixo>"`. No harness `opencode`,
    o override nativo (sem `runner`) de família desconhecida é validado pelo `check_model`
    do OpenCode; `runner: opencode` continua recusado nesse harness. Fora desse caso,
-   família desconhecida sem runner declarado é recusada; `unknown:<prefixo>` nunca é igual
-   a família conhecida, mas dois papéis com o mesmo `unknown:<prefixo>` são iguais (a regra
-   revisor/árbitro ≠ implementador continua). Detalhes e formato do JSON em
+   família desconhecida sem runner declarado é recusada. Sugira famílias distintas para os
+   papéis, sem impedir a escolha de famílias iguais. Detalhes e formato do JSON em
    `harness-e-modelos.md` § Override por papel só no run.
 
    A tabela (`sk_profiles.py show`/`check-orchestrator`) traz o orquestrador
@@ -572,7 +571,7 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   recusado (`review_breaker_open`): com árbitro no perfil, rode o template §4.4
   (`sk_handoff.py render --config "$CANONICAL/.skipper.toml" --role arbiter_structural
   --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final> --repo "$CANONICAL"`, sessão nova/contexto frio, somente
-  leitura, família ≠ implementador) e registre o veredito estruturado com
+  leitura, preferencialmente de família distinta do implementador) e registre o veredito estruturado com
   `sk_state.py review-structural-verdict --run "$RUN_DIR" --unit <ID|ID#ETAPA|ID#final> --result-file <json>`
   (`LOCAL|ESTRUTURAL|AUTOR` + `evidence`/`diagnosis`); sem árbitro (ou com `HEAD` andando
   desde o disjuntor) vai a `waiting_user` (`reason: structural`). `LOCAL` fecha o disjuntor

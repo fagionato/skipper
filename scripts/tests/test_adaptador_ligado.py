@@ -481,7 +481,7 @@ class ProfileRunnerResolutionTests(unittest.TestCase):
                                 variant=None, unit="US-001")
             )
 
-    def test_wrong_runner_is_refused_and_family_policy_stays_enforced(self):
+    def test_wrong_runner_is_refused_and_same_family_is_allowed(self):
         profile = sk_profiles.resolve("dsh", {})
         run = self.run_with_profile(profile)
         with self.assertRaises(sk_opencode_runner.Usage):
@@ -504,12 +504,11 @@ class ProfileRunnerResolutionTests(unittest.TestCase):
                     "runner": "opencode",
                 }
                 tampered_run = self.run_with_profile(tampered)
-                with self.assertRaises(sk_opencode_runner.Usage) as caught:
-                    sk_opencode_runner.resolve_profile(
-                        SimpleNamespace(run=str(tampered_run), model=None,
-                                        role="reviewer", variant=None, unit=None)
-                    )
-                self.assertIn("família", str(caught.exception))
+                resolved = sk_opencode_runner.resolve_profile(
+                    SimpleNamespace(run=str(tampered_run), model=None,
+                                    role="reviewer", variant=None, unit=None)
+                )
+                self.assertIsNotNone(resolved)
 
     def test_state_role_spec_requires_orchestrator_harness(self):
         profile = sk_profiles.resolve("dsh", {})

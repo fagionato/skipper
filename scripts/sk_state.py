@@ -1105,9 +1105,9 @@ def validate_profile(
     Runner Codex: qualquer papel do Claude Code menos o orquestrador, ou o árbitro no OpenCode.
     Runner Claude: árbitro do OpenCode. DSH/Muse aceitam os runners externos dos papéis do perfil.
     Runner Muse: papéis externos do Codex e do Claude Code, com muse-ember-1.1 e esforço high/max.
-    Perfis novos (com `table_version`) revalidam a regra de família; perfis antigos sem
+    Perfis novos (com `table_version`) revalidam os metadados de família; perfis antigos sem
     `table_version` não são revalidados, para compatibilidade dos runs gravados, salvo quando
-    `strict_family=True` (resolução do perfil gravado nos runners, que nunca relaxa a família).
+    `strict_family=True` (resolução do perfil gravado nos runners, que revalida os metadados).
     `require_codex_roles=False` valida formato/regras dos papéis sem exigir a matriz completa do
     perfil Codex (usado na leitura de perfis gravados legados/minimais)."""
     roles = profile.get("roles")
@@ -1165,7 +1165,7 @@ def validate_profile(
             if "arbiter_risk" in roles and "arbiter" not in roles:
                 raise ValueError("arbiter_risk exige arbiter no perfil Codex")
     # Perfis novos (resolvidos da tabela) carregam `table_version` e revalidam a regra
-    # de família §6.2, com a mesma exceção pinada de sk_profiles. Perfis antigos sem
+    # dos metadados de família. Perfis antigos sem
     # `table_version` seguem sem revalidação para não quebrar runs já gravados.
     has_muse_runner = any(
         isinstance(spec, dict) and spec.get("runner") == "muse"
