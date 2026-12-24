@@ -682,6 +682,10 @@ de simulador por repositório (PR #27); confirmação do `continuar` e orquestra
 DSH (F2), revisor nativo (F3), limite/cota como espera (F4), override por papel só no run (F5),
 métricas de rodadas/DSH/revisor nativo (F6) e `/skipper doctor` interativo (F7).
 
+O `apply` do `/skipper doctor` aceita `runner = ""` em override de perfil para remover um runner
+herdado e validar o papel como nativo do harness; omitir `runner` continua preservando o valor atual.
+O teste de regressão cobre a migração de dois papéis Codex de OpenCode para nativos.
+
 O run real de validação também confirmou o pré-voo: unidades já entregues entraram como
 `merged`/`skipped` e ficaram sem briefing; só as unidades pendentes receberam briefing e brief.
 

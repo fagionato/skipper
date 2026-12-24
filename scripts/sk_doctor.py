@@ -4178,10 +4178,8 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
                 raise InputError(f"{label}: model obrigatório")
             if not isinstance(spec.get("effort"), str) or not spec["effort"].strip():
                 raise InputError(f"{label}: effort obrigatório")
-            if "runner" in spec and (
-                not isinstance(spec["runner"], str) or not spec["runner"].strip()
-            ):
-                raise InputError(f"{label}: runner deve ser texto não vazio")
+            if "runner" in spec and not isinstance(spec["runner"], str):
+                raise InputError(f"{label}: runner deve ser texto")
             entries.append((harness, level, role, {
                 key: spec[key].strip() for key in ("model", "effort", "runner") if key in spec
             }))
