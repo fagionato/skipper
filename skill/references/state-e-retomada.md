@@ -145,7 +145,7 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
     "session": "...",
     "armed_at": "<ISO>",
     "attempts": 0, "last_attempt_epoch": null, "heartbeat_seen": <epoch>,
-    "poll_seconds": 1800, "stall_seconds": 120, "cooldown_seconds": 300,
+    "poll_seconds": 1800 | 3600, "stall_seconds": 120, "cooldown_seconds": 300,
     "max_attempts": 3,
     "heartbeat_cron": "<cron de 5 campos>", "timezone": "<IANA>", // opcionais do arm
     "quota_hook": "<ticket>", "quota_pause": {...}, "restore_pending": {...}, // cota (cotas-e-pausa.md)
@@ -498,7 +498,7 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
   cron de 5
   campos/timezone, copia os scripts para `$RUN_DIR/runtime/` e grava `recovery`
   (`mode: cron|heartbeat`, id, sessão, `armed_at`/`armed_at_epoch`, attempts 0, defaults
-  `poll_seconds=1800`, `stall_seconds=120`, `cooldown_seconds=300`, `max_attempts=3`).
+  `poll_seconds=3600` no Codex e `1800` nos demais harnesses aceitos, `stall_seconds=120`, `cooldown_seconds=300`, `max_attempts=3`).
   Devolve `{"action":"armed","runtime":...}`. OpenCode não usa `arm`: usa o watchdog externo
   (`scripts/watchdog.sh`, S6d); Muse usa cron da sessão (`harness-muse.md`).
 - `sk_state.py claim --run "$RUN_DIR" (--cron-id <id> | --automation-id <id>)
@@ -538,8 +538,8 @@ contadores. A fonte da verdade da retomada é o checkpoint no `state.json` — n
   continua ligada como rede de segurança. Mecanismo de retomada por harness em S6d e
   `harness-muse.md`.
 - `sk_wait.py` (referência em `runbook-execucao.md` §3) espera **evento** de processo
-  local/Paseo; não grava estado nem faz `beat`. O cron/heartbeat/watchdog de 30 min (1.800 s)
-  é rede de segurança para queda, não a cadência normal entre passos.
+  local/Paseo e não grava estado nem faz `beat`. A retomada periódica é uma rede de segurança
+  para quedas, com cadência padrão de uma hora no Codex e 30 minutos nos demais harnesses.
 
 ## Ledger de notificações
 

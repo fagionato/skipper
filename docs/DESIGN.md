@@ -383,7 +383,7 @@ suposição. O catálogo de modelos do Muse também precisa de probe antes de fi
 ### 7.1 Retomada sem gastar tokens
 
 Por harness, como hoje: cron na sessão a cada 30 min fora de `:00/:30`, só com sessão ociosa
-(Claude Code); heartbeat da conversa + hook `Stop` síncrono (Codex); watchdog externo sem modelo
+(Claude Code); heartbeat de uma hora na conversa + hook `Stop` síncrono (Codex); watchdog externo sem modelo
 (OpenCode, com o contrato de claim do `cc_recover`); heartbeat do Paseo (DSH); cron da sessão (Muse).
 O `claim` decide sob trava (`stop`/`skip`/`continue`, cooldown de 5 min, heartbeat recente < 2 min) e
 3 tentativas sem heartbeat viram `error` com `step = watchdog_timeout`. A sentinela externa só observa e notifica.
@@ -392,7 +392,7 @@ O `claim` decide sob trava (`stop`/`skip`/`continue`, cooldown de 5 min, heartbe
 
 Espera por evento em todo harness: subagente nativo notifica sozinho; processo externo é aguardado
 por `wait.py` (segundo plano no Claude Code e no Muse; primeiro plano no Codex/OpenCode/DSH) ou pelo
-`notifyOnFinish` do Paseo, o que chegar primeiro. O periódico de 30 min é só rede de segurança.
+`notifyOnFinish` do Paseo, o que chegar primeiro. A retomada periódica é uma rede de segurança para quedas.
 
 ### 7.3 Pausa por cota (todos os providers)
 
@@ -656,6 +656,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 - **D30 (pedida pelo autor, 2026-12-23)** — Sugira modelos de famílias distintas para os papéis;
   a escolha do autor pode repetir famílias. Substitui as restrições anteriores de família;
   regras de modelo, esforço e runner permanecem.
+
+- **D31 (pedida pelo autor, 2026-12-24)** — No Codex, o heartbeat da conversa roda por padrão
+  a cada hora, conforme a frequência aceita pelo agendador. Nos demais harnesses, a cadência
+  padrão continua em 30 minutos.
 
 ## 14. Estado atual e backlog
 
