@@ -27,8 +27,12 @@ def _lock_sections(canonical):
     return config if config is not None else sk_config.default_sections()
 
 
+class LockBusy(Exception):
+    """`repository_lock(..., blocking=False)` encontrou a trava já tomada por outro processo."""
+
+
 @contextmanager
-def repository_lock(checkout, config=None):
+def repository_lock(checkout, config=None, blocking=True):
     common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                             cwd=checkout, text=True, capture_output=True, check=True).stdout.strip()
     root = Path(common).resolve()
@@ -38,6 +42,7 @@ def repository_lock(checkout, config=None):
     names = [locks["merge"], *locks.get("merge_legacy", [])]
     handles, paths = [], []
     seen_inodes = set()
+    flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
     try:
         for name in names:
             path = (root / name).resolve()
@@ -50,7 +55,11 @@ def repository_lock(checkout, config=None):
                 if inode in seen_inodes:
                     handle.close()
                     continue
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(handle.fileno(), flags)
+                except BlockingIOError:
+                    handle.close()
+                    raise LockBusy(f"trava de merge ocupada: {path}") from None
             except BaseException:
                 if not handle.closed:
                     handle.close()

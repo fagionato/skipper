@@ -154,6 +154,12 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    (`behind` = `Skipper N commits atrás` com o `pull` de caminho absoluto; `unverified` =
    `Skipper não verificado` sem rede), inclua `message` na mensagem de confirmação do item
    5. Nunca faça `pull` automático no clone.
+   **Higiene Git pendente (só plano, nunca remove antes da confirmação):** rode
+   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" sweep --repo "$CANONICAL" --json`; se
+   `status == "pending"`, cite o resumo de branches/worktrees mescladas pendentes na
+   confirmação; se `status` for `"blocked"` ou `"busy"` (saída `1`, ex.: sem rede ou trava
+   ocupada), trate só como aviso citando `warnings` e siga sem bloquear (nunca execute
+   `--apply` no pré-voo).
 2. **Fila:** `python3 "$SKIPPER_DIR/scripts/sk_queue.py" resolve --repo "$CANONICAL"
    [--config <toml>] [--ref origin/<main_branch>] <seletor>`. Os seletores disponíveis são os do
    parser do adaptador (`--phase`, `--milestone`, `--epic`, `--workstream`, `--us`,
@@ -341,8 +347,11 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    ou puladas por já entregues. Então gere o relatório final
    (`handoff-templates.md` §6) no chat e no `RUN_LOG.md`, com `sk_metrics.py report --run
    "$RUN_DIR"` e os **candidatos a bug** tirados do `CONTEXTO.md`; ofereça registrá-los na
-   fila do adaptador, sem registrar sem ordem do autor; grave `status: completed` e
-   anuncie que a skill está livre para um novo run.
+   fila do adaptador, sem registrar sem ordem do autor; rode
+   `python3 "$SKIPPER_DIR/scripts/sk_doctor.py" sweep --repo "$CANONICAL" --apply --json`
+   para varrer branches/worktrees mescladas e órfãs pendentes (nunca usa `--force` nem
+   `-D`, e preserva `android_candidate`); grave `status: completed` e anuncie que a skill
+   está livre para um novo run.
 
 ## 5. Parada obrigatória (`waiting_user`) e `error`
 

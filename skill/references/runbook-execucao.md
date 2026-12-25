@@ -49,7 +49,11 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    `python3 "$S/sk_doctor.py" self-check --json`: faz `git fetch` no clone e compara `HEAD`
    com `origin/main`; se `warning`, inclua `message` na confirmação do item 5
    (`Skipper N commits atrás` com o `pull` de caminho absoluto, ou `Skipper não verificado`
-   sem rede). Nunca faça `pull` automático no clone.
+   sem rede). Nunca faça `pull` automático no clone. **Higiene Git pendente (só plano):**
+   rode `python3 "$S/sk_doctor.py" sweep --repo "$CANONICAL" --json`; se houver candidatos
+   (`status: "pending"`), relate na confirmação do item 5; se `status` for `"blocked"` ou
+   `"busy"` (saída `1`, ex.: sem rede ou trava ocupada), trate apenas como aviso citando
+   `warnings` (não bloqueia o pré-voo e nunca execute `--apply` antes do OK do autor).
 
 2. **Fila resolvida pelo parser do adaptador** (nunca leia uma worktree desatualizada):
 
@@ -1116,7 +1120,11 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   - `status: completed` (emitido só depois de tudo entregue; notificação `run_done` é
     automática pela transição) e a mensagem explícita de que a skill está livre para um
     novo run;
-  - limpeza final: `git -C "$CANONICAL" worktree prune`, remover caches/builds Android já
+  - limpeza final: `python3 "$S/sk_doctor.py" sweep --repo "$CANONICAL" --apply --json`
+    (remove worktrees órfãs/limpas com proveniência e branches já mescladas em
+    `origin/<main_branch>`, inclusive `cleanup_pending` de runs anteriores, preservando
+    `android_candidate`, sem `--force` nem `-D`), `git -C "$CANONICAL" worktree prune`,
+    remover caches/builds Android já
     mesclados quando o último aviso deixar resíduo (seguindo o contrato do perfil), nunca
     tocar `$HOME/.gradle` nem o AVD global. Se alguma unidade ficou em `waiting_user`
     (QA/asset/pergunta), o run **não** é concluído: reporte o estado e aguarde.

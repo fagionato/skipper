@@ -119,6 +119,7 @@ required = set(sk_state.RUNTIME_FILES)
 required.update(script for _, _, script in sk_doctor.RUNNER_CLIS)
 required.add("sk_doctor.py")
 required.add("sk_state.py")
+required.add("sk_sweep.py")
 missing = sorted(name for name in required if not (scripts / name).is_file())
 print("\n".join(missing))
 PY

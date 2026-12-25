@@ -202,7 +202,11 @@ Fluxo: worktree → implementação → revisão → verificação/marcação �
   remove a worktree (sem force, se listada e registrada no estado) e apaga a branch local
   somente se for ancestral de `origin/<main_branch>` e não estiver em uso. Qualquer
   impossibilidade vira aviso e `pending: true`/`cleanup_pending` (não falha o merge);
-  rode `merge` de novo quando o principal voltar à `<main_branch>`. Em `queue.on_done =
+  rode `merge` de novo quando o principal voltar à `<main_branch>`, ou execute a varredura
+  independente `sk_doctor.py sweep --repo "$CANONICAL" --apply --json` (sem `--apply`, só
+  planeja; nunca usa `--force` nem `-D`, preserva `android_candidate` e só remove branches
+  com prova de merge em `origin/<main_branch>` — detalhes em `scripts/sk_sweep.py` e
+  `references/doctor.md`). Em `queue.on_done =
   post_merge_docs_branch`, a limpeza também executa `sk_done.sync-docs` (abaixo).
 
 ## Perfil `android_candidate`
