@@ -20,6 +20,8 @@ from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 DOCTOR = SCRIPTS / "sk_doctor.py"
+sys.path.insert(0, str(SCRIPTS))
+import sk_profiles  # noqa: E402
 
 VALID_TOML = '''schema = 1
 
@@ -738,6 +740,15 @@ runner = "opencode"
             self.assertEqual(
                 data["agents"]["codex"]["complexo"]["implementer"],
                 {"model": "gpt-6.2-sol", "effort": "high", "runner": ""},
+            )
+            resolved = sk_profiles.resolve("codex", data)
+            self.assertEqual(
+                resolved["roles"]["reviewer"],
+                {"model": "gpt-6-luna", "effort": "high"},
+            )
+            self.assertEqual(
+                resolved["roles"]["implementer_risk"],
+                {"model": "gpt-6.2-sol", "effort": "high"},
             )
             self.assertFalse(payload["written"])
 
