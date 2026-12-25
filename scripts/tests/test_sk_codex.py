@@ -300,6 +300,7 @@ class CodexTests(unittest.TestCase):
         state = self.arm()
         self.assertEqual(state['recovery']['mode'], 'heartbeat')
         self.assertEqual(state['recovery']['automation_id'], 'heartbeat-1')
+        self.assertEqual(state['recovery']['poll_seconds'], 3600)
         self.assertTrue((self.run / 'runtime/sk_codex_profile.py').is_file())
         for session, cron, automation in ((CHILD, None, 'a'), (PARENT, 'c', None)):
             args = SimpleNamespace(run=str(self.run), session=session, cron_id=cron, automation_id=automation)

@@ -131,7 +131,7 @@ python3 "$S/sk_wait.py" --run "$RUN_DIR" --pid <PID> [--timeout 540] [--interval
 ```
 
 Saída `0` = terminou; `3` = teto da chamada, chame de novo; `20` = run deixou de estar `running`;
-`2` = uso/ambiente. O heartbeat de 30 min abaixo é rede de segurança contra queda, nunca a
+`2` = uso/ambiente. O heartbeat de uma hora abaixo é rede de segurança contra queda, nunca a
 cadência entre passos. Na retomada/reconciliação, confira agentes ativos com
 `sk_opencode_runner.py status --run "$RUN_DIR"` (registro compartilhado pelos runners) e
 `list_agents` para nativos; não duplique sessão ativa e reconcilie branch/commits antes de
@@ -144,20 +144,20 @@ heartbeat é a rede de segurança para queda da conversa e depende do app/host/s
 conversa, cron de projeto, LaunchAgent nem processo que envie prompts por fora do app. A simples
 existência da ferramenta de automação não prova que o agendamento existe.
 
-1. Depois do `init`, crie o heartbeat recorrente de 30 minutos pela ferramenta de automação do app
-   (`automation_update`/heartbeat ligado à conversa atual). O prompt salvo contém o run absoluto e
-   o procedimento abaixo; guarde nome, prompt, recorrência e ID retornados. Só depois do sucesso
-   registre:
+1. Depois do `init`, crie o heartbeat recorrente **a cada uma hora** pela ferramenta de automação
+   do app, ligado à conversa atual (RRULE `FREQ=HOURLY;INTERVAL=1`). Use essa cadência por padrão,
+   sem pedir confirmação adicional. O prompt salvo contém o run absoluto e o procedimento abaixo.
+   Guarde nome, prompt, recorrência e ID retornados. Só depois do sucesso registre:
 
    ```bash
    python3 "$S/sk_state.py" arm --run "$RUN_DIR" --automation-id <ID> --session "$CODEX_THREAD_ID"
    ```
 
    `arm` exige run `running`, `--automation-id` no Codex, sessão igual à do orquestrador, copia os
-   scripts para `$RUN_DIR/runtime/` e grava `recovery.mode: heartbeat`. Ele não agenda nada sozinho
-   nem aceita `--cron-id` no Codex. Falha/ausência da ferramenta: preserve o estado, informe que não
-   há proteção automática e pergunte ao autor se aceita retomada manual; não anuncie automação
-   inexistente.
+   scripts para `$RUN_DIR/runtime/` e grava `recovery.mode: heartbeat` e
+   `recovery.poll_seconds: 3600`. A ferramenta do app é responsável pelo agendamento. Se a
+   ferramenta falhar ou estiver indisponível, preserve o estado, informe que a proteção automática
+   está indisponível e pergunte ao autor se aceita retomada manual.
 
 2. **Prompt do heartbeat** (troque caminhos/IDs pelos valores reais):
 
@@ -200,13 +200,14 @@ existência da ferramenta de automação não prova que o agendamento existe.
    mais nada até `resume`.
 
 5. Ao continuar autorizado, reconcilie trabalho e agentes, confirme o perfil, retorne a `running`,
-   atualize o prompt da mesma automação se for de versão anterior, rode `arm` de novo para
-   atualizar o runtime, aplique o guard de cota antes de reativar na cadência normal e retome do
-   checkpoint. Modelo diferente, sessão diferente ou resultado de agente sem evidência impede
-   avançar e precisa de decisão do autor.
+   atualize o prompt da mesma automação se for de versão anterior e ajuste a recorrência para
+   uma hora se estiver diferente. Se o run ainda não tiver automação, siga o passo 1. Rode
+   `arm` de novo para atualizar o runtime, aplique o guard de cota antes de reativar e retome
+   do checkpoint. Modelo diferente, sessão diferente ou resultado de agente sem evidência
+   exige decisão do autor antes de avançar.
 
 **Limites:** o heartbeat depende do app/host; não acorda computador desligado, não contorna limite
-do fornecedor nem garante execução exata a cada 30 min. Os registros em disco permitem retomada
+do fornecedor nem garante execução exata a cada hora. Os registros em disco permitem retomada
 manual (`$skipper continuar`) se o app não disparar. Um teste sintético de `arm`/`claim` não prova
 que o agendador acordou a conversa; só anuncie o run protegido depois que a ferramenta confirmar o
 heartbeat ativo.

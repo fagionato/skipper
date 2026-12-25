@@ -77,6 +77,7 @@ HARNESSES = ("opencode", "claude", "codex", "dsh", "muse", "antigravity")
 # pago de modelo; o progresso normal vem das notificações de fim de tarefa); só retoma com
 # heartbeat parado há 2 min e 5 min desde a última tentativa; 3 tentativas sem
 # heartbeat novo viram error (watchdog_timeout).
+CODEX_HEARTBEAT_SECONDS = 3600
 RECOVERY_DEFAULTS = {
     "poll_seconds": 1800,
     "stall_seconds": 120,
@@ -2671,6 +2672,8 @@ def cmd_arm(args) -> int:
             "heartbeat_seen": state.get("last_heartbeat_epoch"),
             **RECOVERY_DEFAULTS,
         }
+        if harness == "codex":
+            recovery["poll_seconds"] = CODEX_HEARTBEAT_SECONDS
         if heartbeat_cron is not None:
             recovery["heartbeat_cron"] = heartbeat_cron
         if timezone_name is not None:

@@ -807,6 +807,7 @@ class ArmHeartbeatMetaTests(unittest.TestCase):
             recovery = sk_state.load_state(run_dir)["recovery"]
             self.assertEqual(recovery["mode"], "heartbeat")
             self.assertEqual(recovery["automation_id"], "hb-1")
+            self.assertEqual(recovery["poll_seconds"], 1800)
             self.assertEqual(recovery["heartbeat_cron"], "*/20 * * * *")
             self.assertEqual(recovery["timezone"], "America/New_York")
 

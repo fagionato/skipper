@@ -231,8 +231,8 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    - Claude Code: crie o cron da sessão e registre `sk_state.py arm --run "$RUN_DIR"
      --cron-id <id> --session <sessão>` (mecanismo em S6d); a sentinela externa é
      `python3 "$S/sk_sentinel.py" --run "$RUN_DIR"`.
-   - Codex/DSH: crie o heartbeat da conversa e registre `sk_state.py arm --run "$RUN_DIR"
-     --automation-id <id> --session <sessão> [--heartbeat-cron "<5 campos>"] [--timezone
+   - Codex/DSH: crie o heartbeat da conversa (uma hora no Codex, 30 minutos no DSH) e registre
+     `sk_state.py arm --run "$RUN_DIR" --automation-id <id> --session <sessão> [--heartbeat-cron "<5 campos>"] [--timezone
      <IANA>]` (mecanismo em S6d). `arm` copia os scripts para `$RUN_DIR/runtime/`.
    - Antigravity (`agy`): crie o cron da sessão (`schedule`, `--cron-id`) ou, sob Paseo
      (`PASEO_AGENT_ID`), o heartbeat Paseo (`--automation-id`), sempre com a sentinela externa
@@ -453,8 +453,8 @@ No perfil `android_candidate`, o brief é obrigatório **antes** do `open`:
   (mecanismo do harness em S6d; `sk_wait.py --run "$RUN_DIR" --pid <PID> | --paseo-agent
   <ID> [--timeout 540] [--interval S] [--paseo-bin <bin>]` espera processo local ou agente
   do Paseo; código `0` terminou, `3` teto da chamada — chame de novo, `20` run deixou de
-  estar `running`, `2` uso/ambiente). Heartbeat/cron/watchdog de 30 min são rede de
-  segurança, não a cadência normal.
+  estar `running`, `2` uso/ambiente). A retomada periódica é uma rede de segurança para quedas
+  (uma hora no Codex e 30 minutos nos demais harnesses por padrão).
 
 ## 4. Revisão adversarial, triagem e correção
 
@@ -1095,8 +1095,7 @@ O detalhe de cada perfil, gancho, `merge=gh|label`, `ci=watch|reconcile`, `pendi
   não perguntam de novo"). O `confirm-resume` mostra o mesmo aviso do clone do Skipper
   (`Skipper N commits atrás` com o `pull` de caminho absoluto ou `Skipper não verificado`),
   só aviso, sem bloquear nem fazer `pull`. A espera por evento de processos em curso (`sk_wait.py` ou
-  notificação nativa) é a cadência normal; cron/heartbeat/watchdog de 30 min são rede de
-  segurança.
+  notificação nativa) é a cadência normal; a retomada periódica é uma rede de segurança para quedas.
 - **Fila longa (~10+ unidades ou contexto já compactado mais de uma vez):** feche a
   unidade atual (mesclada, em QA ou `qa_queued`; nunca no meio de handoff/rodada),
   confira `state.json`, `CONTEXTO.md` e `RUN_LOG.md`, e peça ao autor para retomar numa
