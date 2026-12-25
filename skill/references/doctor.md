@@ -89,6 +89,10 @@ pergunta desconhecida, opção inválida, `commit_trailer` sem `{model}` ou `--r
 falham com saída `2` e não gravam nada. Também se aceita o objeto de respostas sem o envelope
 (`{"queue": "..."}`) para respostas diretas.
 
+Em `profile`, `runner = ""` remove um runner herdado e deixa o papel nativo do harness. Omitir
+`runner` preserva o runner já configurado no adaptador ou, quando não houver, o runner da tabela
+global (que pode ser nativo ou externo).
+
 Ids aceitos nas respostas (`profile` e `review_mode` nunca são perguntados, só entram a pedido do autor):
 
 | `id` | Pergunta | Campo principal (`fields`) |
