@@ -200,6 +200,29 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    É só aviso: sai `0` em todos os estados, nunca bloqueia e nunca faz `pull` automático.
    O `confirm-resume` do `continuar` roda o mesmo self-check e inclui o aviso na confirmação.
 
+   **Higiene Git pós-merge (`sweep`):**
+
+   ```bash
+   python3 "$SKIPPER_DIR/scripts/sk_doctor.py" sweep --repo "$CANONICAL" --json
+   python3 "$SKIPPER_DIR/scripts/sk_doctor.py" sweep --repo "$CANONICAL" --apply --json
+   ```
+
+   Varre o repositório direto (independente do `state.json` de um run específico) para
+   remover worktrees órfãs (`prunable`), worktrees limpas com proveniência de `open`,
+   branches locais (sempre `git branch -d`, ajustando upstream para `origin/<main_branch>`
+   antes e restaurando se recusado) e branches remotas confirmadas via `gh` (PR mesclado no
+   head exato e base `<main_branch>`, sem PR aberto como head nem como base). Sem `--apply`,
+   só planeja (`status: "pending"` ou `"clean"`, ou `"blocked"`/`"busy"` com saída `1` se a
+   coleta ou a trava falhar). Perfil `android_candidate`, worktree suja, travada, com HEAD
+   solto, sem proveniência, branch em uso, fora do escopo ou sem prova de merge (`--no-ff`)
+   ficam preservados; qualquer `state.json` ilegível bloqueia a varredura inteira. Nunca usa
+   `--force` nem `-D`. Saída humana imprime linhas simples (`removido:`/`mantido (motivo):`),
+   não checklist `✓`/`⚠`/`✗`. Saída JSON: `{command: "sweep", schema, repo, applied, status:
+   "clean"|"pending"|"swept"|"partial"|"blocked"|"busy", removed, candidates, kept, warnings,
+   ok, exit_code}`. Exit `0` em `clean`/`pending`/`swept` (inclusive com avisos de proteção),
+   `1` em `blocked`/`busy`/`partial`, `2` em erro de uso/adaptador. Detalhes em
+   `scripts/sk_sweep.py`.
+
 4. Planeje e aplique o adaptador (sem criar run):
 
    ```bash
@@ -225,7 +248,7 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
 
 ## Saída, JSON e correções
 
-Os seis subcomandos (`init`, `check`, `env`, `plan`, `apply`, `self-check`) aceitam `--json`.
+Os sete subcomandos (`init`, `check`, `env`, `plan`, `apply`, `self-check`, `sweep`) aceitam `--json`.
 `init`, `check` e `env` usam o envelope de checklist:
 
 ```json

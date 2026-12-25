@@ -86,7 +86,7 @@ em [`skill/references/doctor.md`](skill/references/doctor.md).
 
 ### Referência do doctor (`sk_doctor.py`)
 
-`sk_doctor.py` tem cinco subcomandos (`init`, `check`, `env`, `plan`, `apply`); todos aceitam
+`sk_doctor.py` tem sete subcomandos (`init`, `check`, `env`, `plan`, `apply`, `self-check`, `sweep`); todos aceitam
 `--json` e devolvem checklist humano com `✓`/`⚠`/`✗` (exit `0` sem `✗`, `1` com `✗`; avisos e
 perguntas não falham; uso/entrada inválida sai `2`). Todo comando de correção sai com caminho
 absoluto. O fluxo manual de scaffold/validação fica como referência:

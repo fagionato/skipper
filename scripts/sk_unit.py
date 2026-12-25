@@ -277,39 +277,11 @@ class Ctx:
 
     def worktree_owned(self) -> bool:
         """A worktree registrada foi criada por este run no `open` (proveniência + base + branch)."""
-        prov = self.unit.get("worktree_provenance")
-        if not isinstance(prov, dict) or prov.get("created_by") != "open":
-            return False
-        wt = self.wt
-        branch = self.branch
-        if not wt or not branch:
-            return False
-        if str(prov.get("branch") or "") != str(branch):
-            return False
-        try:
-            proven = Path(str(prov.get("worktree") or "")).resolve()
-            wt_path = Path(str(wt)).resolve()
-        except (OSError, ValueError):
-            return False
-        if proven != wt_path:
-            return False
         state_repo = self.state.get("repo") if isinstance(self.state, dict) else None
         base = state_repo.get("worktrees_base") if isinstance(state_repo, dict) else None
-        if not isinstance(base, str) or not base.strip():
-            return False
-        try:
-            base_path = Path(base).expanduser().resolve()
-        except (OSError, ValueError):
-            return False
-        if wt_path == base_path:
-            return False
-        try:
-            wt_path.relative_to(base_path)
-        except ValueError:
-            return False
-        if wt_path.is_dir() and branch_of(wt_path) != branch:
-            return False
-        return True
+        return worktree_provenance_matches(
+            self.unit.get("worktree_provenance"), self.wt, self.branch, base
+        )
 
     def out(self, **extra):
         self.data.update(extra)
@@ -423,6 +395,42 @@ def worktree_listed(cwd, path) -> bool:
     return any(w["path_real"] == real for w in worktrees(cwd))
 
 
+def worktree_provenance_matches(provenance, worktree, branch, worktrees_base) -> bool:
+    """A worktree/branch bate com a proveniência gravada por `open` (sem Ctx nem run aberto).
+
+    Usado por `Ctx.worktree_owned` e por `sk_sweep.py`, que não tem um `Ctx` vivo: só dados
+    já lidos do `state.json` (possivelmente de outro run/sessão).
+    """
+    if not isinstance(provenance, dict) or provenance.get("created_by") != "open":
+        return False
+    if not worktree or not branch:
+        return False
+    if str(provenance.get("branch") or "") != str(branch):
+        return False
+    try:
+        proven = Path(str(provenance.get("worktree") or "")).resolve()
+        wt_path = Path(str(worktree)).resolve()
+    except (OSError, ValueError):
+        return False
+    if proven != wt_path:
+        return False
+    if not isinstance(worktrees_base, str) or not worktrees_base.strip():
+        return False
+    try:
+        base_path = Path(worktrees_base).expanduser().resolve()
+    except (OSError, ValueError):
+        return False
+    if wt_path == base_path:
+        return False
+    try:
+        wt_path.relative_to(base_path)
+    except ValueError:
+        return False
+    if wt_path.is_dir() and branch_of(wt_path) != branch:
+        return False
+    return True
+
+
 # ---------------------------------------------------------------- portões compartilhados
 
 
@@ -521,10 +529,7 @@ def _render_branch_placeholders(pattern: str, fields: dict, *, regex=False):
     return rendered
 
 
-def branch_pattern_regex(pattern: str, unit_id: str):
-    num = unit_id.rsplit("-", 1)[-1] if "-" in unit_id else unit_id
-    # {harness} casa qualquer prefixo: a branch pode ter nascido noutro harness.
-    fields = {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+", "harness": "[^/]+"}
+def _compile_branch_pattern(pattern: str, fields: dict):
     parts, pos = [], 0
     for match in BRANCH_PLACEHOLDER_RE.finditer(pattern):
         key, literal = match.group(1), pattern[pos:match.start()]
@@ -537,6 +542,29 @@ def branch_pattern_regex(pattern: str, unit_id: str):
         return None
     parts.append(re.escape(literal))
     return re.compile("^" + "".join(parts) + "$", re.IGNORECASE)
+
+
+def branch_pattern_regex(pattern: str, unit_id: str):
+    num = unit_id.rsplit("-", 1)[-1] if "-" in unit_id else unit_id
+    # {harness} casa qualquer prefixo: a branch pode ter nascido noutro harness.
+    fields = {"id": re.escape(unit_id), "num": re.escape(num), "slug": "[^/]+", "harness": "[^/]+"}
+    return _compile_branch_pattern(pattern, fields)
+
+
+def branch_pattern_scope_regex(pattern: str):
+    """Como `branch_pattern_regex`, mas sem unidade concreta.
+
+    Usada pelo `sk_sweep.py` para reconhecer branches que vieram de um padrão configurado
+    (`[branches]`/default) sem precisar saber qual unidade as gerou. `{id}`/`{num}` casam
+    qualquer unidade (forma de `UNIT_RE`/dígitos); `{slug}`/`{harness}` continuam livres.
+    """
+    fields = {
+        "id": UNIT_RE.pattern[1:-1],
+        "num": r"\d+",
+        "slug": "[^/]+",
+        "harness": "[^/]+",
+    }
+    return _compile_branch_pattern(pattern, fields)
 
 
 def preexisting(ctx: Ctx, branch: str, target: Path, registered, patterns=None) -> list[dict]:

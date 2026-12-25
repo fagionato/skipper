@@ -8,6 +8,7 @@ Uso:
   sk_doctor.py plan  --repo <abs> [--json]
   sk_doctor.py apply --repo <abs> --answers <json> [--write] [--replace] [--json]
   sk_doctor.py self-check [--repo <abs>] [--json]
+  sk_doctor.py sweep  --repo <abs> [--apply] [--json]
 
 `init` detecta stack, fila, docs, CI e branch principal e imprime um `.skipper.toml`
 proposto com `# CONFIRMAR` onde não houve certeza; com `--write`, grava o arquivo e
@@ -45,6 +46,11 @@ script) e compara `HEAD` com `origin/main`. Se estiver atrás, mostra "Skipper N
 atrás" com o comando de `pull` de caminho absoluto; sem rede (ou sem `origin/main`), avisa
 "não verificado". É só aviso: nunca bloqueia, nunca faz `pull` automático e sai `0`.
 
+`sweep` varre o repositório (independente do `state.json` de um run específico) e remove
+branch/worktree já mescladas em `origin/<main_branch>` e órfãs de higiene pós-merge pendente
+(`cleanup_pending`); sem `--apply`, só planeja. Perfil `android_candidate` é sempre
+preservado. Nunca usa `--force` nem `-D`. Detalhes e critérios fail-closed em `sk_sweep.py`.
+
 Saída humana: checklist com `✓`/`⚠`/`✗`; todo comando de correção usa caminho absoluto.
 Saída `--json`: envelopes estáveis `{"command", "repo", "ok", "exit_code", ...}`.
 Exit: 0 sem falha (avisos e perguntas não falham), 1 com falha de diagnóstico/validação
@@ -70,6 +76,7 @@ from pathlib import Path
 
 import sk_config
 import sk_selfcheck
+import sk_sweep
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKIPPER_ROOT = SCRIPTS_DIR.parent
@@ -2353,6 +2360,23 @@ def cmd_self_check(args):
     )
     _print_checklist([item])
     return code
+
+
+def cmd_sweep(args):
+    repo = _resolve_repo(args.repo)
+    try:
+        payload = sk_sweep.sweep(repo, apply=args.apply)
+    except (sk_sweep.Usage, sk_config.ConfigError) as exc:
+        message = str(exc)
+        if args.json:
+            print(json.dumps(_input_error_payload("sweep", repo, message), ensure_ascii=False, indent=2))
+        print(f"sk_doctor: {message}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return payload["exit_code"]
+    sk_sweep.print_human(payload)
+    return payload["exit_code"]
 
 
 # ---------------------------------------------------------------- TOML update
@@ -5228,6 +5252,13 @@ def build_parser():
         help="raiz do clone do Skipper (padrão: checkout que contém este script)",
     )
     p_self.add_argument("--json", action="store_true", help="saída JSON")
+    p_sweep = sub.add_parser(
+        "sweep",
+        help="remove branch/worktree já mescladas em origin/<main_branch> (sem --apply, só planeja)",
+    )
+    p_sweep.add_argument("--repo", required=True, help="raiz absoluta do repositório do projeto")
+    p_sweep.add_argument("--apply", action="store_true", help="aplica as remoções (sem isto, só planeja)")
+    p_sweep.add_argument("--json", action="store_true", help="saída JSON")
     return parser
 
 
@@ -5245,6 +5276,8 @@ def main(argv=None):
         return cmd_apply(args)
     if args.command == "self-check":
         return cmd_self_check(args)
+    if args.command == "sweep":
+        return cmd_sweep(args)
     return 2
 
 
