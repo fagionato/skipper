@@ -66,7 +66,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    `--ref`, as CLIs dos parsers derivam o ref de `[queue].ref` do adaptador; sem adaptador
    exigem `--ref` explícito. O
    parser (`queue.parser` e `queue.options` do adaptador) decide quais seletores existem e
-   qual é o formato do arquivo-fonte (`stories_md`, `backlog_dir` ou `cc_plan`); chave
+   qual é o formato do arquivo-fonte (`stories_md`, `backlog_dir`, `cc_plan` ou `plan_table`); chave
    desconhecida em `queue.options` é erro citando a chave. A saída é o envelope `schema: 1`
    com `units`, `scope`, `ordering`; cada unidade traz `id`, `kind`, `title`,
    `source_path`, `source_status`, `status` (`todo|ready|in_progress|implemented|delivered|
@@ -84,6 +84,9 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      `cc_plan`, o plano versionado tem frontmatter JSON estrito e DAG validada; a
      ordenação é a do plano (`plan-order-v1`); dependências externas ao escopo precisam de
      prova de entrega no Git.
+   - No `plan_table`, a unidade é a linha da tabela do plano (`queue.options.plan_file`):
+     `--unit`, `--units`, `--from`/`--to`, `--milestone` e `--include-deps`. Ao entregar, mude
+     só a célula de estado para um dos `done_states` (`on_done = markdown_before_pr`).
 
 3. **Pré-voo de decisões e briefing.** Leia cada unidade da fila (bloco via
    `sk_queue.py show`, trechos citados de `docs.spec` e demais docs do adaptador, arquivos

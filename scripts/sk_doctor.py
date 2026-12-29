@@ -93,11 +93,12 @@ ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 PLACEHOLDER_TOKEN = re.compile(r"\{[A-Za-z0-9_.-]+\}")
 
 DOCTOR_SCHEMA = 1
-PARSERS = ("stories_md", "backlog_dir", "cc_plan")
+PARSERS = ("stories_md", "backlog_dir", "cc_plan", "plan_table")
 ON_DONE_BY_PARSER = {
     "stories_md": "markdown_before_pr",
     "backlog_dir": "frontmatter_before_pr",
     "cc_plan": "post_merge_docs_branch",
+    "plan_table": "markdown_before_pr",
 }
 ON_DONE_STRATEGIES = tuple(ON_DONE_BY_PARSER.values())
 DELIVERY_PROFILES = ("standard", "android_candidate")
@@ -377,6 +378,28 @@ def _detect_stack(repo):
     return stacks
 
 
+def _detect_plan_table(repo):
+    """Primeiro `*plan*.md` versionado cuja tabela o parser `plan_table` entende."""
+    from queue_parsers import plan_table
+
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "-z", "--", "*plan*.md"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return ""
+    opts = plan_table.parser_options()
+    for name in sorted(item for item in proc.stdout.split("\0") if item):
+        try:
+            text = (repo / name).read_text(encoding="utf-8")
+            if plan_table.table_rows(text, opts):
+                return name
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+    return ""
+
+
 def _detect_queue(repo):
     found = []
     if (repo / "STORIES.md").is_file():
@@ -385,6 +408,8 @@ def _detect_queue(repo):
         found.append("backlog_dir")
     if (repo / "docs" / "execution").is_dir():
         found.append("cc_plan")
+    if _detect_plan_table(repo):
+        found.append("plan_table")
     return (found[0] if found else ""), found
 
 
@@ -667,6 +692,7 @@ def _propose_queue(repo, parser, parser_found, docs, main_branch, main_certain):
         "stories_md": "markdown_before_pr",
         "backlog_dir": "frontmatter_before_pr",
         "cc_plan": "post_merge_docs_branch",
+        "plan_table": "markdown_before_pr",
     }.get(parser, "")
     if on_done:
         lines.append(_line("on_done", on_done, confirm=True, note="estratégia sugerida para o parser"))
@@ -707,6 +733,10 @@ def _propose_queue(repo, parser, parser_found, docs, main_branch, main_certain):
         prefix, found_prefix = _detect_cc_prefix(repo)
         lines.append(_line("id_prefix", prefix, confirm=not found_prefix))
         lines.append(_line("order_policy", "plan-order-v1", confirm=True, note="política sugerida"))
+    elif parser == "plan_table":
+        lines.append("")
+        lines.append("[queue.options]")
+        lines.append(_line("plan_file", _detect_plan_table(repo)))
     return lines, on_done
 
 
@@ -799,7 +829,10 @@ def build_init(repo):
         confirm=True,
         note="seção sugerida",
     ))
-    if parser in ("stories_md", "backlog_dir", "cc_plan"):
+    if parser == "plan_table":
+        lines.append(_line("stories", _detect_plan_table(repo)))
+        lines.append(_line("bugs", "", confirm=True, note="plan_table não tem arquivo de bugs"))
+    elif parser in ("stories_md", "backlog_dir", "cc_plan"):
         if parser == "stories_md":
             lines.append(_line("stories", "STORIES.md"))
             if (repo / "BUG_REPORTS.md").is_file():
@@ -1068,6 +1101,12 @@ def _queue_selector(repo, ref, parser, options, module):
             if match:
                 return {"kind": "single", "unit": match.group(0)}
         raise ValueError(f"nenhuma unidade {prefix}-US/SPIKE encontrada em {units_dir}")
+    if parser == "plan_table":
+        rows = module.table_rows(source.read(opts["plan_file"]), opts)
+        if not rows:
+            raise ValueError(f"nenhuma unidade encontrada em {opts['plan_file']}")
+        ident = rows[0]["cells"][opts["id_column"]]
+        return {"kind": "single", "id": re.sub(r"[^A-Za-z0-9-]", "", ident)}
     raise ValueError(f"parser sem descoberta de seletor: {parser}")
 
 
@@ -3050,6 +3089,7 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
             "stories_md": "STORIES.md + BUG_REPORTS.md (+ SPEC.md)",
             "backlog_dir": "docs/product/backlog",
             "cc_plan": "docs/execution (plan/units/spikes)",
+            "plan_table": "tabela de unidades dentro de um plano Markdown",
         }
         for name in candidates:
             strategy = ON_DONE_BY_PARSER[name]
@@ -3661,6 +3701,9 @@ def _queue_default_options(parser, repo, bundle):
             "id_prefix": prefix,
             "order_policy": "plan-order-v1",
         }
+    if parser == "plan_table":
+        plan_file = _detect_plan_table(repo)
+        return {"plan_file": plan_file} if plan_file else {}
     raise InputError(f"parser desconhecido: {parser!r}")
 
 
@@ -3728,7 +3771,7 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
             parser = str(answer.get("parser") or parser_current or "").strip()
             if parser not in PARSERS:
                 raise InputError(
-                    "queue: informe parser válido (stories_md, backlog_dir ou cc_plan)"
+                    "queue: informe parser válido (stories_md, backlog_dir, cc_plan ou plan_table)"
                 )
             on_done = str(
                 answer.get("on_done")

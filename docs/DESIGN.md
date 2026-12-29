@@ -214,9 +214,14 @@ SPEC §16, fase com prefixo `12.3`, bugs da fase), `backlog_dir` (`ef`: um arqui
 frontmatter, épico por refs no corpo, lista mista), `cc_plan` (`cc`: frontmatter JSON estrito, DAG
 validada, `plan-order-v1`, marco/workstream, `--include-deps` explícito, nunca cria/renumera).
 `queue.options` só aceita as chaves declaradas por cada parser: chave desconhecida é erro citando
-a chave. `selector.include_deps` só é verdadeiro no parser com DAG (`cc_plan`); `stories_md` e
+a chave. `selector.include_deps` só é verdadeiro nos parsers com DAG (`cc_plan` e `plan_table`); `stories_md` e
 `backlog_dir` não expandem dependências e gravam `false` no envelope (com aviso em stderr quando
 pedido `true`).
+`plan_table` (D32) lê as unidades como linhas de uma tabela Markdown de um plano (`plan_file`,
+`id_prefix`, nomes de coluna e listas `*_states` em `queue.options`), usa a célula de dependências
+como DAG, ordena por ela e pela ordem das linhas (`plan-table-order-v1`), aceita
+`--include-deps` e marco, e falha fechado em estado, ID ou dependência que não entende. A entrega é
+a própria célula de estado, com `on_done = markdown_before_pr`.
 
 Garantias de digest e compatibilidade:
 
@@ -660,6 +665,8 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 - **D31 (pedida pelo autor, 2026-12-24)** — No Codex, o heartbeat da conversa roda por padrão
   a cada hora, conforme a frequência aceita pelo agendador. Nos demais harnesses, a cadência
   padrão continua em 30 minutos.
+- **D32 (pedida pelo autor, 2026-12-29)** — repositório que já controla o trabalho numa tabela de
+  um plano não precisa criar outro backlog: o parser `plan_table` (§3.3) lê a própria tabela.
 
 ## 14. Estado atual e backlog
 
