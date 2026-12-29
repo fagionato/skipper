@@ -221,7 +221,10 @@ pedido `true`).
 `id_prefix`, nomes de coluna e listas `*_states` em `queue.options`), usa a célula de dependências
 como DAG, ordena por ela e pela ordem das linhas (`plan-table-order-v1`), aceita
 `--include-deps` e marco, e falha fechado em estado, ID ou dependência que não entende. A entrega é
-a própria célula de estado, com `on_done = markdown_before_pr`.
+a própria célula de estado, com `on_done = markdown_before_pr`. `depends_column = ""` e
+`acceptance_column = ""` declaram que a tabela não tem a coluna (D33): a ausência nunca é inferida
+pelo parser, `""` com a coluna presente é erro, e a lacuna vai em `extra.undeclared` para o pré-voo.
+O doctor sugere o mapeamento (`plan_table_mapping.py`); só o autor confirma.
 
 Garantias de digest e compatibilidade:
 
@@ -667,6 +670,10 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   padrão continua em 30 minutos.
 - **D32 (pedida pelo autor, 2026-12-29)** — repositório que já controla o trabalho numa tabela de
   um plano não precisa criar outro backlog: o parser `plan_table` (§3.3) lê a própria tabela.
+- **D33 (pedida pelo autor, 2026-12-29)** — no `plan_table`, as colunas de dependência e de aceite
+  são opcionais só por configuração explícita (`""`), e o doctor sugere o mapeamento de colunas,
+  prefixo e estados. Sem a coluna de dependência, a ordem é a das linhas e não há paralelismo sem
+  confirmação do autor; sem a de aceite, os critérios são fechados no briefing.
 
 ## 14. Estado atual e backlog
 

@@ -379,8 +379,8 @@ def _detect_stack(repo):
 
 
 def _detect_plan_tables(repo):
-    """Todos os `*plan*.md` versionados com tabela que o parser `plan_table` reconhece."""
-    from queue_parsers import plan_table
+    """`{arquivo: sugestão}` dos `*plan*.md` versionados com uma tabela de unidades."""
+    from queue_parsers import plan_table_mapping
 
     proc = subprocess.run(
         ["git", "-C", str(repo), "ls-files", "-z", "--", ":(icase)*plan*.md"],
@@ -388,24 +388,61 @@ def _detect_plan_tables(repo):
         text=True,
     )
     if proc.returncode != 0:
-        return []
-    opts = plan_table.parser_options()
-    required = {opts[key] for key in plan_table.REQUIRED_COLUMNS}
-    found = []
+        return {}
+    found = {}
     for name in sorted(item for item in proc.stdout.split("\0") if item):
         try:
-            # Só o cabeçalho: tabela com linha inválida ainda é candidata e o `check` mostra o erro.
-            tables, _ = plan_table.scan_tables((repo / name).read_text(encoding="utf-8"))
+            suggestion = plan_table_mapping.suggest((repo / name).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
-        if any(required <= set(table["names"]) for table in tables):
-            found.append(name)
-    return found
+        if suggestion:
+            found[name] = suggestion
+    # Plano com as colunas padrão não disputa com tabela apenas parecida (testes, riscos).
+    canonical = {name: item for name, item in found.items() if item["canonical"]}
+    return canonical or found
+
+
+def _plan_table_mapping(repo, plan, existing, plans):
+    """`(options, descrição)` de um plano: vale o mapeamento atual se ele lê o plano."""
+    from queue_parsers import plan_table
+
+    suggestion = plans.get(plan)
+    if existing is not None:
+        kept = {**existing, "plan_file": plan}
+        try:
+            opts = plan_table.parser_options(kept)
+            plan_table.parse_units((repo / plan).read_text(encoding="utf-8"), opts)
+            readable = True
+        except (OSError, UnicodeDecodeError, ValueError):
+            readable = False
+        if readable or suggestion is None:
+            return kept, "mantém o mapeamento atual do adaptador"
+    if suggestion is None:
+        return {"plan_file": plan}, "colunas padrão"
+    detail = "; ".join([suggestion["summary"], *suggestion["notes"]])
+    return {"plan_file": plan, **suggestion["options"]}, detail
 
 
 def _plan_file_line(key, plans):
-    note = "mais de um plano com tabela de unidades: " + ", ".join(plans) if len(plans) > 1 else None
-    return _line(key, plans[0] if plans else "", confirm=len(plans) != 1, note=note)
+    names = list(plans)
+    note = "mais de um plano com tabela de unidades: " + ", ".join(names) if len(names) > 1 else None
+    return _line(key, names[0] if names else "", confirm=len(names) != 1, note=note)
+
+
+def _plan_table_option_lines(plans):
+    """`[queue.options]` do primeiro plano, com o mapeamento sugerido marcado para confirmar."""
+    lines = [_plan_file_line("plan_file", plans)]
+    if not plans:
+        return lines
+    suggestion = next(iter(plans.values()))
+    for key, value in suggestion["options"].items():
+        if isinstance(value, list):
+            lines.append(_line_array(key, value, confirm=True, note="estados sugeridos"))
+        else:
+            note = "coluna ausente na tabela" if value == "" else "mapeamento sugerido"
+            lines.append(_line(key, value, confirm=True, note=note))
+    lines.extend(f"# CONFIRMAR: {note}" for note in suggestion["notes"])
+    return lines
 
 
 def _detect_queue(repo):
@@ -416,7 +453,8 @@ def _detect_queue(repo):
         found.append("backlog_dir")
     if (repo / "docs" / "execution").is_dir():
         found.append("cc_plan")
-    if _detect_plan_tables(repo):
+    # Mapeamento por semelhança só vale sem formato dedicado: evita ruído em quem já tem fila.
+    if any(item["canonical"] or not found for item in _detect_plan_tables(repo).values()):
         found.append("plan_table")
     return (found[0] if found else ""), found
 
@@ -744,7 +782,7 @@ def _propose_queue(repo, parser, parser_found, docs, main_branch, main_certain):
     elif parser == "plan_table":
         lines.append("")
         lines.append("[queue.options]")
-        lines.append(_plan_file_line("plan_file", _detect_plan_tables(repo)))
+        lines.extend(_plan_table_option_lines(_detect_plan_tables(repo)))
     return lines, on_done
 
 
@@ -3099,11 +3137,17 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
         plans = _detect_plan_tables(repo)
         for name in candidates:
             strategy = ON_DONE_BY_PARSER[name]
-            if name == "plan_table" and len(plans) > 1:
-                options.extend({
-                    "value": f"{name}:{strategy}:{plan}",
-                    "label": f"{name} ({plan}); on_done={strategy}",
-                } for plan in plans)
+            if name == "plan_table" and plans:
+                existing = None
+                if _get_dotted(raw_dict, "queue.parser") == "plan_table":
+                    raw_options = _get_dotted(raw_dict, "queue.options")
+                    existing = raw_options if isinstance(raw_options, dict) else {}
+                for plan in plans:
+                    detail = _plan_table_mapping(repo, plan, existing, plans)[1]
+                    options.append({
+                        "value": f"{name}:{strategy}" + (f":{plan}" if len(plans) > 1 else ""),
+                        "label": f"{name} ({plan}: {detail}); on_done={strategy}",
+                    })
                 continue
             options.append({
                 "value": f"{name}:{strategy}",
@@ -3714,7 +3758,10 @@ def _queue_default_options(parser, repo, bundle):
         }
     if parser == "plan_table":
         plans = _detect_plan_tables(repo)
-        return {"plan_file": plans[0]} if len(plans) == 1 else {}
+        if len(plans) != 1:
+            return {}
+        [(plan_file, suggestion)] = plans.items()
+        return {"plan_file": plan_file, **suggestion["options"]}
     raise InputError(f"parser desconhecido: {parser!r}")
 
 
@@ -3813,6 +3860,19 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
             merged_options = dict(existing_options)
         else:
             merged_options = _queue_default_options(parser, repo, bundle)
+        if parser == "plan_table":
+            plans = _detect_plan_tables(repo)
+            wanted = chosen_plan
+            if isinstance(answer, dict):
+                wanted = answer.get("plan_file", (options or {}).get("plan_file", ""))
+                if not isinstance(wanted, str):
+                    raise InputError("queue.options.plan_file deve ser texto")
+            elif not wanted and len(plans) == 1:
+                wanted = next(iter(plans))
+            if wanted:
+                # O que o rótulo da opção mostrou é o que é gravado.
+                kept = merged_options if configured and parser == parser_current else None
+                merged_options = _plan_table_mapping(repo, wanted, kept, plans)[0]
         if isinstance(answer, dict):
             if isinstance(options, dict):
                 merged_options.update(options)
@@ -3824,15 +3884,12 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
             ):
                 if key in answer:
                     merged_options[key] = answer[key]
-        if chosen_plan:
-            merged_options["plan_file"] = chosen_plan
         explicit = chosen_plan or (
             isinstance(answer, dict) and ("plan_file" in answer or "plan_file" in (options or {}))
         )
         # Na primeira configuração a base é a proposta do init: o plano dela é palpite, não escolha.
         settled = configured and parser == parser_current and "plan_file" in merged_options
         if parser == "plan_table" and not explicit and not settled:
-            plans = _detect_plan_tables(repo)
             if len(plans) > 1:
                 raise InputError(
                     "queue: mais de um plano com tabela de unidades; informe plan_file: "

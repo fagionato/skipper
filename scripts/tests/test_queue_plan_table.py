@@ -6,6 +6,8 @@ try:
 except ImportError:
     import _failsafe  # noqa: F401
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -19,7 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 import sk_doctor  # noqa: E402
 import sk_done  # noqa: E402
 import sk_queue  # noqa: E402
-from queue_parsers import plan_table  # noqa: E402
+from queue_parsers import plan_table, plan_table_mapping  # noqa: E402
 
 PLAN = """# Plano
 
@@ -120,6 +122,141 @@ class LenientFormatTests(Base):
         unit = self.resolve(kind="single", id="WP-02")["units"][0]
         self.assertEqual((unit["status"], unit["runnable"]), ("todo", False))
         self.assertIn("Aceite", unit["extra"]["not_ready_reason"])
+
+
+NO_COLUMNS = """| WP | Entrega | Estado |
+|---|---|---|
+| WP-02 | Segunda | Pendente |
+| WP-01 | Base | Pendente |
+"""
+ABSENT = {"depends_column": "", "acceptance_column": ""}
+
+
+class OptionalColumnTests(Base):
+    def resolve_with(self, options, **selector):
+        envelope = plan_table.resolve(self.repo, "", options, selector)
+        return sk_queue.validate_envelope(envelope)
+
+    def test_absence_is_never_inferred(self):
+        self.write(NO_COLUMNS)
+        for options in ({}, {"depends_column": ""}, {"acceptance_column": ""}):
+            with self.assertRaises(ValueError):
+                self.resolve_with(options, kind="single", id="WP-01")
+
+    def test_explicit_absence_uses_row_order_and_reports_the_gap(self):
+        self.write(NO_COLUMNS)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            envelope = self.resolve_with(ABSENT, kind="units", units="1,2", include_deps=True)
+        self.assertEqual(envelope["scope"]["unit_ids"], ["WP-02", "WP-01"])
+        self.assertFalse(envelope["selector"]["include_deps"])
+        self.assertIn("include_deps", err.getvalue())
+        unit = envelope["units"][0]
+        self.assertTrue(unit["runnable"])
+        self.assertEqual(unit["extra"]["undeclared"], ["depends_on", "acceptance"])
+
+    def test_empty_option_with_the_column_present_is_an_error(self):
+        for key, column in (("depends_column", "Depende de"), ("acceptance_column", "Aceite")):
+            with self.assertRaisesRegex(ValueError, f"tem a coluna '{column}'"):
+                self.resolve_with({key: ""}, kind="single", id="WP-01")
+
+    def test_other_columns_stay_mandatory(self):
+        for key in ("id_column", "title_column", "status_column"):
+            with self.assertRaisesRegex(ValueError, key):
+                plan_table.parser_options({key: ""})
+
+
+class MappingTests(Base):
+    ENGLISH = (
+        "| Key | Title | Blocked by | Status | Phase |\n|---|---|---|---|---|\n"
+        "| T-1 | First | - | ✅ Done (#3) | Alpha |\n| T-2 | Second | T-1 | Todo | Alpha |\n"
+    )
+
+    def test_canonical_table_needs_no_options(self):
+        suggestion = plan_table_mapping.suggest(PLAN)
+        self.assertEqual((suggestion["options"], suggestion["notes"]), ({}, []))
+        self.assertTrue(suggestion["canonical"])
+
+    def test_suggested_options_resolve_the_queue(self):
+        suggestion = plan_table_mapping.suggest(self.ENGLISH)
+        options = suggestion["options"]
+        self.assertEqual(options["id_prefix"], "T")
+        self.assertEqual(options["depends_column"], "Blocked by")
+        self.assertEqual(options["acceptance_column"], "")
+        self.assertEqual(options["milestone_column"], "Phase")
+        self.assertIn("✅ done", options["done_states"])
+        self.assertIn("tabela sem coluna de aceite", suggestion["notes"])
+        self.write(self.ENGLISH)
+        envelope = plan_table.resolve(self.repo, "", options, {"kind": "milestone", "phase": "alpha"})
+        units = sk_queue.validate_envelope(envelope)["units"]
+        self.assertEqual([u["status"] for u in units], ["delivered", "ready"])
+        self.assertEqual(units[1]["depends_on"], ["T-1"])
+
+    def test_unknown_state_is_reported_not_guessed(self):
+        suggestion = plan_table_mapping.suggest(self.ENGLISH.replace("Todo", "Limbo"))
+        self.assertIn("limbo", " ".join(suggestion["notes"]))
+        self.assertNotIn("limbo", str(suggestion["options"]))
+
+    def suggest(self, header, *rows):
+        lines = [header, "|" + "---|" * (header.count("|") - 1), *rows]
+        return plan_table_mapping.suggest("\n".join(lines) + "\n")
+
+    def test_canonical_table_wins_over_an_earlier_lookalike(self):
+        risks = "| ID | Descrição | Status |\n|---|---|---|\n| R-1 | Atraso | Aberto |\n\n"
+        self.assertEqual(plan_table_mapping.suggest(risks + PLAN)["options"], {})
+
+    def test_column_names_with_plural_and_long_forms(self):
+        options = self.suggest(
+            "| ID | Título | Dependência(s) | Critério de aceitação | Status |",
+            "| T-1 | A | T-2 | ok | Todo |", "| T-2 | B | None | ok | Todo |",
+        )["options"]
+        self.assertEqual(options["depends_column"], "Dependência(s)")
+        self.assertEqual(options["acceptance_column"], "Critério de aceitação")
+
+    def test_phase_is_not_the_id_and_due_date_is_not_the_title(self):
+        options = self.suggest(
+            "| Fase | ID | Entrega | Tarefa | Status |",
+            "| F1 | T-1 | 2026-01-10 | Login | Todo |", "| F2 | T-2 | - | Logout | Todo |",
+        )["options"]
+        self.assertEqual(options["id_column"], "ID")
+        self.assertEqual(options["title_column"], "Tarefa")
+
+    def test_ambiguity_and_unmapped_columns_are_reported(self):
+        notes = " ".join(self.suggest(
+            "| ID | Title | Description | Needs | Status |", "| T-1 | A | x | T-1 | Todo |"
+        )["notes"])
+        self.assertIn("mais de uma coluna para título", notes)
+        self.assertIn("Needs", notes)
+
+    def test_tables_with_different_headers_share_the_states(self):
+        base = "| ID | Title | Status |\n|---|---|---|\n| T-1 | A | Todo |\n\n"
+        extra = "| ID | Title | Status | {} |\n|---|---|---|---|\n| T-2 | B | Done | x |\n"
+        suggestion = plan_table_mapping.suggest(base + extra.format("Notes"))
+        self.assertIn("done", suggestion["options"]["done_states"])
+        refused = plan_table_mapping.suggest(base + extra.format("Depends on"))
+        self.assertIn("o parser ainda recusa o plano", " ".join(refused["notes"]))
+
+    def test_table_of_another_prefix_stays_out_with_a_warning(self):
+        head = "| ID | Title | Status |\n|---|---|---|\n"
+        text = f"{head}| US-1 | A | Todo |\n\n{head}| BUG-1 | B | Todo |\n"
+        suggestion = plan_table_mapping.suggest(text)
+        self.assertIn("BUG-NN", " ".join(suggestion["notes"]))
+        opts = plan_table.parser_options(suggestion["options"])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            units = plan_table.parse_units(text, opts)
+        self.assertEqual([u["id"] for u in units.values()], ["US-1"])
+        self.assertIn("BUG-NN", err.getvalue())
+        with self.assertRaisesRegex(ValueError, "ID inválido 'BUG-1'"):
+            plan_table.parse_units(f"{head}| US-1 | A | Todo |\n| BUG-1 | B | Todo |\n", opts)
+
+    def test_tables_that_are_not_a_queue(self):
+        for text in (
+            "| Risco | Status |\n|---|---|\n| Atraso | Open |\n",
+            "| ID | Title |\n|---|---|\n| T-1 | Sem estado |\n",
+            "| ID | Title | Status |\n|---|---|---|\n| T-1 | A | Todo |\n| B-2 | B | Todo |\n",
+        ):
+            self.assertIsNone(plan_table_mapping.suggest(text), text)
 
 
 class FailClosedTests(Base):
@@ -264,6 +401,77 @@ class DoctorTests(Base):
         self.assertEqual(applied["docs"]["stories"], "docs/plan.md")
         with self.assertRaisesRegex(sk_doctor.InputError, "informe plan_file"):
             self.apply(bundle, "plan_table:markdown_before_pr")
+
+    def test_mapping_is_proposed_for_confirmation_and_applied(self):
+        self.write(MappingTests.ENGLISH)
+        toml = self.init()
+        self.assertRegex(toml, r'title_column = "Title"\s+# CONFIRMAR')
+        self.assertRegex(toml, r'acceptance_column = ""\s+# CONFIRMAR: coluna ausente')
+        bundle, question = self.question()
+        self.assertIn("sem aceite", question["options"][0]["label"])
+        applied = self.apply(bundle, question["recommendation"])["queue"]["options"]
+        self.assertEqual(plan_table.parser_options(applied)["id_prefix"], "T")
+        self.assertEqual(applied["acceptance_column"], "")
+
+    def test_each_plan_brings_its_own_mapping(self):
+        (self.repo / "docs/a-plan.md").write_text(MappingTests.ENGLISH, encoding="utf-8")
+        self.write(MappingTests.ENGLISH.replace("Key", "ID").replace("T-", "K-"))
+        bundle, _ = self.question()
+        applied = self.apply(bundle, "plan_table:markdown_before_pr:docs/plan.md")
+        self.assertEqual(applied["queue"]["options"]["id_prefix"], "K")
+        answer = {
+            "parser": "plan_table",
+            "plan_file": "docs/a-plan.md",
+            "options": {"milestone_column": "Marco"},
+        }
+        options = self.apply(bundle, answer)["queue"]["options"]
+        self.assertEqual((options["id_column"], options["milestone_column"]), ("Key", "Marco"))
+
+    def reapply(self, options, answer):
+        """`apply` sobre um adaptador que já existe."""
+        self.add()
+        bundle = sk_doctor._detect_repo(self.repo)
+        text = 'schema = 1\n\n[project]\nid = "x"\n\n[queue]\nparser = "plan_table"\n\n[queue.options]\n'
+        text += "".join(f"{key} = {json.dumps(value)}\n" for key, value in options.items())
+        raw = tomllib.loads(text)
+        label = sk_doctor._build_question("queue", self.repo, bundle, raw, raw)["options"][0]["label"]
+        out = sk_doctor._apply_answers(text, {"queue": answer}, self.repo, bundle, raw, True)[0]
+        return label, tomllib.loads(out)["queue"]["options"]
+
+    def test_configured_adapter_gets_the_mapping_shown_in_the_label(self):
+        self.write(MappingTests.ENGLISH)
+        label, options = self.reapply({"plan_file": "docs/plan.md"}, "plan_table:markdown_before_pr")
+        self.assertIn("ID=Key", label)
+        self.assertEqual(options["id_column"], "Key")
+
+    def test_configured_mapping_survives_when_it_reads_the_plan(self):
+        custom = {
+            "plan_file": "docs/plan.md", "id_prefix": "T", "id_column": "ID",
+            "title_column": "Assunto", "status_column": "Andamento",
+            "depends_column": "", "acceptance_column": "",
+        }
+        text = "| ID | Assunto | Andamento |\n|---|---|---|\n| T-1 | A | Pendente |\n"
+        self.write(text)
+        (self.repo / "docs/v2.md").write_text(text, encoding="utf-8")
+        answer = {"parser": "plan_table", "plan_file": "docs/v2.md"}
+        self.assertEqual(self.reapply(custom, answer)[1], {**custom, "plan_file": "docs/v2.md"})
+
+    def test_canonical_plan_is_not_ambiguous_with_a_lookalike(self):
+        (self.repo / "docs/a-test-plan.md").write_text(MappingTests.ENGLISH, encoding="utf-8")
+        self.assertIn('plan_file = "docs/plan.md"\n', self.init())
+
+    def test_plan_file_must_be_text(self):
+        bundle, _ = self.question()
+        with self.assertRaises(sk_doctor.InputError):
+            self.apply(bundle, {"parser": "plan_table", "plan_file": ["docs/plan.md"]})
+
+    def test_mapping_by_similarity_yields_to_a_dedicated_format(self):
+        self.write(MappingTests.ENGLISH)
+        (self.repo / "STORIES.md").write_text("# Stories\n", encoding="utf-8")
+        self.add()
+        self.assertEqual(sk_doctor._detect_queue(self.repo)[1], ["stories_md"])
+        self.write(PLAN)
+        self.assertEqual(sk_doctor._detect_queue(self.repo)[1], ["stories_md", "plan_table"])
 
     def test_selector_accepts_linked_id(self):
         self.write(PLAN.replace("| WP-01 |", "| [WP-01](wp/01.md) |"))
