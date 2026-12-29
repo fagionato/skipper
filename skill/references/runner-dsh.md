@@ -34,7 +34,8 @@ confirmado tenha `runner: dsh`.
 O DSH headless não aceita flags de modelo/esforço: o modelo real é aplicado pelo overlay YAML
 passado em `--patch` (por exemplo o patch do provider/modelo/esforço do papel). O caminho do
 patch é **parâmetro/config** do run, nunca caminho fixo no repositório do Skipper; o runner
-valida que o arquivo existe, repassa `--patch <arquivo>` ao `dsh` e registra na evidência o
+valida que o arquivo existe, recusa (saída `2`) patch que cite só outra versão da linha pedida
+(gere o patch com o modelo do perfil confirmado; D32), repassa `--patch <arquivo>` ao `dsh` e registra na evidência o
 modelo/esforço **pedidos** (o stream do DSH não informa o modelo efetivo). `--patch` é
 **obrigatório** no `run` e no `probe` quando há modelo/esforço (`--run` ou
 `--model/--effort`); sem ele o runner recusa com saída `2` (só o `probe` mínimo, sem

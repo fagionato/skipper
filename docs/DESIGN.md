@@ -359,7 +359,8 @@ sem obrigatoriedade; no pré-voo, sugira alternativas onde a tabela as repete.
 | | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
 
 A fonte da tabela é `profiles/agents.toml`; esta tabela em `docs/DESIGN.md` é espelho e um teste
-garante que as duas não divirjam. A ordem de força de "mais fraco que o árbitro" (D2) fica em
+garante que as duas não divirjam. As versões são o mínimo: o run novo usa a mais recente da linha
+(D32). A ordem de força de "mais fraco que o árbitro" (D2) fica em
 `[rank]` no TOML, com esforço como desempate no mesmo rank. Metadados de lançamento específicos do
 DSH (`provider`, `runtime`, `access`, `launch`, `sandbox`) pertencem à camada de harness (S6), não
 à tabela global.
@@ -660,6 +661,14 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 - **D31 (pedida pelo autor, 2026-12-24)** — No Codex, o heartbeat da conversa roda por padrão
   a cada hora, conforme a frequência aceita pelo agendador. Nos demais harnesses, a cadência
   padrão continua em 30 minutos.
+
+- **D32 (pedida pelo autor, 2026-12-29)** — Modelos sobem de versão sozinhos, em qualquer CLI. O
+  modelo da tabela e do adaptador é a versão **mínima**; ao resolver o perfil de um run novo, cada
+  papel usa a maior versão da mesma linha que o CLI executor oferece e que aceita o esforço do
+  papel. A versão aparece na confirmação e fica fixa no run. Nunca muda linha, provider, runner ou
+  esforço; linha nova continua exigindo cadastro. Override só do run é literal. Catálogo
+  indisponível é erro, com `--pinned` como saída explícita. Detalhes em
+  `skill/references/harness-e-modelos.md` § Versão mais recente.
 
 ## 14. Estado atual e backlog
 

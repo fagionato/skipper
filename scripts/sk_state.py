@@ -67,6 +67,7 @@ import sk_delivery
 import sk_queue_stories
 import sk_queue
 import sk_config
+import sk_models
 import sk_review
 import sk_selfcheck
 
@@ -112,6 +113,7 @@ RUNTIME_FILES = (
     "sk_wait.py",
     "sk_config.py",
     "sk_profiles.py",
+    "sk_models.py",
     "sk_scope.py",
     "sk_handoff.py",
     "sk_preamble.py",
@@ -1094,6 +1096,12 @@ ANTIGRAVITY_MODEL = re.compile(r"(?:gemini|claude)-[a-z0-9][a-z0-9.-]*")
 ANTIGRAVITY_SUFFIX = re.compile(r"-(?:none|low|medium|high|xhigh|max)$")
 ANTIGRAVITY_EFFORTS = ("low", "medium", "high", "xhigh")
 ANTIGRAVITY_CLAUDE_EFFORTS = ("low", "medium", "high")
+
+
+def muse_model_ok(model: str) -> bool:
+    return sk_models.same_line_or_newer(model, "muse-ember-1.1")
+
+
 # Runner DSH headless: modelo provider/model (como o OpenCode) e esforços do DSH.
 DSH_MODEL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+")
 DSH_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -1105,7 +1113,7 @@ def validate_profile(
     """Runner OpenCode: implementador, revisores e árbitro no Claude Code; papéis externos do Codex.
     Runner Codex: qualquer papel do Claude Code menos o orquestrador, ou o árbitro no OpenCode.
     Runner Claude: árbitro do OpenCode. DSH/Muse aceitam os runners externos dos papéis do perfil.
-    Runner Muse: papéis externos do Codex e do Claude Code, com muse-ember-1.1 e esforço high/max.
+    Runner Muse: papéis externos do Codex e do Claude Code, com muse-ember 1.1 ou mais novo e esforço high/max.
     Perfis novos (com `table_version`) revalidam os metadados de família; perfis antigos sem
     `table_version` não são revalidados, para compatibilidade dos runs gravados, salvo quando
     `strict_family=True` (resolução do perfil gravado nos runners, que revalida os metadados).
@@ -1290,14 +1298,14 @@ def validate_profile(
                 muse_allowed = False
             if (
                 not muse_allowed
-                or spec.get("model") != "muse-ember-1.1"
+                or not muse_model_ok(str(spec.get("model") or ""))
                 or spec.get("effort") not in ("high", "max")
             ):
                 raise ValueError(
                     "runner: muse só em papéis externos do Codex (implementer, "
                     "implementer_risk/reviewer no perfil por risco, reviewer_risk) ou do "
                     "Claude Code (implementer, implementer_risk, reviewer, reviewer_risk), "
-                    "com model muse-ember-1.1 e effort high ou max"
+                    "com model muse-ember-1.1 (ou versão mais nova) e effort high ou max"
                 )
             continue
         if spec["runner"] == "codex":
@@ -1530,6 +1538,7 @@ def cmd_init(args) -> int:
                 overrides=override_specs if has_overrides else None,
                 reason=override_reason,
                 override_file=override_file,
+                upgrade=True,
             )
         except sk_profiles.ProfileError as exc:
             die(f"perfil inválido: {exc}")

@@ -8,6 +8,8 @@ import re
 import sys
 from pathlib import Path
 
+import sk_models
+
 # Default confirmado pelo autor em 2026-10-07, revisto em 2026-10-27 (orquestrador Opus medium,
 # revisor Sonnet high), em 2026-11-13 (reviewer_risk GPT-6.1 Sol xhigh no Codex) e em 2026-12-21
 # (reviewer_risk atualizado para GPT-6.2 Sol xhigh); mudar exige editar também
@@ -151,8 +153,14 @@ def report(role, transcript, extra, run=None):
     # A sessão principal pode ter trocado de perfil; vale a resposta mais recente.
     models, efforts = observed(transcript, last_only=role == "orchestrator")
     expected = expected_for(role, run)
+    # Sem perfil confirmado, o default é versão mínima (D32); com perfil, vale a versão exata.
+    pinned = run is not None and json.loads(
+        (Path(run) / "state.json").read_text(encoding="utf-8")).get("profile") is not None
+    same_model = models == [expected["model"]] or (
+        not pinned and len(models) == 1
+        and sk_models.same_line_or_newer(models[0], expected["model"]))
     match = (
-        models == [expected["model"]]
+        same_model
         and efforts == [expected["effort"]]
         and extra.get("agent_type", expected.get("agent_type"))
         == expected.get("agent_type")

@@ -264,6 +264,8 @@ def main(argv=None):
     session.add_argument("--unit")
     defaults = sub.add_parser("defaults")
     defaults.add_argument("--run-wide-orchestrator", action="store_true")
+    defaults.add_argument("--pinned", action="store_true",
+                          help="versões escritas no código, sem consultar os CLIs (D32)")
     roles = sub.add_parser("roles")
     roles.add_argument("--run", required=True)
     roles.add_argument("--unit", required=True)
@@ -276,7 +278,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "defaults":
-            print(json.dumps(default_profile(args.run_wide_orchestrator), indent=2))
+            profile = default_profile(args.run_wide_orchestrator)
+            if not args.pinned:
+                import sk_profiles
+
+                try:
+                    profile = sk_profiles.upgrade_profile(profile)
+                except sk_profiles.ProfileError as exc:
+                    raise LookupError(str(exc)) from exc
+            print(json.dumps(profile, indent=2))
             return 0
         if args.command == "roles":
             print(json.dumps(selected_roles(args.run, args.unit), ensure_ascii=False))

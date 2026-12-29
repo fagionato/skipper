@@ -247,9 +247,9 @@ class AgentDefinitionsTests(unittest.TestCase):
 
     def test_claude_agent_frontmatter_has_normal_model_and_role_limits(self):
         expected = {
-            "skipper-implementador": ("claude-sonnet-5-5", "high"),
-            "skipper-revisor": ("claude-sonnet-5-5", "high"),
-            "skipper-arbitro": ("claude-opus-5-5", "high"),
+            "skipper-implementador": ("sonnet", "high"),
+            "skipper-revisor": ("sonnet", "high"),
+            "skipper-arbitro": ("opus", "high"),
         }
         for name, (model, effort) in expected.items():
             path = REPO / "agents" / "claude" / f"{name}.md"

@@ -144,6 +144,32 @@ perfil e o `Co-Authored-By:` de cada papel (sempre com o modelo real de quem com
 com `model`, `effort` e `runner` opcional. É a fonte da verdade; `docs/DESIGN.md` §6.2 é o espelho
 testado.
 
+### Versão mais recente (D32)
+
+Os modelos da tabela e do `[agents]` do adaptador são a versão **mínima**. `sk_profiles.py resolve`
+(e `sk_codex_profile.py defaults`) sobe cada papel para a maior versão da mesma linha que o CLI
+executor oferece e que aceita o esforço do papel. Linha = provider + nome sem os números:
+`claude-opus-5-5` → `claude-opus-5-6` sobe; `glm-5.3` → `glm-5.4-flash` ou outro provider, não.
+
+| Executor | Catálogo |
+|---|---|
+| Claude | atalho da linha (`claude -p --model opus`); uma chamada curta por linha, consome um pouco de cota |
+| Codex | `codex debug models` (visíveis, com o esforço suportado) |
+| OpenCode e DSH | `opencode models` (o DSH não lista; usa os mesmos providers) |
+| Antigravity | `agy models` (com o esforço suportado) |
+| Muse | `muse exec --list-models` |
+
+- `model_updates` no perfil lista o que mudou (`updated`) e o que não está no catálogo nem tem versão
+  mais nova (`unavailable`). **Mostre os dois na confirmação**; `unavailable` pede decisão do autor
+  antes do `init`, porque o papel provavelmente vai falhar.
+- Depois da confirmação a versão fica fixa em `state.profile`. Não rode `resolve` de novo para um run
+  existente. Modelo novo lançado no meio do run só vale no próximo.
+- Override só do run é literal, não sobe. `--pinned` usa as versões escritas, sem consultar CLIs: só
+  com pedido do autor. Catálogo indisponível sai `2`; mostre o erro, sem trocar para `--pinned` sozinho.
+- `show`, `check-orchestrator` e o doctor não consultam CLI e mostram as versões mínimas.
+- Versão nova de linha conhecida herda a força dela no `[rank]` e conta como o orquestrador
+  recomendado. Linha nova (nome novo) precisa de cadastro na tabela.
+
 - O nível **normal** usa os papéis sem sufixo (`orchestrator`, `implementer`, `reviewer`, `arbiter`
   e, quando existir, `implementer_fallback`). O nível **complexo** vira papéis com sufixo `_risk`
   (`orchestrator_risk`, `implementer_risk`, `reviewer_risk`, `arbiter_risk`).

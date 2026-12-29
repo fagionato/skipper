@@ -111,6 +111,10 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    python3 "$S/sk_profiles.py" show --harness "<harness>" --repo "$CANONICAL"
    ```
 
+   `resolve` já devolve a versão mais recente de cada linha (D32); `show` mostra as mínimas. A
+   confirmação usa os modelos de `profile.json` e lista `model_updates`
+   (`harness-e-modelos.md` § Versão mais recente).
+
    **Override por papel só neste run** (pedido do autor fora da tabela/adaptador, inclusive
    modelo de família que o motor ainda não conhece): acrescente a `resolve` um ou mais
    `--override "role=<papel>,model=<m>,effort=<e>[,runner=<r>]"` (repetível) e/ou
