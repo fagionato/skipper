@@ -99,7 +99,7 @@ em minúsculas (`us-nnn`/`bug-nnn`). Artefatos dos runners vivem em
     "orchestrator_scope": "run"         // opcional: orquestrador único do run
   },
   "queue_source": null | {
-    "parser": "stories_md|backlog_dir|cc_plan",
+    "parser": "stories_md|backlog_dir|cc_plan|plan_table",
     "source_sha": "<sha do ref da fila>",
     "ordering": {"policy": "...", "digest": "<sha256>", "priority_ids": [...]}
   },

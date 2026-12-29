@@ -27,7 +27,7 @@ import sk_config
 from queue_parsers.common import ordering_digest_for
 
 SCHEMA = 1
-PARSERS = {"stories_md", "backlog_dir", "cc_plan"}
+PARSERS = {"stories_md", "backlog_dir", "cc_plan", "plan_table"}
 PARSER_ALIASES = {
     "stories-md": "stories_md",
     "stories_md": "stories_md",
@@ -35,6 +35,8 @@ PARSER_ALIASES = {
     "backlog_dir": "backlog_dir",
     "cc-plan": "cc_plan",
     "cc_plan": "cc_plan",
+    "plan-table": "plan_table",
+    "plan_table": "plan_table",
 }
 KINDS = {"story", "task", "bug", "spike", "epic"}
 STATUSES = {
@@ -286,7 +288,7 @@ def normalize_parser_name(name: str) -> str:
         return PARSER_ALIASES[key]
     if key in PARSER_ALIASES.values():
         return key
-    raise ValueError(f"parser desconhecido: {name!r} (esperado stories_md, backlog_dir ou cc_plan)")
+    raise ValueError(f"parser desconhecido: {name!r} (esperado stories_md, backlog_dir, cc_plan ou plan_table)")
 
 
 def load_parser(name: str):
