@@ -21,7 +21,7 @@ O perfil resolved com `sk_profiles.py resolve --harness claude` traz:
 | Árbitro | `claude-opus-5-5` `high` (nativo) | `claude-opus-5-5` `high` (nativo) |
 | Fallback do implementador | `claude-sonnet-5-5` `high` (nativo) | — |
 
-As versões são o mínimo; vale a do perfil resolvido (D32, `harness-e-modelos.md` § Versão mais
+As versões são o mínimo; vale a do perfil resolvido (D33, `harness-e-modelos.md` § Versão mais
 recente). Na ferramenta `Agent`, passe em `model` o atalho da linha (`opus`, `sonnet`), que é o que
 ela aceita, e confira a versão exata com `sk_claude_profile.py agent --run ...`. Se a linha ganhou
 versão nova no meio do run, a conferência dá `match: false`: pare e mostre ao autor.

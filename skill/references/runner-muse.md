@@ -24,7 +24,7 @@ papel no perfil confirmado tem `runner: muse`:
   runner = "muse"
   ```
 
-O modelo é da linha `muse-ember`, versão 1.1 ou mais nova (`model = "muse-ember-1.1"`; D32), e o esforço aceita
+O modelo é da linha `muse-ember`, versão 1.1 ou mais nova (`model = "muse-ember-1.1"`; D33), e o esforço aceita
 `effort = "high"` ou `"max"` — os dois tiers confirmados pelo catálogo/probe do Muse em
 `docs/probes/muse.md`; `max` costuma ser o pedido do revisor, `high` o default sem `--effort`
 explícito. Famílias distintas são recomendadas, mas não obrigatórias. O `init`/`validate_profile` recusa `runner: muse` em orquestrador, em árbitro, em

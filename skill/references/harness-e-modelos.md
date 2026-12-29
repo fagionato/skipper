@@ -144,7 +144,7 @@ perfil e o `Co-Authored-By:` de cada papel (sempre com o modelo real de quem com
 com `model`, `effort` e `runner` opcional. É a fonte da verdade; `docs/DESIGN.md` §6.2 é o espelho
 testado.
 
-### Versão mais recente (D32)
+### Versão mais recente (D33)
 
 Os modelos da tabela e do `[agents]` do adaptador são a versão **mínima**. `sk_profiles.py resolve`
 (e `sk_codex_profile.py defaults`) sobe cada papel para a maior versão da mesma linha que o CLI

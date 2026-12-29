@@ -153,7 +153,7 @@ def report(role, transcript, extra, run=None):
     # A sessão principal pode ter trocado de perfil; vale a resposta mais recente.
     models, efforts = observed(transcript, last_only=role == "orchestrator")
     expected = expected_for(role, run)
-    # Sem perfil confirmado, o default é versão mínima (D32); com perfil, vale a versão exata.
+    # Sem perfil confirmado, o default é versão mínima (D33); com perfil, vale a versão exata.
     pinned = run is not None and json.loads(
         (Path(run) / "state.json").read_text(encoding="utf-8")).get("profile") is not None
     same_model = models == [expected["model"]] or (

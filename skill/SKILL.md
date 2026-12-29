@@ -182,7 +182,7 @@ estão em `agents/`. Muse como orquestrador usa `references/harness-muse.md` (pr
    adaptador. Gere o perfil no formato de `sk_state.py init --profile-file`:
    `python3 "$SKIPPER_DIR/scripts/sk_profiles.py" resolve --harness "$HARNESS" --repo
    "$CANONICAL" > "$TMPD/profile.json"` (`--config <toml>` substitui `--repo`). O comando já
-   sobe cada papel para a versão mais recente da linha (D32): monte a tabela da confirmação com
+   sobe cada papel para a versão mais recente da linha (D33): monte a tabela da confirmação com
    os modelos de `profile.json` e mostre `model_updates`, incluindo o que vier `unavailable`
    (`harness-e-modelos.md` § Versão mais recente). A tabela
    normal + complexa pode ser mostrada com `sk_profiles.py show --harness "$HARNESS"

@@ -1,6 +1,6 @@
 # Tabela global de agentes do Skipper (DESIGN §6.2).
 # Fonte da verdade dos modelos/esforços; docs/DESIGN.md espelha esta tabela.
-# Os modelos são a versão MÍNIMA (D32): o run novo usa a mais recente da mesma linha
+# Os modelos são a versão MÍNIMA (D33): o run novo usa a mais recente da mesma linha
 # (`sk_models.py`). Só é preciso editar aqui para trocar de linha, esforço ou runner.
 schema = 1
 table_version = 1
@@ -9,7 +9,7 @@ table_version = 1
 # maior = mais forte. O orquestrador efetivo é "mais fraco que o árbitro do perfil"
 # (arbiter_writes_briefings = true) quando rank(efetivo) < rank(árbitro do nível);
 # no mesmo rank de modelo, o esforço desempata (low < medium < high < xhigh < max).
-# Versão mais nova de uma linha listada herda o rank dela (D32).
+# Versão mais nova de uma linha listada herda o rank dela (D33).
 # Modelo fora desta ordem é tratado como mais fraco que qualquer árbitro ranqueado;
 # árbitro fora da ordem é tratado como teto (o efetivo é mais fraco).
 [rank]
