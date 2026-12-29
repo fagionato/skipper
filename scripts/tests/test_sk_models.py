@@ -98,8 +98,17 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(roles["implementer"]["model"], "opencode-go/deepseek-v4.1-flash")
         self.assertIn({"role": "arbiter", "from": "claude-opus-5-5", "to": "claude-opus-5-6",
                        "status": "updated"}, profile["model_updates"])
-        # Um catálogo por CLI e um por linha Claude: opus, sonnet, codex e opencode.
-        self.assertEqual(self.execute.call_count, 4)
+        # Um catálogo por CLI e um por linha Claude: opus, sonnet, codex e opencode (3 leituras).
+        self.assertEqual(self.execute.call_count, 3 + sk_models.OPENCODE_READS)
+
+    def test_opencode_ignores_models_listed_before_the_account_filter(self):
+        outputs = iter((OPENCODE + "\nopencode-go/glm-6", OPENCODE, OPENCODE))
+        self.execute.side_effect = lambda argv, timeout=None: next(outputs)
+        found = sk_models.catalog("dsh", "opencode-go/glm-5.3")
+        self.assertIn("opencode-go/glm-5.4", found)
+        self.assertNotIn("opencode-go/glm-6", found)
+        for call in self.execute.call_args_list:
+            self.assertIn("--standalone", call.args[0])
 
     def test_every_harness_resolves_to_a_valid_profile(self):
         for harness in sk_profiles.HARNESSES:

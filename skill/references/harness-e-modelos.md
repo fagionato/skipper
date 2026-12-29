@@ -155,7 +155,7 @@ executor oferece e que aceita o esforço do papel. Linha = provider + nome sem o
 |---|---|
 | Claude | atalho da linha (`claude -p --model opus`); uma chamada curta por linha, consome um pouco de cota |
 | Codex | `codex debug models` (visíveis, com o esforço suportado) |
-| OpenCode e DSH | `opencode models` (o DSH não lista; usa os mesmos providers) |
+| OpenCode e DSH | `opencode models --standalone`, só o que aparece em 3 leituras (a lista às vezes sai antes do filtro da conta); o DSH não lista e usa os mesmos providers |
 | Antigravity | `agy models` (com o esforço suportado) |
 | Muse | `muse exec --list-models` |
 

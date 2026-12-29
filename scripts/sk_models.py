@@ -21,9 +21,10 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# `opencode models` trava de vez em quando, mesmo sozinho (2026-12-29): tentativas curtas.
+# CLI pode travar de vez em quando (visto no `opencode models`, 2026-12-29): tentativas curtas.
 TIMEOUT_S = 25
 ATTEMPTS = 3
+OPENCODE_READS = 3
 # Versão: `5`, `5.3`, `v4.1`, `k3.2`. Data de snapshot (6+ dígitos) não é versão.
 _VERSION = re.compile(r"[a-z]?(\d{1,3}(?:\.\d{1,3})*)")
 _DATE = re.compile(r"\d{6,}")
@@ -120,8 +121,17 @@ def _codex() -> dict:
 
 
 def _opencode() -> dict:
-    lines = (line.strip() for line in _execute(["opencode", "models"]).splitlines())
-    return {line: None for line in lines if re.fullmatch(r"[\w.-]+/\S+", line)}
+    # `--standalone`: sem ele o CLI liga ou reaproveita um serviço persistente. Às vezes a lista sai
+    # antes do filtro da conta, com modelos que o `run` recusa ("Model unavailable"); a filtrada é
+    # subconjunto dela, então vale só o que aparece em todas as leituras.
+    argv = ["opencode", "models", "--standalone"]
+    with ThreadPoolExecutor(max_workers=OPENCODE_READS) as pool:
+        outputs = list(pool.map(_execute, [argv] * OPENCODE_READS))
+    listed = [
+        {line.strip() for line in output.splitlines() if re.fullmatch(r"[\w.-]+/\S+", line.strip())}
+        for output in outputs
+    ]
+    return dict.fromkeys(set.intersection(*listed))
 
 
 def _muse() -> dict:
