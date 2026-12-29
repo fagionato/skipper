@@ -5,7 +5,8 @@ Serve a repositórios que já controlam pacotes de trabalho numa tabela (`| WP |
 Entrega | Aceite | Estado |`) e não querem um segundo backlog. A entrega é marcada na própria
 célula de estado (`queue.on_done = "markdown_before_pr"`).
 
-Fail closed: estado, ID ou dependência que não dá para interpretar é erro, nunca suposição.
+Fail closed: estado, ID ou dependência que não dá para interpretar é erro, nunca suposição; linha
+com ID de unidade que ficou fora de uma tabela legível também é erro, nunca unidade omitida.
 Colunas além das configuradas são ignoradas na resolução e aparecem inteiras no `show`.
 """
 
@@ -47,6 +48,13 @@ STATE_KEYS = (
     "not_ready_states",
     "dropped_states",
 )
+REQUIRED_COLUMNS = (
+    "id_column",
+    "title_column",
+    "depends_column",
+    "acceptance_column",
+    "status_column",
+)
 STATUS_BY_KEY = {
     "done_states": "delivered",
     "in_progress_states": "in_progress",
@@ -58,6 +66,11 @@ NO_DEPENDENCY = {"", "-", "—", "–", "nada", "nenhum", "nenhuma"}
 LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
 SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
+FENCE_RE = re.compile(r"^(`{3,}(?=[^`]*$)|~{3,})")
+BLOCK_START_RE = re.compile(r"^(?:#{1,6}\s|>|[-*+]\s|<)")
+# Depois do estado só cabe anotação separada por pontuação: "Concluído (#12)", "Concluído, em…".
+STATE_TAIL = r"(?:\s*[(\[,;:.]|\s+[-–—]\s|\s*$)"
+EMPTY_CELL = {"", "-", "—", "–"}
 
 
 def parser_options(options=None) -> dict:
@@ -79,6 +92,13 @@ def parser_options(options=None) -> dict:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"queue.options.{key} deve ser texto não vazio")
             merged[key] = value.strip()
+    owner: dict[str, str] = {}
+    for key in STATE_KEYS:
+        for state in merged[key]:
+            if owner.setdefault(state, key) != key:
+                raise ValueError(
+                    f"queue.options: estado {state!r} está em {owner[state]} e em {key}"
+                )
     prefix = merged["id_prefix"].rstrip("-")
     if not re.fullmatch(r"[A-Z][A-Z0-9]*", prefix):
         raise ValueError(f"queue.options.id_prefix inválido: {merged['id_prefix']!r}")
@@ -100,6 +120,15 @@ def _cells(line: str) -> list[str]:
     return [part.strip() for part in parts]
 
 
+def _is_separator(line: str, columns: int) -> bool:
+    cells = _cells(line)
+    return (
+        "|" in line
+        and len(cells) == columns
+        and all(SEPARATOR_CELL_RE.match(cell) for cell in cells)
+    )
+
+
 def _plain(cell: str) -> str:
     text = LINK_RE.sub(r"\1", cell)
     return text.replace("\\|", "|").replace("**", "").replace("`", "").strip()
@@ -110,53 +139,122 @@ def _number(raw: str, prefix: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def table_rows(text: str, opts: dict) -> list[dict]:
-    """Linhas de todas as tabelas cujo cabeçalho tem as colunas obrigatórias."""
-    required = [
-        opts[key]
-        for key in (
-            "id_column",
-            "title_column",
-            "depends_column",
-            "acceptance_column",
-            "status_column",
-        )
-    ]
-    lines = text.splitlines()
-    rows: list[dict] = []
-    header: list[str] | None = None
-    header_block = ""
-    fenced = False
-    for index, line in enumerate(lines):
+def _visible_lines(text: str) -> list[str]:
+    """Linhas do plano com cercas de código e comentários HTML de bloco em branco."""
+    lines: list[str] = []
+    fence = ""
+    comment = False
+    opened = 0
+    for index, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            fenced, header = not fenced, None
-            continue
-        if fenced or not stripped.startswith("|"):
-            header = None
-            continue
-        cells = _cells(line)
-        if header is None:
+        if fence:
+            if set(stripped) == {fence[0]} and len(stripped) >= len(fence):
+                fence = ""
+            lines.append("")
+        elif comment:
+            comment = "-->" not in stripped
+            lines.append("")
+        elif match := FENCE_RE.match(stripped):
+            fence, opened = match.group(1), index
+            lines.append("")
+        elif stripped.startswith("<!--"):
+            comment, opened = "-->" not in stripped, index
+            lines.append("")
+        else:
+            lines.append(line)
+    if fence or comment:
+        what = "cerca de código" if fence else "comentário HTML"
+        raise ValueError(f"linha {opened} do plano: {what} sem fechamento")
+    return lines
+
+
+def scan_tables(text: str) -> tuple[list[dict], list[tuple[int, str]]]:
+    """Tabelas Markdown do texto e as linhas com `|` que não pertencem a nenhuma."""
+    lines = _visible_lines(text)
+    tables: list[dict] = []
+    loose: list[tuple[int, str]] = []
+    current: dict | None = None
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+        if not CELL_SPLIT_RE.search(stripped) or BLOCK_START_RE.match(stripped):
+            current = None
+        elif current is not None:
+            current["rows"].append((index + 1, line))
+        else:
+            names = [_plain(cell) for cell in _cells(line)]
             following = lines[index + 1] if index + 1 < len(lines) else ""
-            names = [_plain(cell) for cell in cells]
-            if all(name in names for name in required) and following.strip().startswith("|"):
-                header, header_block = names, f"{line}\n{following}"
-            continue
-        if cells and all(SEPARATOR_CELL_RE.match(cell) for cell in cells):
-            continue
-        if len(cells) != len(header):
+            if _is_separator(following, len(names)):
+                current = {"names": names, "header": f"{line}\n{following}", "rows": []}
+                tables.append(current)
+                index += 1
+            else:
+                loose.append((index + 1, line))
+        index += 1
+    return tables, loose
+
+
+def _mentioned(cell: str, opts: dict) -> list[int]:
+    pattern = rf"(?<![A-Z0-9-]){re.escape(opts['id_prefix'])}[- ]?(\d+)"
+    return [int(raw) for raw in re.findall(pattern, _plain(cell), re.IGNORECASE)]
+
+
+def table_rows(text: str, opts: dict) -> list[dict]:
+    """Linhas de todas as tabelas cujo cabeçalho tem as colunas obrigatórias.
+
+    ID de unidade em linha solta, ou em outra tabela sem existir nas tabelas de unidades, é erro:
+    seria uma unidade omitida em silêncio.
+    """
+    required = [opts[key] for key in REQUIRED_COLUMNS]
+    tables, loose = scan_tables(text)
+    for number, line in loose:
+        cells = _cells(line)
+        first = _plain(cells[0]) if cells else ""
+        lone_id = not first.isdigit() and _number(first, opts["id_prefix"]) is not None
+        # Prosa com `|` que só cita um ID não é linha de tabela.
+        if lone_id or (line.strip().startswith("|") and _mentioned(first, opts)):
             raise ValueError(
-                f"linha {index + 1} do plano tem {len(cells)} colunas, o cabeçalho tem "
-                f"{len(header)} (há um '|' sem escape?)"
+                f"linha {number} do plano tem ID de unidade fora de uma tabela válida "
+                "(linha em branco no meio da tabela, ou cabeçalho sem linha separadora?)"
             )
-        rows.append(
-            {
-                "cells": dict(zip(header, cells)),
-                "line": line,
-                "header": header_block,
-                "number": index + 1,
-            }
-        )
+    rows: list[dict] = []
+    others: list[tuple[int, int]] = []
+    for table in tables:
+        header = table["names"]
+        if not all(name in header for name in required):
+            position = header.index(opts["id_column"]) if opts["id_column"] in header else 0
+            for number, line in table["rows"]:
+                cells = _cells(line)
+                if position < len(cells):
+                    others.extend((number, unit) for unit in _mentioned(cells[position], opts))
+            continue
+        for name in (*required, opts["milestone_column"]):
+            if header.count(name) > 1:
+                raise ValueError(f"coluna {name!r} repetida no cabeçalho da tabela de unidades")
+        for number, line in table["rows"]:
+            cells = _cells(line)
+            if len(cells) != len(header):
+                raise ValueError(
+                    f"linha {number} do plano tem {len(cells)} colunas, o cabeçalho tem "
+                    f"{len(header)} (há um '|' sem escape?)"
+                )
+            rows.append(
+                {
+                    "cells": dict(zip(header, cells)),
+                    "line": line,
+                    "header": table["header"],
+                    "number": number,
+                }
+            )
+    if rows:
+        known = {_number(_plain(row["cells"][opts["id_column"]]), opts["id_prefix"]) for row in rows}
+        for number, unit in others:
+            if unit not in known:
+                raise ValueError(
+                    f"linha {number} do plano cita {opts['id_prefix']}-{unit} numa tabela sem as "
+                    f"colunas de unidade ({', '.join(required)}) e ela não existe nas demais"
+                )
     return rows
 
 
@@ -166,8 +264,7 @@ def _status(cell: str, opts: dict, ident: str) -> str:
         return "todo"
     for key in STATE_KEYS:
         for state in opts[key]:
-            # O estado é o começo da célula ("Concluído (#12)", "Concluído, aprovado em…").
-            if re.match(rf"{re.escape(state)}(?!\w)", text):
+            if re.match(re.escape(state) + STATE_TAIL, text):
                 return STATUS_BY_KEY[key]
     raise ValueError(
         f"{ident}: estado não reconhecido {_plain(cell)!r}; ajuste a célula ou as listas "
@@ -206,16 +303,28 @@ def catalog(repo, ref, options=None) -> dict:
         number = _number(raw_id, opts["id_prefix"])
         if number is None or not raw_id.upper().startswith(opts["id_prefix"]):
             raise ValueError(f"linha {row['number']} do plano: ID inválido {raw_id!r}")
-        ident = raw_id.upper()
+        # Forma canônica que o resto do motor exige (`WP01` e `WP 01` viram `WP-01`).
+        ident = f"{opts['id_prefix']}-{re.search(r'[0-9]+$', raw_id).group()}"
         if number in units:
             raise ValueError(f"unidade duplicada no plano: {ident}")
+        title = _plain(cells[opts["title_column"]])
+        if title in EMPTY_CELL:
+            raise ValueError(f"{ident}: coluna {opts['title_column']!r} vazia")
+        status = _status(cells[opts["status_column"]], opts, ident)
+        reason = ""
+        if (
+            status in {"ready", "in_progress"}
+            and _plain(cells[opts["acceptance_column"]]) in EMPTY_CELL
+        ):
+            status, reason = "todo", f"coluna {opts['acceptance_column']!r} vazia"
         depends, gates = _dependencies(cells[opts["depends_column"]], opts, ident)
         units[number] = {
             "id": ident,
-            "title": _plain(cells[opts["title_column"]]),
+            "title": title,
             "milestone": _plain(cells.get(opts["milestone_column"], "")),
             "source_status": _plain(cells[opts["status_column"]]),
-            "status": _status(cells[opts["status_column"]], opts, ident),
+            "status": status,
+            "not_ready_reason": reason,
             "depends": depends,
             "gates": gates,
             "rank": len(units),
@@ -331,7 +440,11 @@ def _contract(data: dict, number: int, selected: set[int]) -> dict:
             "foundation": False,
         },
         "definition_digest": sha256_text(unit["row"]["line"]),
-        "extra": {"phase": unit["milestone"], "line": unit["row"]["number"]},
+        "extra": {
+            "phase": unit["milestone"],
+            "line": unit["row"]["number"],
+            "not_ready_reason": unit["not_ready_reason"],
+        },
     }
 
 

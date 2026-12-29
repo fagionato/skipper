@@ -10,11 +10,13 @@ import json
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+import sk_doctor  # noqa: E402
 import sk_done  # noqa: E402
 import sk_queue  # noqa: E402
 from queue_parsers import plan_table  # noqa: E402
@@ -97,6 +99,29 @@ class ResolveTests(Base):
         self.assertEqual(sk_queue.validate_envelope(envelope)["units"][0]["status"], "ready")
 
 
+class LenientFormatTests(Base):
+    def test_ids_are_normalized_to_the_engine_format(self):
+        self.write(PLAN.replace("| WP-02 |", "| WP02 |").replace("| WP-04 |", "| [wp 04](x.md) |"))
+        ids = [u["id"] for u in self.resolve(kind="units", units="2,4")["units"]]
+        self.assertEqual(ids, ["WP-02", "WP-04"])
+
+    def test_row_without_outer_pipes_belongs_to_the_table(self):
+        self.write(PLAN.replace("| WP-02 | M1 |", "WP-02 | M1 |"))
+        self.assertEqual(self.resolve(kind="single", id="WP-02")["units"][0]["status"], "ready")
+
+    def test_commented_and_fenced_tables_are_ignored(self):
+        hidden = PLAN.replace("WP-0", "WP-1")
+        self.write(f"<!--\n{hidden}-->\n````md\n```\n{hidden}```\n````\n{PLAN}")
+        with self.assertRaisesRegex(ValueError, "não encontrado"):
+            self.resolve(kind="single", id="WP-11")
+
+    def test_empty_acceptance_is_not_ready(self):
+        self.write(PLAN.replace("| Segunda | ok |", "| Segunda | - |"))
+        unit = self.resolve(kind="single", id="WP-02")["units"][0]
+        self.assertEqual((unit["status"], unit["runnable"]), ("todo", False))
+        self.assertIn("Aceite", unit["extra"]["not_ready_reason"])
+
+
 class FailClosedTests(Base):
     def assert_fails(self, old, new, message):
         self.write(PLAN.replace(old, new))
@@ -122,6 +147,44 @@ class FailClosedTests(Base):
         self.write(PLAN.replace("| nada |", "| 02 |"))
         with self.assertRaisesRegex(ValueError, "ciclo"):
             self.resolve(kind="range", **{"from": "WP-01", "to": "WP-02"})
+
+    def test_row_after_blank_line_is_not_dropped(self):
+        self.assert_fails("| WP-02 |", "\n| WP-02 |", "fora de uma tabela válida")
+
+    def test_header_without_separator(self):
+        self.write("\n".join(PLAN.splitlines()[:7] + PLAN.splitlines()[8:]))
+        with self.assertRaisesRegex(ValueError, "fora de uma tabela válida"):
+            self.resolve(kind="single", id="WP-01")
+
+    def test_unit_only_in_a_table_without_the_columns(self):
+        extra = "\n| WP | Estado |\n|---|---|\n| {} | Pendente |\n"
+        self.write(PLAN + extra.format("WP-09"))
+        with self.assertRaisesRegex(ValueError, "cita WP-9"):
+            self.resolve(kind="single", id="WP-01")
+        self.write(PLAN + extra.format("WP-02"))
+        self.assertEqual(len(self.resolve(kind="milestone", phase="M1")["units"]), 2)
+
+    def test_state_with_trailing_words(self):
+        for state in ("Concluído parcialmente", "Pendente de aprovação do dono"):
+            self.assert_fails("| Pendente |", f"| {state} |", "estado não reconhecido")
+
+    def test_state_in_two_lists(self):
+        with self.assertRaisesRegex(ValueError, "está em done_states e em ready_states"):
+            plan_table.parser_options({"done_states": ["pendente"]})
+
+    def test_repeated_column(self):
+        self.write(
+            "| WP | Depende de | Entrega | Aceite | Estado | Estado |\n|---|---|---|---|---|---|\n"
+            "| WP-01 | - | X | ok | Pendente | Concluído |\n"
+        )
+        with self.assertRaisesRegex(ValueError, "repetida"):
+            self.resolve(kind="single", id="WP-01")
+
+    def test_empty_title(self):
+        self.assert_fails("| Segunda |", "| |", "'Entrega' vazia")
+
+    def test_unclosed_fence(self):
+        self.assert_fails("# Plano", "# Plano\n```", "sem fechamento")
 
     def test_unknown_option(self):
         with self.assertRaisesRegex(ValueError, "desconhecida"):
@@ -149,17 +212,63 @@ class OnDoneTests(Base):
 
 
 class DoctorTests(Base):
-    def test_init_detects_the_table(self):
+    def setUp(self):
+        super().setUp()
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
+
+    def add(self):
         subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+
+    def init(self):
+        self.add()
         proc = subprocess.run(
             [sys.executable, str(SCRIPTS / "sk_doctor.py"), "init", "--repo", str(self.repo), "--json"],
             capture_output=True,
             text=True,
         )
-        payload = json.loads(proc.stdout)
-        self.assertIn('parser = "plan_table"', payload["toml"])
-        self.assertIn('plan_file = "docs/plan.md"', payload["toml"])
+        return json.loads(proc.stdout)["toml"]
+
+    def question(self):
+        self.add()
+        bundle = sk_doctor._detect_repo(self.repo)
+        return bundle, sk_doctor._build_question("queue", self.repo, bundle, None)
+
+    def apply(self, bundle, answer):
+        # Mesma base do `apply` sem adaptador: a proposta do init.
+        text = sk_doctor._apply_answers(
+            bundle["proposal_text"], {"queue": answer}, self.repo, bundle,
+            bundle["proposal_dict"], False,
+        )[0]
+        return tomllib.loads(text)
+
+    def test_init_detects_the_table(self):
+        toml = self.init()
+        self.assertIn('parser = "plan_table"', toml)
+        self.assertIn('plan_file = "docs/plan.md"\n', toml)
+
+    def test_two_plans_become_a_choice(self):
+        (self.repo / "docs/old-plan.md").write_text(PLAN, encoding="utf-8")
+        self.assertRegex(self.init(), r'plan_file = "docs/old-plan.md"\s+# CONFIRMAR')
+        bundle, question = self.question()
+        values = [item["value"] for item in question["options"]]
+        self.assertEqual(
+            values,
+            [
+                "plan_table:markdown_before_pr:docs/old-plan.md",
+                "plan_table:markdown_before_pr:docs/plan.md",
+            ],
+        )
+        self.assertIn(question["recommendation"], values)
+        applied = self.apply(bundle, values[1])
+        self.assertEqual(applied["queue"]["options"]["plan_file"], "docs/plan.md")
+        self.assertEqual(applied["docs"]["stories"], "docs/plan.md")
+        with self.assertRaisesRegex(sk_doctor.InputError, "informe plan_file"):
+            self.apply(bundle, "plan_table:markdown_before_pr")
+
+    def test_selector_accepts_linked_id(self):
+        self.write(PLAN.replace("| WP-01 |", "| [WP-01](wp/01.md) |"))
+        selector = sk_doctor._queue_selector(self.repo, "", "plan_table", {}, plan_table)
+        self.assertEqual(selector, {"kind": "single", "id": "WP-01"})
 
 
 if __name__ == "__main__":

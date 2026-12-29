@@ -129,7 +129,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    `init` detecta Makefile, `package.json`, `pyproject.toml`, XcodeGen (`project.yml`), Gradle e
    Maven; detecta a fila (`STORIES.md` → `stories_md`, `docs/product/backlog/` → `backlog_dir`,
    `docs/execution/` → `cc_plan`, `*plan*.md` com tabela `WP`/`Depende de`/`Entrega`/`Aceite`/`Estado`
-   → `plan_table`), docs canônicos, CI (`.github/workflows`) e `main_branch` por
+   → `plan_table`; com mais de um plano assim, a pergunta `queue` traz uma opção por arquivo,
+   `plan_table:markdown_before_pr:<plano>`), docs canônicos, CI (`.github/workflows`) e `main_branch` por
    `origin/HEAD`. Sem `--write` imprime o TOML em stdout e o checklist em stderr; com `--write`
    recusa sobrescrever um `.skipper.toml` existente (abertura `O_CREAT|O_EXCL|O_NOFOLLOW`). O
    scaffold nunca inventa valor sem marcar `# CONFIRMAR`: só nomes canônicos exatos

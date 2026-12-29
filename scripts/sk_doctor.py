@@ -378,26 +378,34 @@ def _detect_stack(repo):
     return stacks
 
 
-def _detect_plan_table(repo):
-    """Primeiro `*plan*.md` versionado cuja tabela o parser `plan_table` entende."""
+def _detect_plan_tables(repo):
+    """Todos os `*plan*.md` versionados com tabela que o parser `plan_table` reconhece."""
     from queue_parsers import plan_table
 
     proc = subprocess.run(
-        ["git", "-C", str(repo), "ls-files", "-z", "--", "*plan*.md"],
+        ["git", "-C", str(repo), "ls-files", "-z", "--", ":(icase)*plan*.md"],
         capture_output=True,
         text=True,
     )
     if proc.returncode != 0:
-        return ""
+        return []
     opts = plan_table.parser_options()
+    required = {opts[key] for key in plan_table.REQUIRED_COLUMNS}
+    found = []
     for name in sorted(item for item in proc.stdout.split("\0") if item):
         try:
-            text = (repo / name).read_text(encoding="utf-8")
-            if plan_table.table_rows(text, opts):
-                return name
+            # Só o cabeçalho: tabela com linha inválida ainda é candidata e o `check` mostra o erro.
+            tables, _ = plan_table.scan_tables((repo / name).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
-    return ""
+        if any(required <= set(table["names"]) for table in tables):
+            found.append(name)
+    return found
+
+
+def _plan_file_line(key, plans):
+    note = "mais de um plano com tabela de unidades: " + ", ".join(plans) if len(plans) > 1 else None
+    return _line(key, plans[0] if plans else "", confirm=len(plans) != 1, note=note)
 
 
 def _detect_queue(repo):
@@ -408,7 +416,7 @@ def _detect_queue(repo):
         found.append("backlog_dir")
     if (repo / "docs" / "execution").is_dir():
         found.append("cc_plan")
-    if _detect_plan_table(repo):
+    if _detect_plan_tables(repo):
         found.append("plan_table")
     return (found[0] if found else ""), found
 
@@ -736,7 +744,7 @@ def _propose_queue(repo, parser, parser_found, docs, main_branch, main_certain):
     elif parser == "plan_table":
         lines.append("")
         lines.append("[queue.options]")
-        lines.append(_line("plan_file", _detect_plan_table(repo)))
+        lines.append(_plan_file_line("plan_file", _detect_plan_tables(repo)))
     return lines, on_done
 
 
@@ -830,7 +838,7 @@ def build_init(repo):
         note="seção sugerida",
     ))
     if parser == "plan_table":
-        lines.append(_line("stories", _detect_plan_table(repo)))
+        lines.append(_plan_file_line("stories", _detect_plan_tables(repo)))
         lines.append(_line("bugs", "", confirm=True, note="plan_table não tem arquivo de bugs"))
     elif parser in ("stories_md", "backlog_dir", "cc_plan"):
         if parser == "stories_md":
@@ -1102,11 +1110,8 @@ def _queue_selector(repo, ref, parser, options, module):
                 return {"kind": "single", "unit": match.group(0)}
         raise ValueError(f"nenhuma unidade {prefix}-US/SPIKE encontrada em {units_dir}")
     if parser == "plan_table":
-        rows = module.table_rows(source.read(opts["plan_file"]), opts)
-        if not rows:
-            raise ValueError(f"nenhuma unidade encontrada em {opts['plan_file']}")
-        ident = rows[0]["cells"][opts["id_column"]]
-        return {"kind": "single", "id": re.sub(r"[^A-Za-z0-9-]", "", ident)}
+        units = module.catalog(repo, source.ref, opts)["units"]
+        return {"kind": "single", "id": next(iter(units.values()))["id"]}
     raise ValueError(f"parser sem descoberta de seletor: {parser}")
 
 
@@ -3091,16 +3096,22 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
             "cc_plan": "docs/execution (plan/units/spikes)",
             "plan_table": "tabela de unidades dentro de um plano Markdown",
         }
+        plans = _detect_plan_tables(repo)
         for name in candidates:
             strategy = ON_DONE_BY_PARSER[name]
+            if name == "plan_table" and len(plans) > 1:
+                options.extend({
+                    "value": f"{name}:{strategy}:{plan}",
+                    "label": f"{name} ({plan}); on_done={strategy}",
+                } for plan in plans)
+                continue
             options.append({
                 "value": f"{name}:{strategy}",
                 "label": f"{name} ({descriptions[name]}); on_done={strategy}",
             })
-        rec = (
-            f"{parser}:{ON_DONE_BY_PARSER[parser]}"
-            if parser in PARSERS
-            else options[0]["value"]
+        rec = next(
+            (item["value"] for item in options if item["value"].split(":")[0] == parser),
+            options[0]["value"],
         )
         reason = (
             "mais de um formato de fila detectado; confirme parser e estratégia on_done"
@@ -3702,8 +3713,8 @@ def _queue_default_options(parser, repo, bundle):
             "order_policy": "plan-order-v1",
         }
     if parser == "plan_table":
-        plan_file = _detect_plan_table(repo)
-        return {"plan_file": plan_file} if plan_file else {}
+        plans = _detect_plan_tables(repo)
+        return {"plan_file": plans[0]} if len(plans) == 1 else {}
     raise InputError(f"parser desconhecido: {parser!r}")
 
 
@@ -3741,6 +3752,7 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
         parser_current = None
 
     if ident == "queue":
+        chosen_plan = ""
         if isinstance(answer, str):
             if answer == "custom":
                 raise InputError("resposta de queue 'custom' exige objeto {parser, on_done, ...}")
@@ -3749,7 +3761,10 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
             else:
                 parser, on_done = answer, ""
             parser = parser.strip()
-            on_done = on_done.strip()
+            on_done, _, chosen_plan = on_done.partition(":")
+            on_done, chosen_plan = on_done.strip(), chosen_plan.strip()
+            if chosen_plan and parser != "plan_table":
+                raise InputError(f"queue: só plan_table aceita o arquivo do plano: {answer!r}")
             if parser not in PARSERS:
                 raise InputError(f"queue: parser inválido {parser!r}")
             if not on_done:
@@ -3809,6 +3824,20 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
             ):
                 if key in answer:
                     merged_options[key] = answer[key]
+        if chosen_plan:
+            merged_options["plan_file"] = chosen_plan
+        explicit = chosen_plan or (
+            isinstance(answer, dict) and ("plan_file" in answer or "plan_file" in (options or {}))
+        )
+        # Na primeira configuração a base é a proposta do init: o plano dela é palpite, não escolha.
+        settled = configured and parser == parser_current and "plan_file" in merged_options
+        if parser == "plan_table" and not explicit and not settled:
+            plans = _detect_plan_tables(repo)
+            if len(plans) > 1:
+                raise InputError(
+                    "queue: mais de um plano com tabela de unidades; informe plan_file: "
+                    + ", ".join(plans)
+                )
         import sk_queue
 
         try:
@@ -3821,6 +3850,11 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
         text = _toml_set(text, "queue.on_done", on_done)
         if existing_options != merged_options:
             text = _toml_replace_section(text, "queue.options", merged_options)
+        if parser == "plan_table" and merged_options.get("plan_file"):
+            stories = _get_dotted(current, "docs.stories")
+            previous = (existing_options or {}).get("plan_file")
+            if not configured or not stories or stories == previous:
+                text = _toml_set(text, "docs.stories", merged_options["plan_file"])
         if isinstance(answer, dict) and "on_done_sections" in answer:
             sections = answer["on_done_sections"]
             if not isinstance(sections, dict):
