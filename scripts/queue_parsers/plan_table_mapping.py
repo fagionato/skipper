@@ -15,6 +15,7 @@ from . import plan_table
 
 DATE_RE = re.compile(r"[\d/.\-\s:]*")
 NOT_ID_RE = re.compile(r"\b(?:prioridade|priority|severidade|severity|estimativa|estimate|versao|version)\b")
+ID_NAMES = ("id", "wp", "key", "chave", "codigo", "code", "ticket")
 COLUMN_ALIASES = {
     "title_column": (
         "titulo", "title", "nome", "name", "tarefa", "task", "historia", "story", "feature",
@@ -64,13 +65,17 @@ def _is_other_role(name: str) -> bool:
     return (
         folded in COLUMN_ALIASES["milestone_column"]
         or bool(NOT_ID_RE.search(folded))
-        or any(pattern.search(folded) for pattern in plan_table.OPTIONAL_COLUMNS.values())
+        or any(pattern.fullmatch(folded) for pattern in plan_table.OPTIONAL_COLUMNS.values())
     )
 
 
-def _id_column(table: dict) -> tuple[int, str] | None:
-    """Primeira coluna em que toda linha tem um ID `PREFIXO-NN` único e do mesmo prefixo."""
+def _id_columns(table: dict) -> list[tuple[int, str]]:
+    """Colunas em que toda linha tem um ID `PREFIXO-NN` único e do mesmo prefixo.
+
+    Nome conhecido de ID vem antes: `Epic` ou `Issue` também podem ter valores assim.
+    """
     rows = _rows(table)
+    found = []
     for position, name in enumerate(table["names"]):
         if not name or _is_other_role(name):
             continue
@@ -78,8 +83,8 @@ def _id_column(table: dict) -> tuple[int, str] | None:
         matches = [plan_table.ID_RE.fullmatch(cell) for cell in cells]
         prefixes = {match.group(1) for match in matches if match}
         if cells and all(matches) and len(prefixes) == 1 and len(set(cells)) == len(cells):
-            return position, prefixes.pop()
-    return None
+            found.append((position, prefixes.pop()))
+    return sorted(found, key=lambda item: plan_table.fold(table["names"][item[0]]) not in ID_NAMES)
 
 
 def _columns(table: dict, id_position: int) -> tuple[dict, list[str]]:
@@ -89,7 +94,7 @@ def _columns(table: dict, id_position: int) -> tuple[dict, list[str]]:
     chosen: dict[str, str] = {}
     notes: list[str] = []
     for role, pattern in plan_table.OPTIONAL_COLUMNS.items():
-        found = [name for name, folded in names.items() if pattern.search(folded)]
+        found = [name for name, folded in names.items() if pattern.fullmatch(folded)]
         _choose(role, found, chosen, notes)
     for role, aliases in COLUMN_ALIASES.items():
         found = [
@@ -99,10 +104,10 @@ def _columns(table: dict, id_position: int) -> tuple[dict, list[str]]:
             if names[name] in aliases and name not in chosen.values()
         ]
         if role == "title_column":
-            # "Entrega" costuma ser prazo: coluna vazia ou só com datas não é título.
+            # "Entrega" costuma ser prazo: coluna só com datas ou vazia não é título.
             found = [
                 name for name in found
-                if not any(DATE_RE.fullmatch(row[header.index(name)]) for row in rows)
+                if not all(DATE_RE.fullmatch(row[header.index(name)]) for row in rows)
             ]
         _choose(role, found, chosen, notes)
     return chosen, notes
@@ -115,8 +120,11 @@ def _choose(role: str, found: list[str], chosen: dict, notes: list[str]) -> None
         notes.append(f"mais de uma coluna para {LABELS[role]}: " + ", ".join(found))
 
 
-def _state_options(cells: list[str]) -> tuple[dict, list[str]]:
-    """Listas `*_states` que precisam crescer e os estados sem correspondência."""
+def _state_options(cells: list[str]) -> tuple[dict, list[str], bool]:
+    """Listas `*_states` que precisam crescer, estados sem correspondência e se há emoji.
+
+    Plano que usa um sinônimo recebe todos: a célula vai mudar para estados que ainda não aparecem.
+    """
     aliases = {}
     for key in plan_table.STATE_KEYS:
         for state in (*plan_table.DEFAULTS[key], *STATE_ALIASES[key]):
@@ -124,28 +132,41 @@ def _state_options(cells: list[str]) -> tuple[dict, list[str]]:
     known = {state for key in plan_table.STATE_KEYS for state in plan_table.DEFAULTS[key]}
     extra: dict[str, list[str]] = {}
     unknown: list[str] = []
+    decorated = False
     for cell in dict.fromkeys(plan_table._plain(cell).casefold() for cell in cells):
         # Mesma fronteira do parser: a anotação depois da pontuação não faz parte do estado.
         state = re.split(r"\s*[(\[,;:.]|\s+[-–—]\s", cell, maxsplit=1)[0].strip() or cell
         if not state or state in known:
             continue
-        key = aliases.get(state) or aliases.get(re.sub(r"^[^\w\[]+", "", state))
+        key = aliases.get(state)
+        if key is None:
+            key = aliases.get(re.sub(r"^[^\w\[]+", "", state))
+            decorated = decorated or key is not None
         if key is None:
             unknown.append(state)
         elif state not in extra.setdefault(key, []):
             extra[key].append(state)
-    return {key: [*plan_table.DEFAULTS[key], *states] for key, states in extra.items()}, unknown
+    if not extra:
+        return {}, unknown, decorated
+    options = {
+        key: list(dict.fromkeys(
+            [*plan_table.DEFAULTS[key], *extra.get(key, []), *STATE_ALIASES[key]]
+        ))
+        for key in plan_table.STATE_KEYS
+    }
+    return options, unknown, decorated
 
 
 def _suggest_for(text: str, tables: list[dict], table: dict) -> dict | None:
     defaults = plan_table.DEFAULTS
     header = table["names"]
     is_canonical = {defaults[key] for key in plan_table.REQUIRED_COLUMNS} <= set(header)
-    located = _id_column(table)
+    candidates = _id_columns(table)
+    located = candidates[0] if candidates else None
     if is_canonical:
         # Linha inválida não esconde um plano que já usa as colunas do parser.
         position = header.index(defaults["id_column"])
-        prefix = located[1] if located and located[0] == position else defaults["id_prefix"]
+        prefix = dict(candidates).get(position, defaults["id_prefix"])
         columns = {key: defaults[key] for key in plan_table.REQUIRED_COLUMNS}
         milestone = _columns(table, position)[0].get("milestone_column")
         if milestone:
@@ -157,6 +178,8 @@ def _suggest_for(text: str, tables: list[dict], table: dict) -> dict | None:
         columns["id_column"] = header[position]
         if "title_column" not in columns or "status_column" not in columns:
             return None
+        if len(candidates) > 1:
+            notes.append("mais de uma coluna para ID: " + ", ".join(header[i] for i, _ in candidates))
         absent = [key for key in plan_table.OPTIONAL_COLUMNS if key not in columns]
         for key in absent:
             columns[key] = ""
@@ -164,6 +187,11 @@ def _suggest_for(text: str, tables: list[dict], table: dict) -> dict | None:
         unmapped = [name for name in header if name and name not in columns.values()]
         if absent and unmapped:
             notes.append("colunas não mapeadas, confira se alguma é a que falta: " + ", ".join(unmapped))
+        if "depends_column" in absent:
+            opts = {"id_prefix": prefix}
+            for name in unmapped:
+                if any(plan_table._mentioned(row[header.index(name)], opts) for row in _rows(table)):
+                    notes.append(f"a coluna {name!r} cita IDs {prefix}-NN e parece ser de dependências")
     else:
         return None
 
@@ -179,7 +207,9 @@ def _suggest_for(text: str, tables: list[dict], table: dict) -> dict | None:
             notes.append(f"há tabela com IDs {foreign}-NN, que fica fora da fila {prefix}")
             continue
         statuses.extend(row[names.index(columns["status_column"])] for row in _rows(other))
-    states, unknown = _state_options(statuses)
+    states, unknown, decorated = _state_options(statuses)
+    if decorated:
+        notes.append("estados com emoji: inclua também as formas que ainda não aparecem no plano")
     if unknown:
         notes.append(
             "estados sem correspondência, inclua nas listas *_states: " + ", ".join(unknown)
@@ -188,8 +218,8 @@ def _suggest_for(text: str, tables: list[dict], table: dict) -> dict | None:
     options = {
         key: proposed[key] for key in defaults if key in proposed and proposed[key] != defaults[key]
     }
-    accepted = True
-    if not unknown:
+    accepted = not unknown
+    if accepted:
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 plan_table.parse_units(text, plan_table.parser_options(options))
@@ -219,3 +249,30 @@ def suggest(text: str) -> dict | None:
     tables, _ = plan_table.scan_tables(text)
     found = [item for item in (_suggest_for(text, tables, table) for table in tables) if item]
     return max(found, key=lambda item: item["rank"]) if found else None
+
+
+def has_columns(text: str, opts: dict) -> bool:
+    """O plano tem tabela de unidades com as colunas e o prefixo de `opts` (linha ruim não conta)."""
+    required = [opts[key] for key in plan_table.REQUIRED_COLUMNS if opts[key]]
+    for table in plan_table.scan_tables(text)[0]:
+        names = table["names"]
+        if set(required) <= set(names) and not plan_table.foreign_prefix(
+            table, names.index(opts["id_column"]), opts["id_prefix"]
+        ):
+            return True
+    return False
+
+
+def merge_states(existing: dict, suggested: dict) -> dict:
+    """Listas de estado do adaptador mais as sugeridas, sem mover estado que o autor já colocou."""
+    chosen = {
+        state.strip().casefold()
+        for key in plan_table.STATE_KEYS
+        for state in existing.get(key, [])
+    }
+    merged = {}
+    for key in plan_table.STATE_KEYS:
+        if key in existing or key in suggested:
+            extra = [state for state in suggested.get(key, []) if state not in chosen]
+            merged[key] = [*existing.get(key, []), *extra]
+    return merged

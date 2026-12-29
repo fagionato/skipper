@@ -143,7 +143,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    `# CONFIRMAR`, só o que difere do padrão: colunas, `id_prefix` e listas `*_states`. Sem coluna de
    dependência ou de aceite, propõe `depends_column = ""`/`acceptance_column = ""`. Estado que não
    reconhece vira aviso, nunca palpite, e a sugestão passa pelo parser: o que ele ainda recusa
-   aparece no aviso. Num adaptador já configurado, o mapeamento atual fica se ainda lê o plano. O
+   aparece no aviso. Num adaptador já configurado, o plano e o mapeamento atuais ficam enquanto as
+   colunas dele existirem no plano; linha ou estado recusado se corrige no plano ou nas listas. O
    rótulo da opção `queue` traz o mapeamento: mostre-o ao
    autor, porque escolher a opção o confirma. Para ajustar, responda com objeto
    `{"parser": "plan_table", "plan_file": "...", "options": {"title_column": "..."}}`. Se já houver

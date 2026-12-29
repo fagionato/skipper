@@ -402,25 +402,51 @@ def _detect_plan_tables(repo):
     return canonical or found
 
 
-def _plan_table_mapping(repo, plan, existing, plans):
-    """`(options, descrição)` de um plano: vale o mapeamento atual se ele lê o plano."""
-    from queue_parsers import plan_table
+def _plan_table_mapping(repo, plan, existing, plans, overrides=None):
+    """`(options, descrição)` de um plano.
 
-    suggestion = plans.get(plan)
+    O mapeamento do adaptador fica enquanto as colunas dele existirem no plano: linha ou estado que
+    o parser recusa se corrige no plano ou nas listas, não trocando o mapeamento do autor.
+    """
+    from queue_parsers import plan_table, plan_table_mapping
+
+    suggestion, text = plans.get(plan), ""
+    try:
+        text = (repo / plan).read_text(encoding="utf-8")
+        suggestion = suggestion or plan_table_mapping.suggest(text)
+    except (OSError, UnicodeDecodeError, ValueError):
+        pass
     if existing is not None:
         kept = {**existing, "plan_file": plan}
         try:
-            opts = plan_table.parser_options(kept)
-            plan_table.parse_units((repo / plan).read_text(encoding="utf-8"), opts)
-            readable = True
-        except (OSError, UnicodeDecodeError, ValueError):
-            readable = False
-        if readable or suggestion is None:
-            return kept, "mantém o mapeamento atual do adaptador"
+            opts = plan_table.parser_options({**kept, **(overrides or {})})
+        except ValueError:
+            opts = None
+        problem = ""
+        try:
+            if opts:
+                plan_table.parse_units(text, opts)
+        except ValueError as exc:
+            problem = f"; o parser recusa o plano: {exc}"
+        try:
+            fits = bool(opts) and (not problem or plan_table_mapping.has_columns(text, opts))
+        except ValueError:
+            fits = True  # Markdown ilegível: o problema é do plano.
+        if fits or suggestion is None:
+            return kept, f"mantém o mapeamento atual do adaptador{problem}"
+        states = plan_table_mapping.merge_states(existing, suggestion["options"]) if opts else {}
+    else:
+        states = {}
     if suggestion is None:
         return {"plan_file": plan}, "colunas padrão"
     detail = "; ".join([suggestion["summary"], *suggestion["notes"]])
-    return {"plan_file": plan, **suggestion["options"]}, detail
+    return {"plan_file": plan, **suggestion["options"], **states}, detail
+
+
+def _configured_plan(repo, options):
+    """`plan_file` do adaptador, se o arquivo existe no checkout."""
+    plan = options.get("plan_file") if isinstance(options, dict) else None
+    return plan if isinstance(plan, str) and plan and (repo / plan).is_file() else ""
 
 
 def _plan_file_line(key, plans):
@@ -3135,17 +3161,19 @@ def _build_question(ident, repo, bundle, base_dict, raw_dict=None):
             "plan_table": "tabela de unidades dentro de um plano Markdown",
         }
         plans = _detect_plan_tables(repo)
+        existing = None
+        if _get_dotted(raw_dict, "queue.parser") == "plan_table":
+            raw_options = _get_dotted(raw_dict, "queue.options")
+            existing = raw_options if isinstance(raw_options, dict) else {}
+        # O plano já configurado vem primeiro, mesmo que a detecção não o encontre.
+        names = list(dict.fromkeys(filter(None, [_configured_plan(repo, existing), *plans])))
         for name in candidates:
             strategy = ON_DONE_BY_PARSER[name]
-            if name == "plan_table" and plans:
-                existing = None
-                if _get_dotted(raw_dict, "queue.parser") == "plan_table":
-                    raw_options = _get_dotted(raw_dict, "queue.options")
-                    existing = raw_options if isinstance(raw_options, dict) else {}
-                for plan in plans:
+            if name == "plan_table" and names:
+                for plan in names:
                     detail = _plan_table_mapping(repo, plan, existing, plans)[1]
                     options.append({
-                        "value": f"{name}:{strategy}" + (f":{plan}" if len(plans) > 1 else ""),
+                        "value": f"{name}:{strategy}" + (f":{plan}" if len(names) > 1 else ""),
                         "label": f"{name} ({plan}: {detail}); on_done={strategy}",
                     })
                 continue
@@ -3862,17 +3890,25 @@ def _apply_answer(ident, answer, text, repo, bundle, base_dict, base_text, confi
             merged_options = _queue_default_options(parser, repo, bundle)
         if parser == "plan_table":
             plans = _detect_plan_tables(repo)
-            wanted = chosen_plan
+            wanted, overrides = chosen_plan, {}
+            current_plan = (
+                _configured_plan(repo, merged_options)
+                if configured and parser == parser_current else ""
+            )
             if isinstance(answer, dict):
-                wanted = answer.get("plan_file", (options or {}).get("plan_file", ""))
+                overrides = {
+                    **(options or {}),
+                    **{key: answer[key] for key in ("plan_file", "id_prefix") if key in answer},
+                }
+                wanted = overrides.get("plan_file", "")
                 if not isinstance(wanted, str):
                     raise InputError("queue.options.plan_file deve ser texto")
-            elif not wanted and len(plans) == 1:
-                wanted = next(iter(plans))
+            elif not wanted:
+                wanted = current_plan or (next(iter(plans)) if len(plans) == 1 else "")
             if wanted:
                 # O que o rótulo da opção mostrou é o que é gravado.
                 kept = merged_options if configured and parser == parser_current else None
-                merged_options = _plan_table_mapping(repo, wanted, kept, plans)[0]
+                merged_options = _plan_table_mapping(repo, wanted, kept, plans, overrides)[0]
         if isinstance(answer, dict):
             if isinstance(options, dict):
                 merged_options.update(options)

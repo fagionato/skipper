@@ -250,6 +250,49 @@ class MappingTests(Base):
         with self.assertRaisesRegex(ValueError, "ID inválido 'BUG-1'"):
             plan_table.parse_units(f"{head}| US-1 | A | Todo |\n| BUG-1 | B | Todo |\n", opts)
 
+    def test_readable_table_wins_over_one_with_unknown_states(self):
+        text = (
+            "| ID | Descrição | Status |\n|---|---|---|\n| R-1 | Atraso | Mitigado |\n\n"
+            "| ID | Title | Status |\n|---|---|---|\n| T-1 | Login | Todo |\n"
+        )
+        self.assertEqual(plan_table_mapping.suggest(text)["options"]["id_prefix"], "T")
+
+    def test_snake_case_dependency_and_unrelated_acceptance_date(self):
+        options = self.suggest(
+            "| ID | Title | depends_on | Data de aceite | Status |",
+            "| T-1 | A | T-2 | - | Todo |", "| T-2 | B | - | - | Todo |",
+        )["options"]
+        self.assertEqual(options["depends_column"], "depends_on")
+        self.assertEqual(options["acceptance_column"], "")
+
+    def test_unmapped_column_that_cites_units_is_flagged(self):
+        notes = self.suggest(
+            "| ID | Title | Needs | Status |",
+            "| T-1 | A | T-2 | Todo |", "| T-2 | B | x | Todo |",
+        )["notes"]
+        self.assertIn("parece ser de dependências", " ".join(notes))
+
+    def test_one_blank_title_does_not_hide_the_column(self):
+        suggestion = self.suggest(
+            "| ID | Title | Status |", "| T-1 | A | Todo |", "| T-2 | - | Todo |"
+        )
+        self.assertEqual(suggestion["options"]["title_column"], "Title")
+        self.assertIn("'Title' vazia", " ".join(suggestion["notes"]))
+
+    def test_states_not_used_yet_are_proposed_too(self):
+        options = self.suggest("| ID | Title | Status |", "| T-1 | A | Todo |")["options"]
+        self.assertIn("done", options["done_states"])
+        self.assertIn("in progress", options["in_progress_states"])
+        plan_table.parser_options(options)
+
+    def test_id_column_beats_epic(self):
+        suggestion = self.suggest(
+            "| Epic | ID | Title | Status |",
+            "| E-1 | T-1 | A | Todo |", "| E-2 | T-2 | B | Todo |",
+        )
+        self.assertEqual(suggestion["options"]["id_prefix"], "T")
+        self.assertIn("mais de uma coluna para ID", " ".join(suggestion["notes"]))
+
     def test_tables_that_are_not_a_queue(self):
         for text in (
             "| Risco | Status |\n|---|---|\n| Atraso | Open |\n",
@@ -455,6 +498,39 @@ class DoctorTests(Base):
         (self.repo / "docs/v2.md").write_text(text, encoding="utf-8")
         answer = {"parser": "plan_table", "plan_file": "docs/v2.md"}
         self.assertEqual(self.reapply(custom, answer)[1], {**custom, "plan_file": "docs/v2.md"})
+
+    def test_a_bad_row_never_discards_the_custom_mapping(self):
+        custom = {
+            "plan_file": "docs/plan.md", "id_prefix": "T", "id_column": "ID",
+            "title_column": "Title", "status_column": "Status", "depends_column": "",
+            "acceptance_column": "", "ready_states": ["na fila"],
+        }
+        self.write(
+            "| ID | Title | Status |\n|---|---|---|\n| T-1 | A | Na fila |\n| T-2 | B | Homologando |\n"
+        )
+        label, options = self.reapply(custom, "plan_table:markdown_before_pr")
+        self.assertIn("homologando", label.casefold())
+        self.assertEqual(options, custom)
+        answer = {"parser": "plan_table", "options": {"in_progress_states": ["homologando"]}}
+        for extra in ({}, {"plan_file": "docs/plan.md"}):
+            self.assertEqual(
+                self.reapply(custom, {**answer, **extra})[1],
+                {**custom, "in_progress_states": ["homologando"]},
+            )
+
+    def test_remapping_keeps_the_author_states(self):
+        self.write(MappingTests.ENGLISH)
+        stale = {"plan_file": "docs/plan.md", "not_ready_states": ["todo"]}
+        options = self.reapply(stale, "plan_table:markdown_before_pr")[1]
+        self.assertEqual(options["id_column"], "Key")
+        self.assertIn("todo", options["not_ready_states"])
+        self.assertNotIn("todo", options["ready_states"])
+
+    def test_configured_plan_is_never_swapped_by_the_detected_one(self):
+        (self.repo / "docs/roadmap.md").write_text(PLAN.replace("Pendente", "?"), encoding="utf-8")
+        label, options = self.reapply({"plan_file": "docs/roadmap.md"}, "plan_table:markdown_before_pr")
+        self.assertIn("docs/roadmap.md", label)
+        self.assertEqual(options, {"plan_file": "docs/roadmap.md"})
 
     def test_canonical_plan_is_not_ambiguous_with_a_lookalike(self):
         (self.repo / "docs/a-test-plan.md").write_text(MappingTests.ENGLISH, encoding="utf-8")

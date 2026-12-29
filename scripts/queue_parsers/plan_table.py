@@ -56,16 +56,17 @@ REQUIRED_COLUMNS = (
     "acceptance_column",
     "status_column",
 )
-# Só estas aceitam "" (a tabela não tem a coluna). O padrão reconhece o nome já passado por `fold`:
-# o doctor o usa para sugerir e o parser para recusar `""` quando a coluna existe.
+# Só estas aceitam "" (a tabela não tem a coluna). O nome inteiro, já passado por `fold`, casa com o
+# padrão: o doctor o usa para sugerir e o parser para recusar `""` quando a coluna existe. Nome que
+# só contém a palavra ("Data de aceite") é outra coluna.
 OPTIONAL_COLUMNS = {
     "depends_column": re.compile(
-        r"\b(?:depende|depends|dependencias?|dependency|dependencies|deps|pre-? ?requisitos?|"
-        r"prerequisites?|blocked by|bloquead[oa] por|requer|requires)\b"
+        r"depende(?: de)?|depends(?: on)?|dependencias?|dependency|dependencies|deps?|"
+        r"pre-? ?requisitos?|prerequisites?|blocked by|bloquead[oa] por|requer|requires"
     ),
     "acceptance_column": re.compile(
-        r"\b(?:aceite|aceitacao|criterios?|acceptance|criteria|done when|definition of done|dod|"
-        r"pronto quando)\b"
+        r"(?:criterios? (?:de|do) )?(?:aceite|aceitacao)|criterios?|criteria|"
+        r"acceptance(?: criteria| criterion)?|done when|definition of done|dod|pronto quando"
     ),
 }
 STATUS_BY_KEY = {
@@ -88,10 +89,10 @@ EMPTY_CELL = {"", "-", "—", "–"}
 
 
 def fold(text: str) -> str:
-    """Nome de coluna sem acento, caixa, pontuação, plural "(s)" nem espaço repetido."""
+    """Nome de coluna sem acento, caixa, pontuação, parênteses, `_` nem espaço repetido."""
     norm = unicodedata.normalize("NFKD", text)
     plain = "".join(c for c in norm if not unicodedata.combining(c)).casefold()
-    return " ".join(re.sub(r"\(\w{1,2}\)|[^\w\s-]", " ", plain).split())
+    return " ".join(re.sub(r"\([^)]*\)|[^\w\s-]|_", " ", plain).split())
 
 
 def parser_options(options=None) -> dict:
@@ -276,7 +277,7 @@ def table_rows(text: str, opts: dict) -> list[dict]:
             )
             continue
         for key, pattern in OPTIONAL_COLUMNS.items():
-            present = [name for name in header if name not in required and pattern.search(fold(name))]
+            present = [name for name in header if name not in required and pattern.fullmatch(fold(name))]
             if not opts[key] and present:
                 raise ValueError(
                     f"queue.options.{key} está vazio, mas a tabela tem a coluna {present[0]!r}"
