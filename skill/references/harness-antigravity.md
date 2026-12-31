@@ -13,19 +13,19 @@ O perfil resolvido com `sk_profiles.py resolve --harness antigravity` vem de `pr
 |---|---|---|
 | Orquestrador recomendado | `gemini-helium` `high` | `gemini-helium` `xhigh` |
 | Implementador/corretor | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) | `gpt-6.2-sol` `medium` (`runner: codex`) |
-| Revisor | `opencode-go/glm-5.3-flash` `max` (`runner: opencode`) | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) |
-| Árbitro | `gpt-6.2-sol` `medium` (`runner: codex`) | `opencode-go/glm-5.3` `high` (`runner: opencode`) |
+| Revisor | `claude-sonnet-5-5` `high` (`runner: antigravity`) | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) |
+| Árbitro | `gpt-6.2-sol` `medium` (`runner: codex`) | `claude-opus-5-5` `medium` (`runner: antigravity`) |
 | Fallback do implementador | — (não há fallback) | — |
 
 Regras:
 
 - Com `[rank]` em `profiles/agents.toml`:
-  - `gemini-4-neon` (`94`) supera os dois árbitros do perfil default (`gpt-6.2-sol` `92` e
-    `opencode-go/glm-5.3` `75`) → `arbiter_writes_briefings: false` nos dois níveis;
-  - `gemini-pro-orchestrator-neon` (`91`) e `gemini-helium` (`89`) ficam abaixo de `gpt-6.2-sol`
-    (`92`) no normal (`true`) e acima de `glm-5.3` (`75`) no complexo (`false`).
-- Os papéis do perfil default usam apenas runners externos (`opencode` e `codex`); o `runner:
-  antigravity` continua proibido em `orchestrator`/`orchestrator_risk` (vale só para papéis
+  - `gemini-4-neon` (`94`) supera o árbitro do normal (`gpt-6.2-sol` `92`, `false`) e fica abaixo
+    do árbitro do complexo (`claude-opus-5-5` `100`, `arbiter_writes_briefings: true`);
+  - `gemini-pro-orchestrator-neon` (`91`) e `gemini-helium` (`89`) ficam abaixo dos dois
+    árbitros (`true` nos dois níveis).
+- Os papéis do perfil default usam apenas runners externos (`opencode`, `codex` e `antigravity`, este
+  no revisor normal e no árbitro complexo); o `runner: antigravity` continua proibido em `orchestrator`/`orchestrator_risk` (vale só para papéis
   externos).
 - Não há fallback automático: falha de capacidade, modelo/esforço divergente ou ferramenta
   indisponível → `waiting_user` (`other`), sem troca silenciosa.

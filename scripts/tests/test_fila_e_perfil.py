@@ -622,9 +622,9 @@ class ArbiterProfileTests(unittest.TestCase):
         roles = {
             "orchestrator": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "high"},
             "implementer": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "max"},
-            "implementer_risk": {"model": "opencode-go/glm-5.3", "effort": "high"},
-            "implementer_fallback": {"model": "opencode/glm-5.3-flash", "effort": "max"},
-            "reviewer": {"model": "opencode-go/glm-5.3-flash", "effort": "max"},
+            "implementer_risk": {"model": "gemini-helium", "effort": "xhigh", "runner": "antigravity"},
+            "implementer_fallback": {"model": "gemini-helium", "effort": "high", "runner": "antigravity"},
+            "reviewer": {"model": "gemini-helium", "effort": "high", "runner": "antigravity"},
             "reviewer_risk": {"model": "opencode-go/deepseek-v4.1-flash", "effort": "high"},
             "arbiter": {"model": "claude-sonnet-5-5", "effort": "high", "runner": "claude"},
             "arbiter_risk": {"model": "claude-opus-5-5", "effort": "high", "runner": "claude"},

@@ -919,8 +919,10 @@ def resolve_profile(args):
         except (KeyError, LookupError, OSError, ValueError) as exc:
             raise Usage(f"perfil do run ilegível: {exc}")
         if expected.get("runner") != "opencode":
+            other = expected.get("runner")
             raise Usage(
-                "o perfil deste papel é nativo; use o subagente do harness"
+                f"o perfil deste papel usa o runner {other}; use sk_{other}_runner.py"
+                if other else "o perfil deste papel é nativo; use o subagente do harness"
             )
         model, variant = expected["model"], expected["effort"]
     else:

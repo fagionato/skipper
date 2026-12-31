@@ -14,8 +14,8 @@ O perfil resolvido com `sk_profiles.py resolve --harness codex` traz:
 | Papel | Normal | Complexo |
 |---|---|---|
 | Orquestrador recomendado | `gpt-6-luna` `high` | `gpt-6.2-sol` `medium` |
-| Implementador/corretor | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) | `opencode-go/glm-5.3` `high` (`runner: opencode`) |
-| Revisor | `opencode-go/glm-5.3-flash` `max` (`runner: opencode`) | `gpt-6.2-sol` `high` (nativo) |
+| Implementador/corretor | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) | `gemini-helium` `xhigh` (`runner: antigravity`) |
+| Revisor | `gemini-helium` `high` (`runner: antigravity`) | `gpt-6.2-sol` `high` (nativo) |
 | Árbitro | `gpt-6.2-sol` `medium` (nativo) | `gpt-6.2-sol` `high` (nativo) |
 | Fallback do implementador | — (não há fallback no Codex) | — |
 
@@ -45,8 +45,8 @@ Fila mista que peça orquestradores diferentes: no Codex, o default pronto é
   manual existente (`continuar`), detecte de novo e chame `sk_state.py orchestrator --run
   "$RUN_DIR" --harness codex --session "$CODEX_THREAD_ID" --model "<modelo efetivo>"
   --effort "<esforço efetivo>"` antes de `confirm-resume` (D5).
-- **Família:** o `reviewer` usa GLM pelo OpenCode/runner; o `arbiter` e o `reviewer_risk` usam GPT
-  nativo; no complexo, o implementador é GLM pelo OpenCode, o revisor é GPT nativo e o árbitro é
+- **Família:** o `reviewer` usa Gemini pelo runner Antigravity; o `arbiter` e o `reviewer_risk` usam GPT
+  nativo; no complexo, o implementador é Gemini pelo Antigravity, o revisor é GPT nativo e o árbitro é
   GPT nativo. Famílias distintas são recomendadas, mas não obrigatórias.
 
 ### Subagentes nativos

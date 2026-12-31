@@ -380,7 +380,7 @@ class UnknownFamilyTests(unittest.TestCase):
     def test_opencode_harness_native_unknown_family_override_is_accepted(self):
         profile = sk_profiles.resolve(
             "opencode",
-            overrides=["role=reviewer,model=acme/foo-1.0,effort=max"],
+            overrides=["role=reviewer,model=acme/foo-1.0,effort=max,runner="],
             reason="revisor nativo OpenCode pedido pelo autor",
         )
         spec = profile["roles"]["reviewer"]
@@ -396,7 +396,7 @@ class UnknownFamilyTests(unittest.TestCase):
         with self.assertRaises(sk_profiles.ProfileError) as caught:
             sk_profiles.resolve(
                 "opencode",
-                overrides=["role=reviewer,model=acme/foo-1.0,effort=bad"],
+                overrides=["role=reviewer,model=acme/foo-1.0,effort=bad,runner="],
                 reason="t",
             )
         self.assertIn("opencode", str(caught.exception))
@@ -404,7 +404,7 @@ class UnknownFamilyTests(unittest.TestCase):
         with self.assertRaises(sk_profiles.ProfileError):
             sk_profiles.resolve(
                 "opencode",
-                overrides=["role=reviewer,model=foo-1.0,effort=max"],
+                overrides=["role=reviewer,model=foo-1.0,effort=max,runner="],
                 reason="t",
             )
 

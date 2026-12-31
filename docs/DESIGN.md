@@ -345,26 +345,26 @@ sem obrigatoriedade; no pré-voo, sugira alternativas onde a tabela as repete.
 | | Árbitro | Opus 5.5 `high` | Opus 5.5 `high` |
 | | Fallback do implementador | Sonnet 5.5 `high` (pré-autorizado) | — |
 | **Codex** | Orquestrador (recomendado) | GPT-6 Luna `high` | GPT-6.2 Sol `medium` |
-| | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GLM-5.3 `high` (OpenCode) |
-| | Revisor | GLM-5.3 Flash `max` (OpenCode) | GPT-6.2 Sol `high` |
+| | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | Gemini Helium `xhigh` (Antigravity) |
+| | Revisor | Gemini Helium `high` (Antigravity) | GPT-6.2 Sol `high` |
 | | Árbitro | GPT-6.2 Sol `medium` | GPT-6.2 Sol `high` |
 | **OpenCode** | Orquestrador (recomendado) | DeepSeek V4.1 Flash `high` | DeepSeek V4.1 Flash `max` |
-| | Implementador | DeepSeek V4.1 Flash `max` | GLM-5.3 `high` |
-| | Revisor | GLM-5.3 Flash `max` | DeepSeek V4.1 Flash `high` |
+| | Implementador | DeepSeek V4.1 Flash `max` | Gemini Helium `xhigh` (Antigravity) |
+| | Revisor | Gemini Helium `high` (Antigravity) | DeepSeek V4.1 Flash `high` |
 | | Árbitro | Sonnet 5.5 `high` (runner Claude) | Opus 5.5 `high` (runner Claude) |
-| | Fallback do implementador | GLM-5.3 Flash `max` (provider `opencode`) | — (`waiting_user`) |
+| | Fallback do implementador | Gemini Helium `high` (Antigravity) | — (`waiting_user`) |
 | **DSH** | Orquestrador (recomendado) | DeepSeek V4.1 Flash `max` | DeepSeek V4.1 Flash `max` |
 | | Implementador | DeepSeek V4.1 Flash `max` (DSH) | Gemini Helium `xhigh` (Antigravity) |
 | | Revisor | Gemini Helium `high` (Antigravity) | DeepSeek V4.1 Flash `max` (DSH) |
 | | Árbitro | Opus 5.5 `medium` (Antigravity) | Opus 5.5 `medium` (Antigravity) |
 | **Muse** (novo) | Orquestrador (recomendado) | Muse Ember 1.1 `high` | Muse Ember 1.1 `max` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
-| | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |
-| | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
+| | Revisor | Gemini Helium `high` (Antigravity) | DeepSeek V4.1 Flash `max` (OpenCode) |
+| | Árbitro | GPT-6.2 Sol `medium` (Codex) | Opus 5.5 `medium` (Antigravity) |
 | **Antigravity** (novo) | Orquestrador (recomendado) | Gemini Helium `high` | Gemini Helium `xhigh` |
 | | Implementador | DeepSeek V4.1 Flash `max` (OpenCode) | GPT-6.2 Sol `medium` (Codex) |
-| | Revisor | GLM-5.3 Flash `max` (OpenCode) | DeepSeek V4.1 Flash `max` (OpenCode) |
-| | Árbitro | GPT-6.2 Sol `medium` (Codex) | GLM-5.3 `high` (OpenCode) |
+| | Revisor | Sonnet 5.5 `high` (Antigravity) | DeepSeek V4.1 Flash `max` (OpenCode) |
+| | Árbitro | GPT-6.2 Sol `medium` (Codex) | Opus 5.5 `medium` (Antigravity) |
 
 A fonte da tabela é `profiles/agents.toml`; esta tabela em `docs/DESIGN.md` é espelho e um teste
 garante que as duas não divirjam. As versões são o mínimo: o run novo usa a mais recente da linha
@@ -519,7 +519,7 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 
 - **D1 (aceita)** — Nível complexo sobe implementador **e** revisor (como `ef` já faz). Custo: unidades "alto
   sem [Opus]" passam a usar o implementador forte (Claude Code: Opus `xhigh` em vez de DeepSeek; Codex
-  e OpenCode: GLM-5.3 em vez de DeepSeek).
+  e OpenCode: Gemini Helium em vez de DeepSeek, desde a D35).
 - **D2 (decidida)** — Não há perfil leve. O orquestrador é o modelo/esforço com que o autor iniciou a
   sessão; o Skipper alerta quando diverge do recomendado e segue com a escolha do autor (§6.1).
 - **D3 (decidida)** — Nada em nuvem, nem agora nem no futuro: só desenvolvimento local na máquina do
@@ -684,6 +684,13 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
   indisponível é erro, com `--pinned` como saída explícita. Detalhes em
   `skill/references/harness-e-modelos.md` § Versão mais recente.
 
+- **D35 (pedida pelo autor, 2026-12-31)** — GLM sai de todos os perfis default e do `[rank]`; os
+  modelos dele estavam indisponíveis na conta. No lugar entram modelos já usados na tabela, pelo
+  runner Antigravity: Gemini Helium implementa o complexo e revisa o normal (Codex, OpenCode; no
+  Muse só revisa) e é o fallback do OpenCode; Opus arbitra o complexo do Muse e do Antigravity;
+  Sonnet revisa o normal do Antigravity. Custos aceitos: esses papéis dependem da cota do `agy`, e
+  o fallback do OpenCode repete a família do revisor. GLM continua aceito em override.
+
 ## 14. Estado atual e backlog
 
 Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absolutas.
@@ -701,7 +708,8 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
 | Revisão por convergência (R0–R5 + D18) | entregue em 2026-12-21 (D10–D15 + D18): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` universal (unidade regular, Android `android_candidate` em `<ID>#final`/`#final@<integration_id>` e etapas de bug em `<BUG>#<ETAPA>`). `/skipper doctor` explica `convergence` (padrão, review inteligente) vs `budget` (fixo) vs `shadow` (opcional) |
 | Aviso de clone do Skipper desatualizado (D19) | `sk_doctor.py self-check` (fetch + comparação `HEAD` × `origin/main`, atrás/atualizado/não verificado), aviso na confirmação do pré-voo e no `confirm-resume` do `continuar`, sem bloquear nem fazer `pull` (PR #48) |
-| Versão mais recente dos modelos (D34) | entregue em 2026-12-29: `sk_models.py`, `model_updates` no perfil e `--pinned`. Pendente de decisão do autor: fallback do OpenCode (`opencode/glm-5.3-flash`) indisponível na conta e sem versão mais nova |
+| Versão mais recente dos modelos (D34) | entregue em 2026-12-29: `sk_models.py`, `model_updates` no perfil e `--pinned`. |
+| Perfis sem GLM (D35) | entregue em 2026-12-31: nenhum papel default usa GLM. Pendente: primeiro run real com os papéis novos no Antigravity |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por
