@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 
 if __package__ in (None, ""):
     from pathlib import Path as _Path
@@ -55,6 +56,19 @@ REQUIRED_COLUMNS = (
     "acceptance_column",
     "status_column",
 )
+# Só estas aceitam "" (a tabela não tem a coluna). O nome inteiro, já passado por `fold`, casa com o
+# padrão: o doctor o usa para sugerir e o parser para recusar `""` quando a coluna existe. Nome que
+# só contém a palavra ("Data de aceite") é outra coluna.
+OPTIONAL_COLUMNS = {
+    "depends_column": re.compile(
+        r"depende(?: de)?|depends(?: on)?|dependencias?|dependency|dependencies|deps?|"
+        r"pre-? ?requisitos?|prerequisites?|blocked by|bloquead[oa] por|requer|requires"
+    ),
+    "acceptance_column": re.compile(
+        r"(?:criterios? (?:de|do) )?(?:aceite|aceitacao)|criterios?|criteria|"
+        r"acceptance(?: criteria| criterion)?|done when|definition of done|dod|pronto quando"
+    ),
+}
 STATUS_BY_KEY = {
     "done_states": "delivered",
     "in_progress_states": "in_progress",
@@ -62,15 +76,23 @@ STATUS_BY_KEY = {
     "not_ready_states": "todo",
     "dropped_states": "dropped",
 }
-NO_DEPENDENCY = {"", "-", "—", "–", "nada", "nenhum", "nenhuma"}
+NO_DEPENDENCY = {"", "-", "—", "–", "nada", "nenhum", "nenhuma", "none", "nothing", "n/a", "na"}
 LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
 SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
+ID_RE = re.compile(r"([A-Z][A-Z0-9]*?)[- ]?\d+")
 FENCE_RE = re.compile(r"^(`{3,}(?=[^`]*$)|~{3,})")
 BLOCK_START_RE = re.compile(r"^(?:#{1,6}\s|>|[-*+]\s|<)")
 # Depois do estado só cabe anotação separada por pontuação: "Concluído (#12)", "Concluído, em…".
 STATE_TAIL = r"(?:\s*[(\[,;:.]|\s+[-–—]\s|\s*$)"
 EMPTY_CELL = {"", "-", "—", "–"}
+
+
+def fold(text: str) -> str:
+    """Nome de coluna sem acento, caixa, pontuação, parênteses, `_` nem espaço repetido."""
+    norm = unicodedata.normalize("NFKD", text)
+    plain = "".join(c for c in norm if not unicodedata.combining(c)).casefold()
+    return " ".join(re.sub(r"\([^)]*\)|[^\w\s-]|_", " ", plain).split())
 
 
 def parser_options(options=None) -> dict:
@@ -89,6 +111,8 @@ def parser_options(options=None) -> dict:
                 raise ValueError(f"queue.options.{key} deve ser uma lista de textos não vazios")
             merged[key] = [item.strip().casefold() for item in value]
         else:
+            if value == "" and key in OPTIONAL_COLUMNS:
+                continue
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"queue.options.{key} deve ser texto não vazio")
             merged[key] = value.strip()
@@ -200,13 +224,26 @@ def _mentioned(cell: str, opts: dict) -> list[int]:
     return [int(raw) for raw in re.findall(pattern, _plain(cell), re.IGNORECASE)]
 
 
+def foreign_prefix(table: dict, position: int, prefix: str) -> str:
+    """Prefixo comum da tabela quando todos os IDs são de outro prefixo; senão, vazio."""
+    found = set()
+    for _, line in table["rows"]:
+        cells = _cells(line)
+        raw = _plain(cells[position]).upper() if position < len(cells) else ""
+        match = ID_RE.fullmatch(raw)
+        if not match:
+            return ""
+        found.add(match.group(1))
+    return found.pop() if len(found) == 1 and prefix not in found else ""
+
+
 def table_rows(text: str, opts: dict) -> list[dict]:
     """Linhas de todas as tabelas cujo cabeçalho tem as colunas obrigatórias.
 
     ID de unidade em linha solta, ou em outra tabela sem existir nas tabelas de unidades, é erro:
     seria uma unidade omitida em silêncio.
     """
-    required = [opts[key] for key in REQUIRED_COLUMNS]
+    required = [opts[key] for key in REQUIRED_COLUMNS if opts[key]]
     tables, loose = scan_tables(text)
     for number, line in loose:
         cells = _cells(line)
@@ -229,6 +266,22 @@ def table_rows(text: str, opts: dict) -> list[dict]:
                 if position < len(cells):
                     others.extend((number, unit) for unit in _mentioned(cells[position], opts))
             continue
+        foreign = foreign_prefix(table, header.index(opts["id_column"]), opts["id_prefix"])
+        if foreign:
+            # `id_prefix` escolhe as unidades: tabela inteira de outro prefixo (riscos, decisões)
+            # fica fora, com aviso; prefixo misturado na mesma tabela continua erro.
+            print(
+                f"plan_table: aviso: tabela na linha {table['rows'][0][0]} só tem IDs {foreign}-NN "
+                f"e fica fora da fila {opts['id_prefix']}",
+                file=sys.stderr,
+            )
+            continue
+        for key, pattern in OPTIONAL_COLUMNS.items():
+            present = [name for name in header if name not in required and pattern.fullmatch(fold(name))]
+            if not opts[key] and present:
+                raise ValueError(
+                    f"queue.options.{key} está vazio, mas a tabela tem a coluna {present[0]!r}"
+                )
         for name in (*required, opts["milestone_column"]):
             if header.count(name) > 1:
                 raise ValueError(f"coluna {name!r} repetida no cabeçalho da tabela de unidades")
@@ -292,10 +345,8 @@ def _dependencies(cell: str, opts: dict, ident: str) -> tuple[list[int], list[st
     return list(dict.fromkeys(numbers)), list(dict.fromkeys(gates))
 
 
-def catalog(repo, ref, options=None) -> dict:
-    opts = parser_options(options)
-    source = RepoSource(repo, ref)
-    text = source.read(opts["plan_file"])
+def parse_units(text: str, opts: dict) -> dict[int, dict]:
+    """Unidades do texto do plano, validadas; `opts` já passou por `parser_options`."""
     units: dict[int, dict] = {}
     for row in table_rows(text, opts):
         cells = row["cells"]
@@ -314,10 +365,15 @@ def catalog(repo, ref, options=None) -> dict:
         reason = ""
         if (
             status in {"ready", "in_progress"}
+            and opts["acceptance_column"]
             and _plain(cells[opts["acceptance_column"]]) in EMPTY_CELL
         ):
             status, reason = "todo", f"coluna {opts['acceptance_column']!r} vazia"
-        depends, gates = _dependencies(cells[opts["depends_column"]], opts, ident)
+        depends, gates = (
+            _dependencies(cells[opts["depends_column"]], opts, ident)
+            if opts["depends_column"]
+            else ([], [])
+        )
         units[number] = {
             "id": ident,
             "title": title,
@@ -336,6 +392,13 @@ def catalog(repo, ref, options=None) -> dict:
         for number in unit["depends"]:
             if number not in units:
                 raise ValueError(f"{unit['id']}: dependência inexistente no plano: {number}")
+    return units
+
+
+def catalog(repo, ref, options=None) -> dict:
+    opts = parser_options(options)
+    source = RepoSource(repo, ref)
+    units = parse_units(source.read(opts["plan_file"]), opts)
     return {"units": units, "source": source, "opts": opts}
 
 
@@ -444,6 +507,12 @@ def _contract(data: dict, number: int, selected: set[int]) -> dict:
             "phase": unit["milestone"],
             "line": unit["row"]["number"],
             "not_ready_reason": unit["not_ready_reason"],
+            # Lacuna declarada no adaptador: o pré-voo resolve, o parser não supõe.
+            "undeclared": [
+                field
+                for key, field in (("depends_column", "depends_on"), ("acceptance_column", "acceptance"))
+                if not opts[key]
+            ],
         },
     }
 
@@ -458,6 +527,13 @@ def resolve(repo, ref: str | None = None, options=None, selector=None) -> dict:
     include_deps = selector.get("include_deps", False)
     if type(include_deps) is not bool:
         raise ValueError("inclusão de pré-requisitos deve ser booleana e autorizada")
+    if include_deps and not data["opts"]["depends_column"]:
+        print(
+            "plan_table: aviso: include_deps não expande dependências sem depends_column; "
+            "o envelope grava include_deps=false",
+            file=sys.stderr,
+        )
+        include_deps = False
     selected = set(requested)
     if include_deps:
         queue = list(requested)
