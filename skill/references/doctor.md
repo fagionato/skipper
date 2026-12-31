@@ -35,7 +35,7 @@ Fluxo do agente:
 3. Informe, **sem perguntar** (D23), antes de qualquer pergunta:
    - **Tabela de agentes** (`agents.rows`: nível, papel, modelo, esforço, runner e origem; inclui o
      fallback do implementador) e que, se quiser ajuste no padrão, é só pedir ali mesmo. Repasse
-     também `agents.versions_note` (as versões são o mínimo; D33). Se
+     também `agents.versions_note` (as versões são o mínimo; D34). Se
      `agents.errors` não estiver vazio, avise que o override do repo está inválido.
    - **Tipo de code review** (`review_mode`): como vai funcionar o modo em uso, se vem do
      `.skipper.toml` ou do padrão, todas as `options` e que, se quiser mudar, é só pedir.

@@ -118,7 +118,7 @@ def resolve_patch(raw, required=False):
 
 
 def check_patch_model(patch, model):
-    """Recusa overlay preso a outra versão da linha pedida: o DSH executaria a versão antiga (D33)."""
+    """Recusa overlay preso a outra versão da linha pedida: o DSH executaria a versão antiga (D34)."""
     if not patch or not model:
         return
     wanted = model.rsplit("/", 1)[-1].lower()

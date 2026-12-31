@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linhas de modelo e versão mais recente por CLI (D33).
+"""Linhas de modelo e versão mais recente por CLI (D34).
 
 Linha = provider + nome sem os números de versão: `claude-opus-5-5` e `claude-opus-5-6` são a mesma
 linha; `glm-5.3-flash` e `glm-5.3` não são. Os modelos de `profiles/agents.toml` e do adaptador são

@@ -365,7 +365,7 @@ sem obrigatoriedade; no pré-voo, sugira alternativas onde a tabela as repete.
 
 A fonte da tabela é `profiles/agents.toml`; esta tabela em `docs/DESIGN.md` é espelho e um teste
 garante que as duas não divirjam. As versões são o mínimo: o run novo usa a mais recente da linha
-(D33). A ordem de força de "mais fraco que o árbitro" (D2) fica em
+(D34). A ordem de força de "mais fraco que o árbitro" (D2) fica em
 `[rank]` no TOML, com esforço como desempate no mesmo rank. Metadados de lançamento específicos do
 DSH (`provider`, `runtime`, `access`, `launch`, `sandbox`) pertencem à camada de harness (S6), não
 à tabela global.
@@ -669,7 +669,7 @@ conteúdo privado dos projetos entra em fixtures — fixtures são sintéticas, 
 - **D32 (pedida pelo autor, 2026-12-29)** — repositório que já controla o trabalho numa tabela de
   um plano não precisa criar outro backlog: o parser `plan_table` (§3.3) lê a própria tabela.
 
-- **D33 (pedida pelo autor, 2026-12-29)** — Modelos sobem de versão sozinhos, em qualquer CLI. O
+- **D34 (pedida pelo autor, 2026-12-29)** — Modelos sobem de versão sozinhos, em qualquer CLI. O
   modelo da tabela e do adaptador é a versão **mínima**; ao resolver o perfil de um run novo, cada
   papel usa a maior versão da mesma linha que o CLI executor oferece e que aceita o esforço do
   papel. A versão aparece na confirmação e fica fixa no run. Nunca muda linha, provider, runner ou
@@ -694,7 +694,7 @@ Atualize esta seção no mesmo PR que entregar ou descobrir um item. Datas absol
 | Antigravity orquestrador | Fase A documentada (`docs/probes/antigravity.md`, D9) e Fase B implementada nesta branch (`HARNESSES`, `profiles/agents.toml`, `check-orchestrator` com normalização de sufixo, `harness-antigravity.md`, `install.sh`/doctor em `~/.gemini/config/skills/skipper`). Pendente: run curto real orquestrado pelo Gemini (confirmação → implementação → revisão → PR) |
 | Revisão por convergência (R0–R5 + D18) | entregue em 2026-12-21 (D10–D15 + D18): relatório versionado por chave/ciclo/rodada com fallback legado, achados estruturados e `review-triage` protegida, templates de convergência e `arbiter_structural`, `converge` com disjuntores/tickets e métricas `shadow`, modo `convergence` universal (unidade regular, Android `android_candidate` em `<ID>#final`/`#final@<integration_id>` e etapas de bug em `<BUG>#<ETAPA>`). `/skipper doctor` explica `convergence` (padrão, review inteligente) vs `budget` (fixo) vs `shadow` (opcional) |
 | Aviso de clone do Skipper desatualizado (D19) | `sk_doctor.py self-check` (fetch + comparação `HEAD` × `origin/main`, atrás/atualizado/não verificado), aviso na confirmação do pré-voo e no `confirm-resume` do `continuar`, sem bloquear nem fazer `pull` (PR #48) |
-| Versão mais recente dos modelos (D33) | entregue em 2026-12-29: `sk_models.py`, `model_updates` no perfil e `--pinned`. Pendente de decisão do autor: fallback do OpenCode (`opencode/glm-5.3-flash`) indisponível na conta e sem versão mais nova |
+| Versão mais recente dos modelos (D34) | entregue em 2026-12-29: `sk_models.py`, `model_updates` no perfil e `--pinned`. Pendente de decisão do autor: fallback do OpenCode (`opencode/glm-5.3-flash`) indisponível na conta e sem versão mais nova |
 
 Runners externos disponíveis: `opencode`, `codex`, `claude`, `muse`, `antigravity` (Gemini via `agy`,
 PR #28) e `dsh` (PR #34). Recursos entregues após o desenho: rodadas extras de revisão final por

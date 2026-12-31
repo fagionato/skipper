@@ -118,7 +118,7 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    python3 "$S/sk_profiles.py" show --harness "<harness>" --repo "$CANONICAL"
    ```
 
-   `resolve` já devolve a versão mais recente de cada linha (D33); `show` mostra as mínimas. A
+   `resolve` já devolve a versão mais recente de cada linha (D34); `show` mostra as mínimas. A
    confirmação usa os modelos de `profile.json` e lista `model_updates`
    (`harness-e-modelos.md` § Versão mais recente).
 

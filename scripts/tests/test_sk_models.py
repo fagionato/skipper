@@ -1,4 +1,4 @@
-"""Linha de modelo e versão mais recente por CLI (D33). Nenhum CLI real é chamado."""
+"""Linha de modelo e versão mais recente por CLI (D34). Nenhum CLI real é chamado."""
 
 import json
 import os

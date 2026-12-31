@@ -12,7 +12,7 @@ Uso:
 `resolve` devolve o perfil no formato de `sk_state.py init --profile-file`: os papéis do nível
 normal ficam com o nome do papel e os do nível complexo ganham o sufixo `_risk`. O perfil gravado
 traz `table_version`/`table_digest` para os runs antigos continuarem lendo o que gravaram.
-Os modelos da tabela e do adaptador são a versão mínima (D33): `resolve` sobe cada papel para a
+Os modelos da tabela e do adaptador são a versão mínima (D34): `resolve` sobe cada papel para a
 versão mais recente da mesma linha no catálogo do CLI que o executa e lista as mudanças em
 `model_updates`; `--pinned` usa as versões escritas. `show` e `check-orchestrator` não consultam CLI.
 `--override` (repetível) e `--override-file` aplicam override pontual por papel só neste run,
@@ -639,7 +639,7 @@ def resolve(
 ) -> dict:
     """Perfil completo do harness (normal + complexo) com overrides do `.skipper.toml` e do run.
 
-    `upgrade=True` consulta os CLIs e sobe os papéis sem override do run (D33).
+    `upgrade=True` consulta os CLIs e sobe os papéis sem override do run (D34).
     """
     if not isinstance(harness, str) or harness not in HARNESSES:
         raise ProfileError(
@@ -674,7 +674,7 @@ def resolve(
 
 
 def upgrade_profile(profile: dict) -> dict:
-    """Perfil com a versão mais recente de cada linha e as mudanças em `model_updates` (D33)."""
+    """Perfil com a versão mais recente de cada linha e as mudanças em `model_updates` (D34)."""
     if not sk_models.enabled():
         return profile
     result = copy.deepcopy(profile)
@@ -775,7 +775,7 @@ def _rank_for(rank: dict, model: str):
             value = rank[suffix]
             if not isinstance(value, bool) and isinstance(value, (int, float)):
                 return value
-    # Versão nova de uma linha conhecida herda a força da linha (D33); mais antiga, não.
+    # Versão nova de uma linha conhecida herda a força da linha (D34); mais antiga, não.
     name = model.rsplit("/", 1)[-1]
     inherited = [
         value for known, value in rank.items()
@@ -951,7 +951,7 @@ def show_table(
         "detectada e gravada em state.orchestrator"
     )
     merged["versions_note"] = (
-        "versões mínimas; o run usa as do perfil devolvido por `resolve` (D33)"
+        "versões mínimas; o run usa as do perfil devolvido por `resolve` (D34)"
     )
     return merged
 
