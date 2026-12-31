@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import sk_metrics
+import sk_models
 import sk_profiles
 import sk_state
 from sk_opencode_runner import Usage, git, now
@@ -113,6 +115,21 @@ def resolve_patch(raw, required=False):
     if not path.is_file():
         raise Usage(f"patch inexistente: {raw}")
     return str(path)
+
+
+def check_patch_model(patch, model):
+    """Recusa overlay preso a outra versão da linha pedida: o DSH executaria a versão antiga (D34)."""
+    if not patch or not model:
+        return
+    wanted = model.rsplit("/", 1)[-1].lower()
+    line = sk_models.parse(wanted)[0]
+    names = {
+        name.rsplit("/", 1)[-1].lower().rstrip(".")
+        for name in re.findall(r"[A-Za-z0-9_./-]+", Path(patch).read_text(encoding="utf-8"))
+    }
+    stale = sorted(n for n in names if n != wanted and sk_models.parse(n)[0] == line)
+    if stale and wanted not in names:
+        raise Usage(f"o patch aplica {stale[0]}, mas o papel pede {wanted}: atualize o overlay")
 
 
 def resolve_add_dir(raw):
@@ -418,6 +435,7 @@ def cmd_run(args):
     if not prompt.strip():
         raise Usage("prompt vazio")
     patch = resolve_patch(args.patch, required=True)
+    check_patch_model(patch, model)
     mode = READ_MODE if read_only else WRITE_MODE
     dirs = [] if read_only else add_dirs_for(worktree, args.add_dir)
     dsh = dsh_bin()
@@ -525,6 +543,7 @@ def cmd_probe(args):
         raise Usage("--timeout-minutes deve ser maior que zero")
     model, effort = resolve_profile(args, optional=True)
     patch = resolve_patch(args.patch, required=model is not None)
+    check_patch_model(patch, model)
     dsh = dsh_bin()
     timeout_s = args.timeout_minutes * 60
     cwd = None

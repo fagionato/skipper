@@ -69,6 +69,7 @@ import tomllib
 from pathlib import Path
 
 import sk_config
+import sk_models
 import sk_selfcheck
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -2279,36 +2280,37 @@ def _runner_installed(runner, cli):
 def _runner_probe_command(runner, script, repo, out_dir):
     worktree = str(repo) if repo is not None else str(out_dir)
     base = [sys.executable, "-B", str(SCRIPTS_DIR / script), "probe"]
+    latest = sk_models.latest_or_same
     if runner == "opencode":
         return base + [
             "--worktree", worktree,
-            "--model", "opencode-go/deepseek-v4.1-flash",
+            "--model", latest("opencode", "opencode-go/deepseek-v4.1-flash", "max"),
             "--variant", "max",
             "--out-dir", str(out_dir),
         ]
     if runner == "codex":
         return base + [
             "--worktree", worktree,
-            "--model", "gpt-6.2-sol",
+            "--model", latest("codex", "gpt-6.2-sol", "medium"),
             "--effort", "medium",
             "--out-dir", str(out_dir),
         ]
     if runner == "claude":
         return base + [
             "--worktree", worktree,
-            "--model", "claude-sonnet-5-5",
+            "--model", latest("claude", "claude-sonnet-5-5", "high"),
             "--effort", "high",
             "--out-dir", str(out_dir),
         ]
     if runner == "muse":
         return base + [
             "--worktree", worktree,
-            "--model", "muse-ember-1.1",
+            "--model", latest("muse", "muse-ember-1.1", "high"),
             "--effort", "high",
             "--out-dir", str(out_dir),
         ]
     if runner == "antigravity":
-        return base + ["--model", "gemini-4-hydrogen", "--effort", "xhigh"]
+        return base + ["--model", latest("antigravity", "gemini-4-hydrogen", "xhigh"), "--effort", "xhigh"]
     if runner == "dsh":
         return base + ["--timeout-minutes", "2"]
     return base
@@ -3120,6 +3122,9 @@ def _agents_info(harness, raw_dict):
         "message": (
             "Esta é a tabela de agentes que será usada. "
             "Se quiser algum ajuste no padrão, é só pedir aqui mesmo."
+        ),
+        "versions_note": (
+            "As versões são o mínimo: cada run novo usa a mais recente da mesma linha."
         ),
     }
 

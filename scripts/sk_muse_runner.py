@@ -33,6 +33,7 @@ import sk_config
 import sk_handoff
 import sk_opencode_runner as oc
 import sk_preamble
+import sk_models
 import sk_profiles
 from sk_opencode_runner import Usage, alive, git, now, terminate
 
@@ -60,9 +61,9 @@ def nfc(value):
 
 
 def check_model(model, effort):
-    if model != MODEL or effort not in EFFORTS:
+    if not sk_models.same_line_or_newer(str(model or ""), MODEL) or effort not in EFFORTS:
         raise Usage(
-            f"runner Muse executa só {MODEL} com esforço em {', '.join(EFFORTS)} "
+            f"runner Muse executa só {MODEL} ou versão mais nova com esforço em {', '.join(EFFORTS)} "
             "(comando headless validado); ajuste o perfil do papel"
         )
 
@@ -847,7 +848,7 @@ def parser():
             "--run", help="Diretório do run: usa o perfil confirmado do papel"
         )
         p.add_argument("--role", choices=EXTERNAL_ROLES, default="implementer")
-        p.add_argument("--model", help=f"Modelo explícito (sem --run); exige {MODEL}")
+        p.add_argument("--model", help=f"Modelo explícito (sem --run); exige {MODEL} ou mais novo")
         p.add_argument(
             "--effort",
             help=f"Esforço explícito; exige um de {', '.join(EFFORTS)} (padrão {EFFORT})",

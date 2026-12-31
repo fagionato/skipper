@@ -1,7 +1,7 @@
 ---
 name: skipper-arbitro
 description: Árbitro somente leitura de uma decisão pontual delegada pela skill skipper (triagem contestada, verificação de critérios ou briefing do pré-voo), em sessão nova por chamada. Use somente quando o orquestrador o chamar com o prompt de handoff montado por sk_handoff; não use para pedidos avulsos.
-model: claude-opus-5-5
+model: opus
 effort: high
 disallowedTools: Edit, Write, NotebookEdit, Agent
 ---

@@ -12,6 +12,9 @@ Uso:
 `resolve` devolve o perfil no formato de `sk_state.py init --profile-file`: os papéis do nível
 normal ficam com o nome do papel e os do nível complexo ganham o sufixo `_risk`. O perfil gravado
 traz `table_version`/`table_digest` para os runs antigos continuarem lendo o que gravaram.
+Os modelos da tabela e do adaptador são a versão mínima (D34): `resolve` sobe cada papel para a
+versão mais recente da mesma linha no catálogo do CLI que o executa e lista as mudanças em
+`model_updates`; `--pinned` usa as versões escritas. `show` e `check-orchestrator` não consultam CLI.
 `--override` (repetível) e `--override-file` aplicam override pontual por papel só neste run,
 sobre o perfil resolvido; o papel ganha `override: true`, `override_reason` (texto do autor,
 obrigatório) e o override é revalidado por `sk_state.validate_profile` (regras do runner, metadados de família
@@ -37,6 +40,8 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+
+import sk_models
 
 HARNESSES = ("claude", "codex", "opencode", "dsh", "muse", "antigravity")
 LEVELS = ("normal", "complexo")
@@ -630,8 +635,12 @@ def resolve(
     reason=None,
     override_file=None,
     override_reason=None,
+    upgrade=False,
 ) -> dict:
-    """Perfil completo do harness (normal + complexo) com overrides do `.skipper.toml` e do run."""
+    """Perfil completo do harness (normal + complexo) com overrides do `.skipper.toml` e do run.
+
+    `upgrade=True` consulta os CLIs e sobe os papéis sem override do run (D34).
+    """
     if not isinstance(harness, str) or harness not in HARNESSES:
         raise ProfileError(
             f"harness desconhecido na chave agents.{harness}: {harness!r} "
@@ -661,7 +670,25 @@ def resolve(
             reason=reason,
             override_reason=override_reason,
         )
-    return profile
+    return upgrade_profile(profile) if upgrade else profile
+
+
+def upgrade_profile(profile: dict) -> dict:
+    """Perfil com a versão mais recente de cada linha e as mudanças em `model_updates` (D34)."""
+    if not sk_models.enabled():
+        return profile
+    result = copy.deepcopy(profile)
+    try:
+        result["model_updates"] = sk_models.upgrade_roles(result["harness"], result["roles"])
+    except sk_models.ModelsError as exc:
+        raise ProfileError(f"{exc} (use --pinned para as versões escritas na tabela)") from exc
+    import sk_state
+
+    try:
+        sk_state.validate_profile(result)
+    except ValueError as exc:
+        raise ProfileError(f"perfil com modelos atualizados inválido: {exc}") from exc
+    return result
 
 
 RISK_ROLE_FALLBACKS = {"orchestrator_risk": "orchestrator", "arbiter_risk": "arbiter"}
@@ -748,7 +775,13 @@ def _rank_for(rank: dict, model: str):
             value = rank[suffix]
             if not isinstance(value, bool) and isinstance(value, (int, float)):
                 return value
-    return None
+    # Versão nova de uma linha conhecida herda a força da linha (D34); mais antiga, não.
+    name = model.rsplit("/", 1)[-1]
+    inherited = [
+        value for known, value in rank.items()
+        if sk_models.same_line_or_newer(name, known.rsplit("/", 1)[-1])
+    ]
+    return max(inherited, default=None)
 
 
 def _effort_rank(effort: str) -> int:
@@ -813,7 +846,10 @@ def check_orchestrator(
         "effort": recommended_spec["effort"],
     }
     effective = {"model": model, "effort": effort}
-    status = "ok" if effective == recommended else "warn"
+    status = (
+        "ok" if effort == recommended["effort"]
+        and sk_models.same_line_or_newer(model, recommended["model"]) else "warn"
+    )
     rank = table["rank"]
     effective_rank = _rank_for(rank, model)
     arbiter_rank = _rank_for(rank, arbiter_spec["model"])
@@ -914,6 +950,9 @@ def show_table(
         "o orquestrador da tabela é recomendado (D2/D6); o efetivo é a sessão "
         "detectada e gravada em state.orchestrator"
     )
+    merged["versions_note"] = (
+        "versões mínimas; o run usa as do perfil devolvido por `resolve` (D34)"
+    )
     return merged
 
 
@@ -962,6 +1001,11 @@ def build_parser() -> argparse.ArgumentParser:
                 "--override-reason",
                 help="motivo do autor para o override (só neste run)",
             )
+        if name == "resolve":
+            command.add_argument(
+                "--pinned", action="store_true",
+                help="usa as versões escritas na tabela/adaptador, sem consultar os CLIs",
+            )
         if name == "check-orchestrator":
             command.add_argument("--model", required=True)
             command.add_argument("--effort", required=True)
@@ -980,6 +1024,7 @@ def main(argv=None) -> int:
                 overrides=args.override,
                 reason=args.override_reason,
                 override_file=args.override_file,
+                upgrade=not args.pinned,
             )
         elif args.command == "show":
             result = show_table(

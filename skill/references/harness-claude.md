@@ -21,6 +21,11 @@ O perfil resolved com `sk_profiles.py resolve --harness claude` traz:
 | Árbitro | `claude-opus-5-5` `high` (nativo) | `claude-opus-5-5` `high` (nativo) |
 | Fallback do implementador | `claude-sonnet-5-5` `high` (nativo) | — |
 
+As versões são o mínimo; vale a do perfil resolvido (D34, `harness-e-modelos.md` § Versão mais
+recente). Na ferramenta `Agent`, passe em `model` o atalho da linha (`opus`, `sonnet`), que é o que
+ela aceita, e confira a versão exata com `sk_claude_profile.py agent --run ...`. Se a linha ganhou
+versão nova no meio do run, a conferência dá `match: false`: pare e mostre ao autor.
+
 A tabela e os overrides `[agents.claude.<nível>.<papel>]` são descritos em
 [`harness-e-modelos.md`](harness-e-modelos.md); não edite `.claude/agents/` nem o adaptador para
 mudar um run.
@@ -44,7 +49,7 @@ leitura; `--role arbiter`/`--role arbiter_risk` no runner) e `runner: codex` (GP
 As definições nativas do repo estão em `agents/claude/`:
 
 - `skipper-implementador.md` — implementador/corretor nativo; o frontmatter traz o fallback normal
-  (`claude-sonnet-5-5` `high`). Para `implementer_risk` (unidade complexa, `[Opus]` ou fundação
+  (`sonnet` `high`). Para `implementer_risk` (unidade complexa, `[Opus]` ou fundação
   Android), lance a mesma definição passando `model` e `effort` do perfil por chamada (a ferramenta
   `Agent` aceita os dois e eles têm precedência sobre o frontmatter). Não presuma que a definição
   fixa o nível.
@@ -84,7 +89,7 @@ Se `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` estiver no ambiente, ele sobrescreve as de
 resolva o perfil efetivo antes de lançar o papel dependente. Em unidade complexa o implementador é
 nativo (`implementer_risk`), não o runner OpenCode; em unidade normal o implementador default vai
 pelo `runner-opencode.md`. O fallback normal é o `skipper-implementador` nativo com
-`model: claude-sonnet-5-5`, `effort: high`.
+`model: sonnet`, `effort: high`.
 
 ### Lançamento e espera por evento
 

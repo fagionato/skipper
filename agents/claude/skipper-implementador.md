@@ -1,7 +1,7 @@
 ---
 name: skipper-implementador
 description: Implementador e corretor de uma unidade delegada pela skill skipper, em sessão fria. Use somente quando o orquestrador delegar a unidade com o prompt de handoff montado por sk_handoff; não use para pedidos avulsos.
-model: claude-sonnet-5-5
+model: sonnet
 effort: high
 ---
 

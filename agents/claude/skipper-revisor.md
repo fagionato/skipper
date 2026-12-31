@@ -1,7 +1,7 @@
 ---
 name: skipper-revisor
 description: Revisor adversarial e somente leitura de uma rodada de review delegada pela skill skipper, em sessão nova por rodada. Use somente quando o orquestrador abrir a rodada com o prompt de handoff montado por sk_handoff; não use para revisões avulsas.
-model: claude-sonnet-5-5
+model: sonnet
 effort: high
 disallowedTools: Edit, Write, NotebookEdit, Agent
 ---

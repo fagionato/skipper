@@ -92,7 +92,13 @@ def normal_model_effort() -> tuple[str, str]:
 
     table = sk_profiles.load_table()
     spec = table["agents"]["muse"]["normal"]["orchestrator"]
-    return spec["model"], spec["effort"]
+    return _latest(spec["model"], spec["effort"]), spec["effort"]
+
+
+def _latest(model, effort):
+    import sk_models
+
+    return sk_models.latest_or_same("muse", model, effort) if model.startswith("muse-") else model
 
 
 def profile_muse_models() -> dict[str, list[str]]:
@@ -105,7 +111,7 @@ def profile_muse_models() -> dict[str, list[str]]:
         for spec in levels.values():
             model = spec.get("model", "")
             if model.startswith("muse-") or "runner" not in spec:
-                required.setdefault(model, set()).add(spec["effort"])
+                required.setdefault(_latest(model, spec["effort"]), set()).add(spec["effort"])
     return {model: sorted(efforts) for model, efforts in sorted(required.items())}
 
 
