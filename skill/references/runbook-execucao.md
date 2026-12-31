@@ -90,7 +90,10 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
      casa inteiro; depois dele só vale anotação separada por pontuação (`Concluído (#12)`), e
      "Concluído parcialmente" é erro. Aceite vazio deixa a unidade `runnable: false`
      (`extra.not_ready_reason`). ID de unidade em linha solta, ou só em tabela sem as colunas de
-     unidade, é erro: nada some da fila em silêncio.
+     unidade, é erro: nada some da fila em silêncio. Tabela só com IDs de outro
+     prefixo (riscos, decisões) fica fora, com aviso em stderr. `extra.undeclared` lista o que o adaptador
+     declarou não existir na tabela (`depends_column`/`acceptance_column` = `""`), a resolver no
+     pré-voo (item 3).
 
 3. **Pré-voo de decisões e briefing.** Leia cada unidade da fila (bloco via
    `sk_queue.py show`, trechos citados de `docs.spec` e demais docs do adaptador, arquivos
@@ -104,6 +107,10 @@ chamada de modelo e após o retorno; não mate agente em andamento para persegui
    não conferiu. Se `sk_profiles.py check-orchestrator` devolver
    `arbiter_writes_briefings: true` (item 4), o árbitro escreve os briefings pelo template
    §4.3; você confere e apresenta.
+   - **Lacuna declarada (`extra.undeclared`, `plan_table`):** com `depends_on`, a fila segue a
+     ordem das linhas; aponte no briefing as dependências que encontrar e confirme a ordem com o
+     autor. Com `acceptance`, tire os critérios da linha e dos documentos que ela cita e apresente-os
+     ao autor como decisão do pré-voo; sem critério verificável confirmado, não inicie a unidade.
    - **Unidade Android:** compile também o brief da unidade antes da worktree
      (`§2.1`), com teto `delivery.android.brief_max_tokens` (padrão 25000; ~4
      caracteres/token). Ele substitui a leitura do documento de especificação inteiro no
@@ -314,7 +321,8 @@ essa opção, nada muda: uma leva por bug, sem `execution_plan`.
   `RUN_LOG.md` e atualize `current_us` (o `open` faz por você).
 - **Unidades em paralelo (quando faz sentido):** duas ou mais unidades prontas podem andar
   juntas — cada uma na própria worktree (`sk_unit.py open` por unidade), implementadores
-  lançados lado a lado — quando **todas** valem: (1) nenhuma está em `depends_on` de outra;
+  lançados lado a lado — quando **todas** valem: (1) nenhuma está em `depends_on` de outra
+  (com `depends_column = ""` isso é desconhecido: só com confirmação do autor);
   (2) os arquivos previstos no briefing (campo 2) não se sobrepõem; (3) nenhuma é
   `foundation`/`[Opus]` nem mexe em contrato compartilhado (fixtures de paridade, schema,
   SPEC); (4) a guarda de cota permite (`harness-*.md`). Registre a decisão e o motivo no

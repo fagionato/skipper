@@ -128,9 +128,8 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
 
    `init` detecta Makefile, `package.json`, `pyproject.toml`, XcodeGen (`project.yml`), Gradle e
    Maven; detecta a fila (`STORIES.md` → `stories_md`, `docs/product/backlog/` → `backlog_dir`,
-   `docs/execution/` → `cc_plan`, `*plan*.md` com tabela `WP`/`Depende de`/`Entrega`/`Aceite`/`Estado`
-   → `plan_table`; com mais de um plano assim, a pergunta `queue` traz uma opção por arquivo,
-   `plan_table:markdown_before_pr:<plano>`), docs canônicos, CI (`.github/workflows`) e `main_branch` por
+   `docs/execution/` → `cc_plan`, `*plan*.md` com tabela de unidades → `plan_table`; com mais de um plano assim, a pergunta `queue`
+   traz uma opção por arquivo, `plan_table:markdown_before_pr:<plano>`), docs canônicos, CI (`.github/workflows`) e `main_branch` por
    `origin/HEAD`. Sem `--write` imprime o TOML em stdout e o checklist em stderr; com `--write`
    recusa sobrescrever um `.skipper.toml` existente (abertura `O_CREAT|O_EXCL|O_NOFOLLOW`). O
    scaffold nunca inventa valor sem marcar `# CONFIRMAR`: só nomes canônicos exatos
@@ -138,6 +137,19 @@ objeto com os campos; string `custom` isolada é erro de entrada (saída `2`).
    `DEVELOPMENT.md`/`DESENVOLVIMENTO.md`, `QUALITY.md`/`QUALIDADE.md`) dispensam a marca;
    heurísticas por prefixo (inclusive `README.md` como `agent_rules`), `lang = "pt-BR"` e
    `docs.stories` de `cc_plan` ausente ganham `# CONFIRMAR` com o motivo.
+
+   **Mapeamento do `plan_table`.** A tabela é candidata quando uma coluna tem só IDs `PREFIXO-NN` e
+   há colunas de título e estado de nome conhecido (pt/en). O doctor propõe em `[queue.options]`, com
+   `# CONFIRMAR`, só o que difere do padrão: colunas, `id_prefix` e listas `*_states`. Sem coluna de
+   dependência ou de aceite, propõe `depends_column = ""`/`acceptance_column = ""`. Estado que não
+   reconhece vira aviso, nunca palpite, e a sugestão passa pelo parser: o que ele ainda recusa
+   aparece no aviso. Num adaptador já configurado, o plano e o mapeamento atuais ficam enquanto as
+   colunas dele existirem no plano; linha ou estado recusado se corrige no plano ou nas listas. O
+   rótulo da opção `queue` traz o mapeamento: mostre-o ao
+   autor, porque escolher a opção o confirma. Para ajustar, responda com objeto
+   `{"parser": "plan_table", "plan_file": "...", "options": {"title_column": "..."}}`. Se já houver
+   `STORIES.md`, `docs/product/backlog/` ou `docs/execution/`, só uma tabela com as colunas padrão
+   entra na detecção.
 
 2. Valide o adaptador antes do pré-voo:
 
