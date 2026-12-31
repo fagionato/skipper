@@ -161,7 +161,10 @@ class CodexTests(unittest.TestCase):
             profile.selected_roles(self.run, 'US-998')
 
     def test_default_profile_routes_normal_high_and_opus_units(self):
-        p = {'harness': 'codex', 'roles': profile.DEFAULT_ROLES}
+        p = {'harness': 'codex', 'roles': {
+            **profile.DEFAULT_ROLES,
+            'implementer_risk': {'model': 'opencode-go/glm-5.3', 'effort': 'high', 'runner': 'opencode'},
+        }}
         sk_state.validate_profile(p)
         cases = [
             ({'risk': 'normal'}, ('orchestrator', 'implementer', 'reviewer', 'arbiter')),

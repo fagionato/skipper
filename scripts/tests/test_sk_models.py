@@ -121,7 +121,13 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(dsh["implementer_risk"]["model"], "gemini-helium")  # xhigh só no atual
 
     def test_removed_model_moves_up_and_missing_line_is_reported(self):
-        profile = sk_profiles.resolve("opencode", upgrade=True)
+        config = {"agents": {"opencode": {
+            "normal": {"implementer_fallback": {
+                "model": "opencode/glm-5.3-flash", "effort": "max", "runner": ""}},
+            "complexo": {"implementer": {
+                "model": "opencode-go/glm-5.3", "effort": "high", "runner": ""}},
+        }}}
+        profile = sk_profiles.resolve("opencode", config, upgrade=True)
         self.assertEqual(profile["roles"]["implementer_risk"]["model"], "opencode-go/glm-5.4")
         self.assertIn({"role": "implementer_fallback", "from": "opencode/glm-5.3-flash",
                        "to": "opencode/glm-5.3-flash", "status": "unavailable"},

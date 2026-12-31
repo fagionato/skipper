@@ -15,10 +15,10 @@ Cada papel tem modelo para risco normal e para risco alto; o perfil resolved com
 | Papel (chave do perfil) | Normal | Complexo |
 |---|---|---|
 | Orquestrador recomendado (`orchestrator`) | `opencode-go/deepseek-v4.1-flash` `high` | `opencode-go/deepseek-v4.1-flash` `max` |
-| Implementador/corretor (`implementer`/`implementer_risk`) | `opencode-go/deepseek-v4.1-flash` `max` (nativo) | `opencode-go/glm-5.3` `high` (nativo) |
-| Revisor (`reviewer`/`reviewer_risk`) | `opencode-go/glm-5.3-flash` `max` (nativo) | `opencode-go/deepseek-v4.1-flash` `high` (nativo) |
+| Implementador/corretor (`implementer`/`implementer_risk`) | `opencode-go/deepseek-v4.1-flash` `max` (nativo) | `gemini-helium` `xhigh` (`runner: antigravity`) |
+| Revisor (`reviewer`/`reviewer_risk`) | `gemini-helium` `high` (`runner: antigravity`) | `opencode-go/deepseek-v4.1-flash` `high` (nativo) |
 | Árbitro (`arbiter`/`arbiter_risk`) | `claude-sonnet-5-5` `high` (`runner: claude`) | `claude-opus-5-5` `high` (`runner: claude`) |
-| Fallback do implementador | `opencode/glm-5.3-flash` `max` (nativo, provider `opencode`) | — (`waiting_user`) |
+| Fallback do implementador | `gemini-helium` `high` (`runner: antigravity`) | — (`waiting_user`) |
 
 Regras do perfil e da seleção:
 
@@ -38,7 +38,7 @@ Regras do perfil e da seleção:
   `reviewer`. O iOS `[Opus]` da spec sobe os dois papéis de risco; no Android os marcadores
   `fundação`/`[Opus]` do texto também sobem os dois (regra do parser descrita em
   `harness-e-modelos.md`). `fundação` Android não muda o orquestrador.
-- **Famílias cruzadas:** `implementer` DeepSeek tem `reviewer` GLM; `implementer_risk` GLM tem
+- **Famílias cruzadas:** `implementer` DeepSeek tem `reviewer` Gemini; `implementer_risk` Gemini tem
   `reviewer_risk` DeepSeek; o árbitro é Claude pelo runner Claude (ou Codex, se override). Famílias distintas são recomendadas, mas não obrigatórias (`harness-e-modelos.md`).
 - **Árbitro:** o papel é opcional e não tem default nativo com Claude; o `init` recusa modelo
   Claude no OpenCode sem `runner: claude` (e recusa `opencode/claude-*` ou `opencode-go/claude-*`).
@@ -52,14 +52,15 @@ Regras do perfil e da seleção:
   Sem `arbiter` no perfil, o orquestrador escreve os briefings e rejeitar blocker continua exigindo
   o autor.
 - **Fallback:** só existe no nível normal e só em unidade sem `[Opus]` e sem fundação Android. Usa
-  o provider `opencode` (diferente do primário `opencode-go`) com `opencode/glm-5.3-flash` `max`,
-  sem runner externo. Unidade complexa nunca passa pelo fallback: falha de capacidade vai a
+  `gemini-helium` `high` pelo runner Antigravity (provider diferente do primário `opencode-go`); a
+  família repete a do revisor normal, custo aceito na D35. Unidade complexa nunca passa pelo fallback: falha de capacidade vai a
   `waiting_user` (`other`) com evidência, sem rebaixar risco nem trocar modelo em silêncio.
 - **Overrides:** `[agents.opencode.<normal|complexo>.<papel>]` em `$CANONICAL/.skipper.toml`,
   validados por `sk_config.py --repo "$CANONICAL"`; o runner OpenCode só é aceito para papéis
   externos permitidos pelo validador (no harness OpenCode os papéis nativos não usam
   `runner: opencode`). Override pontual do run (`sk_profiles.py resolve --override ...` com
-  motivo explícito) também não altera tabela/adaptador; no harness OpenCode um papel nativo
+  motivo explícito) também não altera tabela/adaptador. Para tornar nativo um papel que por default
+  usa runner (revisor normal, implementador complexo, fallback), inclua `runner=` vazio; no harness OpenCode um papel nativo
   (sem `runner`) pode ter família desconhecida (`unknown:<prefixo>`) se o `check_model` do
   OpenCode validar modelo e esforço em `low|medium|high|xhigh|max`. Confirme o perfil na
   tabela apresentada ao autor antes do `init`.
@@ -71,7 +72,8 @@ prova é a `verification` do runner (`runner-claude.md`/`runner-codex.md`).
 
 ## Subagentes e lançamento
 
-- **Nativos (`implementer`, `implementer_risk`, `reviewer`, `reviewer_risk` e fallback):** use a
+- **Nativos (por default `implementer` e `reviewer_risk`; os papéis com `runner: antigravity` seguem
+  [`runner-antigravity.md`](runner-antigravity.md)):** use a
   ferramenta nativa `subagent` no formato
   `subagent(agent="general", model="<provider/model>", prompt=...)`, passando **sempre** o modelo
   explicitamente (o subagente pode herdar o do pai) e a variante do perfil; quando o harness expuser
@@ -180,8 +182,8 @@ o watchdog para; a pausa manual (`disarm`) prevalece sobre a automática.
 - **Fallback do implementador normal:** se o implementador primário falhar **por capacidade**
   (crédito/saldo, `provider.quota`, provider/modelo indisponível ou `opencode` sem resposta) e a
   unidade não for complexa nem `[Opus]`/fundação Android, e o autor tiver pré-autorizado o fallback
-  na confirmação, abra uma sessão nova do papel de implementador nativo com
-  `opencode/glm-5.3-flash` `max` (provider `opencode`, distinto do primário `opencode-go`),
+  na confirmação, lance `sk_antigravity_runner.py run --role implementer_fallback`
+  (`gemini-helium` `high`; [`runner-antigravity.md`](runner-antigravity.md)),
   passando o estado real da worktree (commits/arquivos feitos) e os achados aceitos pendentes.
   Registre no log e em `queue[i].agents` (`role: coder`, `runner` do primário, `session`, modelo do
   fallback, `fallback: <erro>`), notifique o autor e cite no corpo do PR. Antes da unidade seguinte,

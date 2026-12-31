@@ -39,7 +39,6 @@ MODEL_LABELS = {
     "GPT-6.1 Sol": "gpt-6.1-sol",
     "GPT-6.2 Sol": "gpt-6.2-sol",
     "GPT-6 Luna": "gpt-6-luna",
-    "GLM-5.3": "opencode-go/glm-5.3",
     "Muse Ember 1.1": "muse-ember-1.1",
     "Gemini Helium": "gemini-helium",
 }
@@ -97,10 +96,7 @@ def parse_design_cell(cell):
     if tail:
         assert tail.startswith("(") and tail.endswith(")"), cell
         note = tail[1:-1].strip()
-    if label == "GLM-5.3 Flash":
-        model = "opencode/glm-5.3-flash" if "provider" in note else "opencode-go/glm-5.3-flash"
-    else:
-        model = MODEL_LABELS[label]
+    model = MODEL_LABELS[label]
     spec = {"model": model, "effort": effort}
     if note == "OpenCode":
         spec["runner"] = "opencode"
@@ -112,7 +108,7 @@ def parse_design_cell(cell):
         spec["runner"] = "dsh"
     elif note == "Antigravity":
         spec["runner"] = "antigravity"
-    elif note in ("", "pré-autorizado", "provider `opencode`"):
+    elif note in ("", "pré-autorizado"):
         pass
     else:
         raise AssertionError(f"nota desconhecida na célula: {cell!r}")
@@ -120,6 +116,13 @@ def parse_design_cell(cell):
 
 
 class GoldenTableTests(unittest.TestCase):
+    def test_no_default_role_uses_glm(self):
+        table = sk_profiles.load_table()
+        self.assertFalse([m for m in table["rank"] if "glm" in m])
+        for harness in sk_profiles.HARNESSES:
+            for role, spec in sk_profiles.resolve(harness)["roles"].items():
+                self.assertNotIn("glm", spec["model"], f"{harness}.{role}")
+
     def test_design_table_and_toml_match_cell_by_cell(self):
         expected = parse_design_table()
         table = sk_profiles.load_table()
@@ -704,8 +707,8 @@ class MuseOrchestratorTests(unittest.TestCase):
         self.assertEqual(
             complexo["recommended"], {"model": "muse-ember-1.1", "effort": "max"}
         )
-        # muse-ember-1.1 (76) > opencode-go/glm-5.3 (75) no complexo.
-        self.assertFalse(complexo["arbiter_writes_briefings"])
+        # muse-ember-1.1 (76) < claude-opus-5-5 (100) no complexo.
+        self.assertTrue(complexo["arbiter_writes_briefings"])
 
         code, out, err = self.call([
             "check-orchestrator", "--harness", "muse",
@@ -773,8 +776,8 @@ class AntigravityOrchestratorTests(unittest.TestCase):
         self.assertEqual(
             complexo["recommended"], {"model": "gemini-helium", "effort": "xhigh"}
         )
-        # gemini-helium (89) > opencode-go/glm-5.3 (75) no complexo.
-        self.assertFalse(complexo["arbiter_writes_briefings"])
+        # gemini-helium (89) < claude-opus-5-5 (100) no complexo.
+        self.assertTrue(complexo["arbiter_writes_briefings"])
 
         neon = sk_profiles.check_orchestrator(
             "antigravity", "gemini-4-neon-xhigh", "xhigh"
@@ -790,7 +793,7 @@ class AntigravityOrchestratorTests(unittest.TestCase):
             "antigravity", "gemini-pro-orchestrator-neon", "high",
             queue_has_complexo=True,
         )
-        self.assertFalse(orch_neon_complexo["arbiter_writes_briefings"])
+        self.assertTrue(orch_neon_complexo["arbiter_writes_briefings"])
 
         code, out, err = self.call([
             "check-orchestrator", "--harness", "antigravity",

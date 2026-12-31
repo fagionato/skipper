@@ -168,10 +168,12 @@ class RunnerTest(unittest.TestCase):
             "profile": {"harness": "antigravity", "roles": roles},
             "orchestrator": {"harness": "antigravity", "model": "gemini-helium",
                              "effort": "high"},
+            "queue": [{"id": "U-1", "risk": "normal"}],
         }
-        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
-        def run_role(role):
+        def run_role(role, risk=None):
+            state["queue"][0]["risk"] = risk or ("alto" if role.endswith("_risk") else "normal")
+            (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
             out = StringIO()
             with redirect_stdout(out):
                 code = ag.main([
@@ -191,13 +193,17 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(evidence["mode"], "plan")
                 self.assertEqual(evidence["model_requested"], "claude-opus-5-5")
                 self.assertEqual(evidence["effort_requested"], "medium")
-        # Perfil legado sem arbiter_risk cai no arbiter pelo state_role_spec.
+        # Papel que não corresponde ao risco da unidade é recusado antes de lançar.
+        for role, risk in (("arbiter", "alto"), ("arbiter_risk", "normal")):
+            with self.subTest(role=role, risk=risk):
+                code, _ = run_role(role, risk)
+                self.assertEqual(code, 2)
+        # Perfil legado sem arbiter_risk: a unidade complexa usa o papel base, como nos outros runners.
         del roles["arbiter_risk"]
-        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
-        code, result = run_role("arbiter_risk")
+        code, result = run_role("arbiter", "alto")
         self.assertEqual(code, 0, result)
         evidence = json.loads(Path(result["evidence"]).read_text(encoding="utf-8"))
-        self.assertEqual(evidence["role"], "arbiter_risk")
+        self.assertEqual(evidence["role"], "arbiter")
         self.assertEqual(evidence["model_requested"], "claude-opus-5-5")
 
     def test_quota_error_exits_4_with_limit_evidence(self):

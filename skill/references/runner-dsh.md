@@ -15,13 +15,13 @@ O validador aceita `runner: dsh` em **qualquer papel externo** — nunca em
 adaptador ou perfil confirmado).
 
 O modelo segue o formato `provider/model` do DSH/Paseo (como no runner OpenCode): na base,
-`opencode-go/deepseek-v4.1-flash` (DeepSeek V4.1 Flash) e `opencode-go/glm-5.3` (GLM-5.3). O
+`opencode-go/deepseek-v4.1-flash` (DeepSeek V4.1 Flash). O
 esforço válido é `low`, `medium`, `high`, `xhigh` ou `max` (o default DSH da base usa `max`,
 `medium` e `high`). Exemplo de override para o revisor no Claude Code:
 
 ```toml
 [agents.claude.normal.reviewer]
-model = "opencode-go/glm-5.3"
+model = "opencode-go/deepseek-v4.1-flash"
 effort = "high"
 runner = "dsh"
 ```
@@ -111,7 +111,7 @@ python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role implementer --unit <ID
 python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role reviewer --unit <ID> \
   --worktree "$WT" --prompt-file "$RUN_DIR/prompts/<ID>-review-r1.md" \
   --patch "$PATCH" --out-dir "$RUN_DIR/evidence"
-# árbitro (ex.: normal Sol high ou risco GLM high pelo perfil):
+# árbitro (ex.: normal Sol high ou risco pelo perfil):
 python3 "$S/sk_dsh_runner.py" run --run "$RUN_DIR" --role arbiter_risk --unit <ID> \
   --worktree "$WT" --prompt-file "$RUN_DIR/prompts/<ID>-arbiter.md" \
   --patch "$PATCH" --out-dir "$RUN_DIR/evidence"

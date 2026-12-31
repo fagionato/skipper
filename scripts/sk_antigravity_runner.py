@@ -27,6 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import sk_codex_profile
 import sk_profiles
 from sk_opencode_runner import Usage, git, now
 
@@ -70,8 +71,12 @@ def resolve_profile(args):
     if args.run:
         try:
             state = json.loads((Path(args.run) / "state.json").read_text(encoding="utf-8"))
+            harness = (state.get("profile") or {}).get("harness")
+            if harness in ("codex", "dsh", "muse", "antigravity") and getattr(args, "unit", None):
+                # Papel normal em unidade complexa (ou o inverso) é recusado, como nos outros runners.
+                sk_codex_profile.check_unit_role(args.run, args.unit, args.role)
             spec = sk_profiles.state_role_spec(state, args.role)
-        except (OSError, ValueError, KeyError, TypeError, sk_profiles.ProfileError) as exc:
+        except (OSError, ValueError, LookupError, TypeError, sk_profiles.ProfileError) as exc:
             raise Usage(f"perfil do run ilegível: {exc}") from exc
         if spec.get("runner") != RUNNER:
             raise Usage(f"o papel {args.role} do perfil do run não usa runner: {RUNNER}")

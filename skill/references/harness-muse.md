@@ -16,8 +16,8 @@ O perfil resolved com `sk_profiles.py resolve --harness muse` traz:
 |---|---|---|
 | Orquestrador recomendado | `muse-ember-1.1` `high` | `muse-ember-1.1` `max` |
 | Implementador/corretor | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) | `gpt-6.2-sol` `medium` (`runner: codex`) |
-| Revisor | `opencode-go/glm-5.3-flash` `max` (`runner: opencode`) | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) |
-| Árbitro | `gpt-6.2-sol` `medium` (`runner: codex`) | `opencode-go/glm-5.3` `high` (`runner: opencode`) |
+| Revisor | `gemini-helium` `high` (`runner: antigravity`) | `opencode-go/deepseek-v4.1-flash` `max` (`runner: opencode`) |
+| Árbitro | `gpt-6.2-sol` `medium` (`runner: codex`) | `claude-opus-5-5` `medium` (`runner: antigravity`) |
 | Fallback do implementador | — | — |
 
 O Muse é o harness orquestrador e o Muse CLI não ganha papel nativo novo aqui: os papéis

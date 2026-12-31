@@ -4,8 +4,10 @@ Papel com `runner: antigravity` no perfil roda no **Antigravity CLI** (`agy`), c
 expostos pelo CLI — hoje Gemini (`gemini-*`) e Claude (`claude-opus-5-5`, `claude-sonnet-5-5`).
 Vale em **qualquer harness** e em **qualquer papel externo**: implementador
 (`implementer`, `implementer_risk`, `implementer_fallback`), revisor (`reviewer`,
-`reviewer_risk`) e árbitro (`arbiter`, `arbiter_risk`). Nunca o orquestrador. Os defaults do
-perfil DSH usam Helium (implementador complexo/revisor normal) e Opus (árbitro) por este runner.
+`reviewer_risk`) e árbitro (`arbiter`, `arbiter_risk`). Nunca o orquestrador. Os perfis default de
+DSH, Codex, OpenCode, Muse e Antigravity usam este runner em parte dos papéis (Helium, Opus e
+Sonnet; ver a tabela em `profiles/agents.toml`). Com `--run` nos harnesses Codex, DSH, Muse e
+Antigravity, o runner recusa (saída `2`) papel que não corresponde ao risco da unidade.
 
 ## Perfil
 
